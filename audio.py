@@ -540,7 +540,11 @@ def _list_sources_windows(refresh=False):
         printed = subprocess.run(
             ["ffmpeg", "-hide_banner", "-list_devices", "true",
              "-f", "dshow", "-i", "dummy"],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, timeout=20,
+            # ffmpeg writes these names in UTF-8 whatever the machine's code
+            # page is, and text=True alone would decode them with the code
+            # page and hand the settings window a mangled device name.
+            encoding="utf-8", errors="replace",
         ).stderr
     except (subprocess.SubprocessError, OSError):
         return []

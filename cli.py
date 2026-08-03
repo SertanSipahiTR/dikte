@@ -765,7 +765,12 @@ def cmd_status(opts):
 def cmd_doctor(opts):
     """What the settings window checks behind its buttons, in one pass."""
     conf = cfg.Config()
-    wanted = ["pw-record", "wl-copy", "ydotool", "ffmpeg", "pactl", "kwriteconfig6",
+    # Only what this platform could have. Every line below is a tick or a
+    # cross, and a cross against a program that does not exist here at all
+    # reads as something to go and install.
+    desktop = ([] if sys.platform == "win32" else
+               ["pw-record", "wl-copy", "ydotool", "pactl", "kwriteconfig6"])
+    wanted = [*desktop, "ffmpeg",
               assistant.executable(assistant.provider(conf)) or "claude",
               cleanup.executable(cleanup.provider(conf))]
     programs = {name: shutil.which(name) or "" for name in wanted if name}
@@ -1035,8 +1040,31 @@ def _needs_subcommand(parser):
     return show
 
 
+def speak_utf8(stream):
+    """Put a console on UTF-8, so that what is printed can be printed.
+
+    Windows starts a program on the machine's legacy code page, which has no
+    check mark and no arrow in it, and print() raises on a character it cannot
+    encode rather than mangling it: a command that did its job ends in a
+    traceback over the tick it wanted to end with. Errors are replaced rather
+    than raised even so, because a terminal in a font that cannot draw the
+    character is still not a reason to fail.
+
+    A pipe or a file has no reconfigure at all, and needs none.
+    """
+    if getattr(stream, "encoding", "") and stream.encoding.lower().replace(
+            "-", "") in ("utf8", "utf_8"):
+        return
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def run(argv):
     global _app
+    speak_utf8(sys.stdout)
+    speak_utf8(sys.stderr)
     parser = build_parser()
     opts = parser.parse_args(argv)
     # No verb at all is the plain `dikte`, which means the settings window.

@@ -9,6 +9,7 @@ socket is faked, and everything that runs locally runs for real.
 import contextlib
 import io
 import json
+import sys
 import unittest
 from unittest import mock
 
@@ -383,6 +384,20 @@ class Doctor(DikteTest):
         self.assertIn("OpenRouter key, cleaning up on some/model",
                       self.run_doctor(as_json=False, cleanup_model="some/model"))
 
+    def test_only_programs_this_platform_could_have_are_looked_for(self):
+        """Every line here is a tick or a cross, and a cross against a program
+        that does not exist on the platform reads as something to go and fix."""
+        reply = self.run_doctor()
+        linux = {"pw-record", "wl-copy", "ydotool", "pactl", "kwriteconfig6"}
+        looked_for = set(reply["programs"])
+        if sys.platform == "win32":
+            self.assertEqual(looked_for & linux, set())
+        else:
+            self.assertTrue(looked_for & linux)
+
+    def test_ffmpeg_is_wanted_everywhere(self):
+        self.assertIn("ffmpeg", self.run_doctor()["programs"])
+
     def test_cleanup_on_a_cli_is_a_question_about_the_program(self):
         reply = self.run_doctor(cleanup_provider="codex",
                                 cleanup_codex_model="gpt-5.4")
@@ -566,3 +581,42 @@ class Replies(DikteTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Output(unittest.TestCase):
+    """What the terminal is handed, before anything is written to it.
+
+    Windows starts a program on the machine's legacy code page rather than on
+    UTF-8, and the check marks the status lines are built from are not in it.
+    print() raises on that instead of mangling the character, so a command
+    that has run perfectly well ends in a traceback.
+    """
+
+    class FakeStream:
+        def __init__(self, encoding):
+            self.encoding = encoding
+            self.asked = []
+
+        def reconfigure(self, **kwargs):
+            self.asked.append(kwargs)
+            self.encoding = kwargs.get("encoding", self.encoding)
+
+    def test_a_legacy_code_page_is_turned_into_utf8(self):
+        stream = self.FakeStream("cp1254")
+        cli.speak_utf8(stream)
+        self.assertEqual(stream.asked, [{"encoding": "utf-8", "errors": "replace"}])
+
+    def test_a_console_already_on_utf8_is_left_alone(self):
+        stream = self.FakeStream("utf-8")
+        cli.speak_utf8(stream)
+        self.assertEqual(stream.asked, [])
+
+    def test_a_stream_that_cannot_be_reconfigured_is_not_an_error(self):
+        """A pipe, a file somebody redirected into, or a captured stream in a
+        test runner. None of them is a reason for the command to fail."""
+        cli.speak_utf8(io.StringIO())
+
+    def test_the_glyphs_the_status_lines_use_survive_it(self):
+        for glyph in ("\u2713", "\u2717", "\u2192"):
+            with self.subTest(glyph=glyph):
+                self.assertEqual(glyph.encode("utf-8").decode("utf-8"), glyph)

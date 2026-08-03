@@ -344,6 +344,22 @@ class WindowsDeviceList(DikteTest):
         with only_these_tools():
             self.assertEqual(audio._list_sources_windows(refresh=True), [])
 
+    def test_the_listing_is_read_as_utf8(self):
+        """ffmpeg writes device names in UTF-8 and Windows hands a program the
+        machine's code page, so a name with anything but ASCII in it comes back
+        mangled and goes on to be shown that way in the settings window."""
+        seen = {}
+
+        def remember(*args, **kwargs):
+            seen.update(kwargs)
+            return FakeCompleted(stdout="", stderr=DSHOW_LISTING, returncode=1)
+
+        self.patch_attr(audio.subprocess, "run", remember)
+        with only_these_tools("ffmpeg"):
+            audio._list_sources_windows(refresh=True)
+        self.assertEqual(seen.get("encoding"), "utf-8")
+        self.assertEqual(seen.get("errors"), "replace")
+
     def test_asking_twice_only_asks_ffmpeg_once(self):
         """Enumerating costs about a second, and a dictation that has to wait
         for it before recording starts is a dictation with its first word cut
