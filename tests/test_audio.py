@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import subprocess
 import unittest
 import wave
@@ -25,6 +26,21 @@ from tests.support import (
     silence,
     stereo,
     tone,
+    windows_only,
+)
+
+# What ffmpeg prints when asked to list DirectShow devices, copied from a
+# machine rather than invented: the names are localised, they arrive on stderr,
+# and each one is followed by the alternative name that is unique where the
+# friendly one is not.
+DSHOW_LISTING = (
+    '[in#0 @ 0000] "Integrated Camera" (video)\n'
+    '[in#0 @ 0000]   Alternative name "@device_pnp_\\\\?\\usb#vid_5986&pid_215d"\n'
+    '[in#0 @ 0000] "Mikrofon Dizisi (Intel® Smart Sound)" (audio)\n'
+    '[in#0 @ 0000]   Alternative name "@device_cm_{33D9A762}\\wave_{0FEFD438}"\n'
+    '[in#0 @ 0000] "Headset (WH-1000XM4)" (audio)\n'
+    '[in#0 @ 0000]   Alternative name "@device_cm_{33D9A762}\\wave_{9AB11C22}"\n'
+    "Error opening input file dummy.\n"
 )
 
 
@@ -198,6 +214,7 @@ class FakeProcess:
         self.stdout = io.BytesIO(data)
         self.stderr = io.BytesIO(b"")
         self.signals = []
+        self.terminated = False
         self.returncode = 0
         self._alive = True
 
@@ -208,12 +225,35 @@ class FakeProcess:
         self.signals.append(sig)
         self._alive = False
 
+    def terminate(self):
+        self.terminated = True
+        self._alive = False
+
     def wait(self, timeout=None):
         self._alive = False
         return 0
 
     def kill(self):
         self._alive = False
+
+
+class Interrupting(DikteTest):
+    """How the capture process is told to stop, which is not the same call on
+    both platforms and is on the path every single recording ends through."""
+
+    def test_linux_interrupts_it_so_it_flushes_what_it_has(self):
+        proc = FakeProcess(b"")
+        audio._interrupt_linux(proc)
+        self.assertEqual(proc.signals, [signal.SIGINT])
+
+    def test_windows_terminates_it_because_there_is_no_sigint_to_send(self):
+        """Popen.send_signal(SIGINT) raises ValueError here, and ValueError is
+        not among the exceptions the caller was written to survive, so the
+        Linux call does not fail quietly: it takes stop() down with it."""
+        proc = FakeProcess(b"")
+        audio._interrupt_windows(proc)
+        self.assertEqual(proc.signals, [])
+        self.assertTrue(proc.terminated)
 
 
 @linux_only
@@ -268,6 +308,149 @@ class RecordingCommand(DikteTest):
             with self.subTest(tool=tool), only_these_tools(tool):
                 self.assertFalse([arg for arg in audio.recording_command()
                                   if arg.startswith(flag)])
+
+
+class WindowsDeviceList(DikteTest):
+    """Parsing what ffmpeg says its DirectShow devices are.
+
+    This is the list the settings window offers and the names a recording is
+    started against, so it is worth pinning the same way the pactl parsing is.
+    """
+
+    def listing(self, text=DSHOW_LISTING):
+        # ffmpeg prints the list while failing to open the device it was given,
+        # so the output arrives on stderr and the exit code is not zero.
+        self.patch_attr(audio.subprocess, "run",
+                        lambda *a, **k: FakeCompleted(stdout="", stderr=text,
+                                                      returncode=1))
+
+    def test_the_microphones_are_listed_and_the_camera_is_not(self):
+        self.listing()
+        with only_these_tools("ffmpeg"):
+            found = audio._list_sources_windows(refresh=True)
+        self.assertEqual([label for _, label in found],
+                         ["Mikrofon Dizisi (Intel® Smart Sound)",
+                          "Headset (WH-1000XM4)"])
+
+    def test_a_device_is_named_by_the_name_that_cannot_repeat(self):
+        """Two identical headsets carry one friendly name between them, and the
+        alternative name is what tells them apart."""
+        self.listing()
+        with only_these_tools("ffmpeg"):
+            found = audio._list_sources_windows(refresh=True)
+        self.assertEqual(found[0][0], "@device_cm_{33D9A762}\\wave_{0FEFD438}")
+
+    def test_without_ffmpeg_the_list_is_empty_rather_than_an_error(self):
+        with only_these_tools():
+            self.assertEqual(audio._list_sources_windows(refresh=True), [])
+
+    def test_asking_twice_only_asks_ffmpeg_once(self):
+        """Enumerating costs about a second, and a dictation that has to wait
+        for it before recording starts is a dictation with its first word cut
+        off."""
+        calls = []
+
+        def counted(*args, **kwargs):
+            calls.append(args)
+            return FakeCompleted(stdout="", stderr=DSHOW_LISTING, returncode=1)
+
+        self.patch_attr(audio.subprocess, "run", counted)
+        with only_these_tools("ffmpeg"):
+            audio._list_sources_windows(refresh=True)
+            audio._list_sources_windows()
+            audio._list_sources_windows()
+        self.assertEqual(len(calls), 1)
+
+
+@windows_only
+class WindowsRecordingCommand(DikteTest):
+    """ffmpeg through DirectShow, which is what reads a microphone here."""
+
+    def sources(self, *found):
+        self.patch_attr(audio, "_list_sources_windows",
+                        lambda refresh=False: list(found))
+
+    def test_it_captures_the_format_the_rest_of_the_code_expects(self):
+        self.sources(("@device_cm_{a}", "Mikrofon"))
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command()
+        joined = " ".join(cmd)
+        self.assertEqual(cmd[0], "ffmpeg")
+        self.assertIn("dshow", cmd)
+        self.assertIn(str(audio.RATE), joined)
+        self.assertIn("s16le", joined)
+
+    def test_a_chosen_microphone_is_the_one_opened(self):
+        self.sources(("@device_cm_{a}", "Mikrofon"), ("@device_cm_{b}", "Headset"))
+        with only_these_tools("ffmpeg"):
+            self.assertIn("audio=@device_cm_{b}",
+                          audio.recording_command("@device_cm_{b}"))
+
+    def test_it_is_asked_to_hand_over_each_block_as_it_has_it(self):
+        """The counterpart of what parec is asked for on the other platform:
+        left to buffer, the waveform stands still and jumps, and the tail of a
+        recording can be lost on the way out."""
+        self.sources(("@device_cm_{a}", "Mikrofon"))
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command()
+        self.assertIn("-flush_packets", cmd)
+        self.assertEqual(cmd[cmd.index("-blocksize") + 1], str(audio.CHUNK_BYTES))
+
+    def test_with_none_named_the_first_one_is_opened(self):
+        """DirectShow has no notion of a default device: one has to be named,
+        so the list decides when the settings have not."""
+        self.sources(("@device_cm_{a}", "Mikrofon"), ("@device_cm_{b}", "Headset"))
+        with only_these_tools("ffmpeg"):
+            self.assertIn("audio=@device_cm_{a}", audio.recording_command())
+
+    def test_no_capture_device_at_all_records_nothing(self):
+        self.sources()
+        with only_these_tools("ffmpeg"):
+            self.assertEqual(audio.recording_command(), [])
+
+    def test_without_ffmpeg_there_is_nothing_to_capture_with(self):
+        self.sources(("@device_cm_{a}", "Mikrofon"))
+        with only_these_tools():
+            self.assertEqual(audio.recording_command(), [])
+
+    def test_the_missing_program_named_is_one_that_exists_here(self):
+        """pulseaudio-utils and pipewire-audio are not things to go and
+        install on Windows, and a message naming them is a dead end."""
+        self.sources()
+        failures = []
+        recorder = audio.Recorder()
+        recorder.failed.connect(failures.append)
+        with only_these_tools():
+            recorder.start()
+        self.assertEqual(len(failures), 1)
+        self.assertIn("ffmpeg", failures[0])
+        self.assertNotIn("pipewire", failures[0].lower())
+
+
+@windows_only
+class WindowsMeeting(DikteTest):
+    """The half of a meeting that is everyone else."""
+
+    def test_the_speaker_side_is_not_on_offer(self):
+        self.assertEqual(audio.list_monitors(), [])
+        self.assertEqual(audio.default_monitor(), "")
+
+    def test_starting_one_says_what_cannot_be_done_rather_than_what_to_click(self):
+        """DirectShow offers no loopback of what the speakers are playing, so
+        there is no device a settings tab could list. Sending somebody there
+        to pick one is sending them to look for something that is not there."""
+        recorder = audio.MeetingRecorder()
+        failures = []
+        recorder.failed.connect(failures.append)
+        recorder.start(str(self.path("meeting.wav")))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("speakers", failures[0])
+        self.assertFalse(recorder.active)
+
+    def test_the_microphone_list_is_still_the_directshow_one(self):
+        self.patch_attr(audio, "_list_sources_windows",
+                        lambda refresh=False: [("@device_cm_{a}", "Mikrofon")])
+        self.assertEqual(audio.list_sources(), [("@device_cm_{a}", "Mikrofon")])
 
 
 @linux_only

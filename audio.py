@@ -11,9 +11,11 @@ import array
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import wave
@@ -29,6 +31,28 @@ CHUNK_FRAMES = 1024
 CHUNK_BYTES = CHUNK_FRAMES * SAMPLE_WIDTH * CHANNELS
 CHUNK_LATENCY_MS = round(CHUNK_FRAMES / RATE * 1000)
 MIN_FRAMES = int(RATE * 0.25)
+
+
+def _interrupt_linux(proc):
+    """SIGINT is how a recorder is asked to stop and hand over what it has."""
+    proc.send_signal(signal.SIGINT)
+
+
+def _interrupt_windows(proc):
+    """There is no SIGINT to send here.
+
+    Popen.send_signal raises ValueError for it, which is not among the
+    exceptions the caller survives, and a console event needs a console a tray
+    process does not have. What terminating loses is the one avio block still
+    inside ffmpeg; everything already in the pipe is still read out of it after
+    the process is gone.
+    """
+    proc.terminate()
+
+
+def _interrupt(proc):
+    return (_interrupt_windows(proc) if sys.platform == "win32"
+            else _interrupt_linux(proc))
 
 
 class Recorder(QObject):
@@ -57,9 +81,10 @@ class Recorder(QObject):
             return
         cmd = recording_command(target)
         if not cmd:
-            self.failed.emit(t(
-                "No audio recorder found. Install pulseaudio-utils or pipewire-audio."
-            ))
+            self.failed.emit(t("No audio recorder found. Install ffmpeg.")
+                             if sys.platform == "win32" else
+                             t("No audio recorder found. Install "
+                               "pulseaudio-utils or pipewire-audio."))
             return
 
         try:
@@ -119,7 +144,7 @@ class Recorder(QObject):
         proc = self._proc
         if proc and proc.poll() is None:
             try:
-                proc.send_signal(signal.SIGINT)
+                _interrupt(proc)
                 proc.wait(timeout=1.5)
             except (subprocess.TimeoutExpired, OSError):
                 try:
@@ -174,7 +199,35 @@ def write_wav(pcm, rate=RATE, channels=CHANNELS, width=SAMPLE_WIDTH):
     return path
 
 
-def recording_command(target=""):
+def _recording_command_windows(target=""):
+    """ffmpeg through DirectShow, which is what reads a microphone here.
+
+    DirectShow has no notion of a default device, so one has to be named even
+    when the settings name none, and the first one listed is the choice left.
+    ffmpeg resamples whatever the device runs at down to the rate the rest of
+    this file is written in.
+    """
+    if not shutil.which("ffmpeg"):
+        return []
+    if not target:
+        found = _list_sources_windows()
+        if not found:
+            return []
+        target = found[0][0]
+    return [
+        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+        "-f", "dshow", "-i", f"audio={target}",
+        "-ac", str(CHANNELS), "-ar", str(RATE), "-f", "s16le",
+        # What parec is asked for on the other platform, in the two options
+        # ffmpeg has for it: hand each block over as it is ready, and make a
+        # block the unit the level meter reads. Left alone it buffers, which
+        # the waveform shows as a still bar that jumps, and which can cost the
+        # tail of a recording when the process is asked to stop.
+        "-flush_packets", "1", "-blocksize", str(CHUNK_BYTES), "-",
+    ]
+
+
+def _recording_command_linux(target=""):
     """Return a raw-s16 capture command for the sound server on this desktop.
 
     parec works with both PulseAudio and PipeWire's PulseAudio compatibility
@@ -205,6 +258,12 @@ def recording_command(target=""):
         cmd.append("-")
         return cmd
     return []
+
+
+def recording_command(target=""):
+    """The raw-s16 capture command for this platform's sound system."""
+    return (_recording_command_windows(target) if sys.platform == "win32"
+            else _recording_command_linux(target))
 
 
 class MeetingRecorder(QObject):
@@ -240,6 +299,17 @@ class MeetingRecorder(QObject):
 
     def start(self, path, mic_target="", system_target="", max_seconds=14400):
         if self.active:
+            return
+        # Said here rather than left to the missing device below, which reads
+        # as a setting somebody forgot to fill in. There is no device to pick:
+        # what a meeting needs is the sound going to the speakers, and nothing
+        # on this platform hands that to a recorder without a driver being
+        # installed for it. Dictation does not go through here.
+        if sys.platform == "win32":
+            self.failed.emit(t(
+                "Recording a meeting needs the sound going to the speakers, "
+                "which Windows does not offer to a recorder. Dictation still "
+                "works."))
             return
         if not shutil.which("ffmpeg"):
             self.failed.emit(t("ffmpeg not found. Install it to record a meeting."))
@@ -326,7 +396,7 @@ class MeetingRecorder(QObject):
         proc = self._proc
         if proc and proc.poll() is None:
             try:
-                proc.send_signal(signal.SIGINT)
+                _interrupt(proc)
                 proc.wait(timeout=2)
             except (subprocess.TimeoutExpired, OSError):
                 try:
@@ -439,6 +509,56 @@ def _peak(samples):
     return min(1.0, max(abs(min(samples)), abs(max(samples))) / 32768.0)
 
 
+# ffmpeg takes about a second to answer, and a dictation that waits for it
+# before recording starts is a dictation with its first word cut off. The
+# settings window asks with refresh=True, which is where a headset plugged in
+# since the application started gets noticed.
+_windows_sources = None
+
+# ffmpeg names a device, then names it again the way that cannot repeat.
+_DSHOW_DEVICE = re.compile(r'"([^"]+)" \((audio|video)\)')
+_DSHOW_ALTERNATIVE = re.compile(r'Alternative name "([^"]+)"')
+
+
+def _list_sources_windows(refresh=False):
+    """[(name, description)] for every DirectShow capture device that is audio.
+
+    ffmpeg has no command that lists devices and succeeds: it prints them while
+    failing to open one that does not exist, so the list arrives on stderr and
+    the exit code says the run went wrong.
+
+    The friendly name is what the settings window shows, and the alternative
+    name is what a recording is started against, because two identical headsets
+    share the first and not the second.
+    """
+    global _windows_sources
+    if _windows_sources is not None and not refresh:
+        return _windows_sources
+    if not shutil.which("ffmpeg"):
+        return []
+    try:
+        printed = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-list_devices", "true",
+             "-f", "dshow", "-i", "dummy"],
+            capture_output=True, text=True, timeout=20,
+        ).stderr
+    except (subprocess.SubprocessError, OSError):
+        return []
+
+    found, pending = [], None
+    for line in printed.splitlines():
+        device = _DSHOW_DEVICE.search(line)
+        if device:
+            pending = device.group(1) if device.group(2) == "audio" else None
+            continue
+        alternative = _DSHOW_ALTERNATIVE.search(line)
+        if alternative and pending is not None:
+            found.append((alternative.group(1), pending))
+            pending = None
+    _windows_sources = found
+    return found
+
+
 def _sources():
     if not shutil.which("pactl"):
         return []
@@ -452,8 +572,7 @@ def _sources():
         return []
 
 
-def list_sources():
-    """[(name, description)] for every real input source."""
+def _list_sources_linux():
     return [
         (src.get("name", ""), src.get("description") or src.get("name", ""))
         for src in _sources()
@@ -461,12 +580,24 @@ def list_sources():
     ]
 
 
+def list_sources():
+    """[(name, description)] for every real input source."""
+    return (_list_sources_windows() if sys.platform == "win32"
+            else _list_sources_linux())
+
+
 def list_monitors():
     """[(name, description)] for the monitor of every output.
 
     Recording a monitor is recording whatever is being played, which in a
     meeting is the other participants and nothing of your own microphone.
+
+    Windows has none to offer. DirectShow is what reads a capture device from
+    a command line here, and it exposes microphones and nothing that carries
+    what the speakers are playing, so the list is empty rather than short.
     """
+    if sys.platform == "win32":
+        return []
     return [
         (src.get("name", ""), src.get("description") or src.get("name", ""))
         for src in _sources()
@@ -476,6 +607,8 @@ def list_monitors():
 
 def default_monitor():
     """The monitor of the output sound is currently going to, or ''."""
+    if sys.platform == "win32":
+        return ""
     if not shutil.which("pactl"):
         return ""
     try:
