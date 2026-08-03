@@ -15,12 +15,13 @@ import tarfile
 import textwrap
 import threading
 import time
+import zipfile
 from unittest import mock
 
 import ggml
 import hub
 from tests.support import (DikteTest, fake_urlopen, http_error, json_body,
-                           linux_only, url_error)
+                           linux_only, url_error, windows_only)
 
 
 def body(data, length=None):
@@ -75,6 +76,34 @@ def tarball(entries):
             info.mode = 0o755
             tar.addfile(info, io.BytesIO(content))
     return buf.getvalue()
+
+
+def zipball(entries):
+    """The same thing in the shape both projects ship for Windows."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in entries.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+# What one release looks like on the platform the tests are running on: the
+# archive to serve, the asset name to publish it under, and the two files that
+# have to come back out of it. The install path is the same code either way and
+# is worth running whole on both, rather than pinning it to the Linux tarball
+# and leaving the zip to be found by a user.
+if sys.platform == "win32":
+    RELEASE_ASSET = "whisper-bin-x64.zip"
+    RELEASE_ARCHIVE = zipball
+    RELEASE_ENTRIES = {"Release/whisper-server.exe": b"MZ not really a program",
+                       "Release/whisper.dll": b"not really a library"}
+    RELEASE_LIBRARY = "whisper.dll"
+else:
+    RELEASE_ASSET = "whisper-bin-ubuntu-x64.tar.gz"
+    RELEASE_ARCHIVE = tarball
+    RELEASE_ENTRIES = {"whisper-bin-ubuntu-x64/whisper-server": b"#!/bin/sh\nexit 0\n",
+                       "whisper-bin-ubuntu-x64/libwhisper.so": b"not really a library"}
+    RELEASE_LIBRARY = "libwhisper.so"
 
 
 class Local(DikteTest):
@@ -147,6 +176,16 @@ class Download(Local):
         self.assertFalse(target.exists())
         self.assertFalse(target.with_name("m.bin.part").exists())
 
+    def test_a_body_longer_than_announced_is_thrown_away(self):
+        data = b"z" * (ggml.DOWNLOAD_CHUNK * 3)
+        target = self.path("data", "models", "m.bin")
+        with fake_urlopen(body(data, length=ggml.DOWNLOAD_CHUNK)):
+            with self.assertRaises(ggml.LocalError) as caught:
+                ggml.download(item("m.bin", data), target)
+        self.assertIn("longer", str(caught.exception))
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name("m.bin.part").exists())
+
     def test_progress_is_reported_against_the_total(self):
         data = b"y" * (ggml.DOWNLOAD_CHUNK + 5)
         seen = []
@@ -177,11 +216,8 @@ class InstallProgram(Local):
     def setUp(self):
         super().setUp()
         # Built once, because the release listing has to publish its checksum
-        # and a tarball is not the same bytes twice.
-        self.archive = tarball({
-            "whisper-bin-ubuntu-x64/whisper-server": b"#!/bin/sh\nexit 0\n",
-            "whisper-bin-ubuntu-x64/libwhisper.so": b"not really a library",
-        })
+        # and an archive is not the same bytes twice.
+        self.archive = RELEASE_ARCHIVE(RELEASE_ENTRIES)
 
     def release(self, *names, archive=None):
         digest = hashlib.sha256(self.archive if archive is None else archive)
@@ -198,51 +234,55 @@ class InstallProgram(Local):
         return path, [call.args[0].full_url for call in calls.call_args_list]
 
     def test_the_binary_and_its_libraries_land_together(self):
-        path, _ = self.install("whisper-bin-ubuntu-x64.tar.gz")
+        path, _ = self.install(RELEASE_ASSET)
         self.assertTrue(os.path.isfile(path))
         self.assertTrue(os.access(path, os.X_OK))
         self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(path),
-                                                    "libwhisper.so")))
+                                                    RELEASE_LIBRARY)))
 
     def test_the_build_for_this_machine_is_the_one_fetched(self):
+        """A release carries every platform's build, and only one of them runs
+        here. The other two are the ones a port picks up by accident."""
         _, urls = self.install("whisper-bin-x64.zip", "whisper-bin-ubuntu-arm64.tar.gz",
                                "whisper-bin-ubuntu-x64.tar.gz")
-        self.assertTrue(urls[1].endswith("whisper-bin-ubuntu-x64.tar.gz"))
+        self.assertTrue(urls[1].endswith(RELEASE_ASSET))
 
     def test_a_release_with_nothing_for_this_machine_says_so(self):
         self.patch_attr(ggml, "_arch", lambda: "x64")
-        with fake_urlopen(self.release("whisper-bin-Win32.zip")):
+        stranger = ("whisper-bin-ubuntu-x64.tar.gz" if sys.platform == "win32"
+                    else "whisper-bin-Win32.zip")
+        with fake_urlopen(self.release(stranger)):
             with self.assertRaises(ggml.LocalError) as caught:
                 ggml.install_program(ggml.WHISPER)
         self.assertIn("this machine", str(caught.exception))
 
     def test_what_was_installed_is_remembered(self):
-        path, _ = self.install("whisper-bin-ubuntu-x64.tar.gz")
+        path, _ = self.install(RELEASE_ASSET)
         self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
         self.assertEqual(ggml.installed_version(ggml.WHISPER), "v1.9.1")
 
     def test_a_record_pointing_at_a_deleted_binary_counts_for_nothing(self):
-        path, _ = self.install("whisper-bin-ubuntu-x64.tar.gz")
+        path, _ = self.install(RELEASE_ASSET)
         os.unlink(path)
         self.assertEqual(ggml.installed_program(ggml.WHISPER), "")
 
     def test_the_archive_is_not_kept(self):
-        self.install("whisper-bin-ubuntu-x64.tar.gz")
+        self.install(RELEASE_ASSET)
         left = list((self.path("data", "bin", "whisper")).glob("*.tar.gz"))
         self.assertEqual(left, [])
 
     def test_the_previous_version_is_swept_up(self):
-        self.install("whisper-bin-ubuntu-x64.tar.gz")
+        self.install(RELEASE_ASSET)
         old = self.path("data", "bin", "whisper", "v1.9.0")
         old.mkdir(parents=True)
         (old / "whisper-server").write_bytes(b"older")
-        self.install("whisper-bin-ubuntu-x64.tar.gz")
+        self.install(RELEASE_ASSET)
         self.assertFalse(old.exists())
 
     def test_an_archive_without_the_binary_is_refused(self):
-        empty = tarball({"whisper-bin-ubuntu-x64/README": b"nothing here"})
+        empty = RELEASE_ARCHIVE({"README": b"nothing here"})
         with self.assertRaises(ggml.LocalError) as caught:
-            self.install("whisper-bin-ubuntu-x64.tar.gz", archive=empty)
+            self.install(RELEASE_ASSET, archive=empty)
         self.assertIn("whisper-server", str(caught.exception))
 
 
@@ -251,8 +291,8 @@ class InstallProgram(Local):
         # still have none.
         self.patch_attr(ggml, "_arch", lambda: "x64")
         listing = {"tag_name": "v1.8.0", "assets": [
-            {"name": "whisper-bin-ubuntu-x64.tar.gz",
-             "browser_download_url": "https://example.invalid/w.tar.gz",
+            {"name": RELEASE_ASSET,
+             "browser_download_url": f"https://example.invalid/{RELEASE_ASSET}",
              "size": 10}]}
         with serving(listing, self.archive):
             with self.assertRaises(ggml.LocalError) as caught:
@@ -261,7 +301,7 @@ class InstallProgram(Local):
         self.assertEqual(ggml.installed_program(ggml.WHISPER), "")
 
     def test_an_archive_that_is_not_what_was_promised_installs_nothing(self):
-        listing = self.release("whisper-bin-ubuntu-x64.tar.gz")
+        listing = self.release(RELEASE_ASSET)
         other = tarball({"whisper-bin-ubuntu-x64/whisper-server": b"#!/bin/sh\nrm -rf\n"})
         self.patch_attr(ggml, "_arch", lambda: "x64")
         with serving(listing, other):
@@ -276,7 +316,7 @@ class InstallProgram(Local):
         escape = tarball({"../../../escaped": b"should not land"})
         path = self.path("data", "bin", "whisper", "v1.9.1")
         with self.assertRaises(ggml.LocalError):
-            self.install("whisper-bin-ubuntu-x64.tar.gz", archive=escape)
+            self.install(RELEASE_ASSET, archive=escape)
         self.assertFalse(self.path("escaped").exists())
         self.assertFalse((path.parent.parent / "escaped").exists())
 
@@ -287,7 +327,7 @@ class InstallProgram(Local):
             info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
             tar.addfile(info)
         with self.assertRaises(ggml.LocalError):
-            self.install("whisper-bin-ubuntu-x64.tar.gz", archive=buf.getvalue())
+            self.install(RELEASE_ASSET, archive=buf.getvalue())
 
     def test_everything_is_asked_for_over_tls(self):
         for url in (hub.GITHUB_API, hub.HF_API, hub.HF_FILES):
@@ -297,13 +337,52 @@ class InstallProgram(Local):
     def test_llama_takes_the_vulkan_build_when_there_is_a_loader(self):
         self.patch_attr(ggml, "_arch", lambda: "x64")
         self.patch_attr(ggml, "_has_vulkan", lambda: True)
-        self.assertEqual(ggml._wanted_assets(ggml.LLAMA)[0],
+        self.assertEqual(ggml._wanted_assets_linux(ggml.LLAMA)[0],
                          "bin-ubuntu-vulkan-x64.tar.gz")
 
     def test_llama_falls_back_to_the_plain_build_without_one(self):
         self.patch_attr(ggml, "_arch", lambda: "x64")
         self.patch_attr(ggml, "_has_vulkan", lambda: False)
-        self.assertEqual(ggml._wanted_assets(ggml.LLAMA), ("bin-ubuntu-x64.tar.gz",))
+        self.assertEqual(ggml._wanted_assets_linux(ggml.LLAMA),
+                         ("bin-ubuntu-x64.tar.gz",))
+
+
+class WindowsAssets(Local):
+    """Which release file to take on Windows, where both projects publish zips
+    under names that do not line up with each other or with the Linux ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch_attr(ggml, "_arch", lambda: "x64")
+
+    def test_llama_takes_the_vulkan_build_when_there_is_a_loader(self):
+        self.patch_attr(ggml, "_has_vulkan", lambda: True)
+        self.assertEqual(ggml._wanted_assets_windows(ggml.LLAMA),
+                         ("bin-win-vulkan-x64.zip", "bin-win-cpu-x64.zip"))
+
+    def test_llama_falls_back_to_the_cpu_build_without_one(self):
+        self.patch_attr(ggml, "_has_vulkan", lambda: False)
+        self.assertEqual(ggml._wanted_assets_windows(ggml.LLAMA),
+                         ("bin-win-cpu-x64.zip",))
+
+    def test_whisper_has_no_win_in_its_name_and_no_vulkan_build(self):
+        """whisper.cpp calls its Windows zip whisper-bin-x64.zip, and the
+        blas and cublas ones beside it end the same way, so the whole name is
+        what gets matched rather than the tail llama.cpp would need."""
+        self.patch_attr(ggml, "_has_vulkan", lambda: True)
+        self.assertEqual(ggml._wanted_assets_windows(ggml.WHISPER),
+                         ("whisper-bin-x64.zip",))
+
+    def test_the_vulkan_loader_is_looked_for_under_its_windows_name(self):
+        seen = []
+
+        def find(name):
+            seen.append(name)
+            return "C:\\Windows\\system32\\vulkan-1.dll" if name == "vulkan-1" else None
+
+        self.patch_attr(ggml.ctypes.util, "find_library", find)
+        self.assertTrue(ggml._has_vulkan_windows())
+        self.assertIn("vulkan-1", seen)
 
 
 class WhichCopyRuns(Local):
@@ -567,6 +646,23 @@ class Servers(Local):
 
     @linux_only
     def test_a_pid_that_belongs_to_something_else_is_left_alone(self):
+        server = self.server()
+        server._remember(os.getpid())     # this test runner, not a server
+        self.assertFalse(server.sweep())
+
+    @windows_only
+    def test_a_server_a_killed_dikte_left_behind_is_swept_up_on_windows(self):
+        server = self.server()
+        server.serve()
+        proc, server._proc = server._proc, None
+        self.assertTrue(server.sweep())
+        proc.wait(timeout=10)
+        self.assertIsNotNone(proc.poll())
+
+    @windows_only
+    def test_a_pid_that_belongs_to_something_else_is_left_alone_on_windows(self):
+        """The one thing this must never get wrong: pids come round again, and
+        the process wearing one now is usually not the server that had it."""
         server = self.server()
         server._remember(os.getpid())     # this test runner, not a server
         self.assertFalse(server.sweep())

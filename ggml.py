@@ -37,11 +37,13 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tarfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 import hub
 from i18n import t
@@ -150,11 +152,13 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             total = int(response.headers.get("Content-Length") or item.size or 0)
+            stopped = False
+            overlong = False
             with open(part, "wb") as out:
                 while True:
                     if should_stop is not None and should_stop():
-                        part.unlink(missing_ok=True)
-                        return False
+                        stopped = True
+                        break
                     block = response.read(DOWNLOAD_CHUNK)
                     if not block:
                         break
@@ -164,11 +168,20 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
                     # More than was announced: a body that does not end is the
                     # one way this loop could run until the disk is full.
                     if total and done > total:
-                        part.unlink(missing_ok=True)
-                        raise LocalError(t("{name} is longer than it said it "
-                                           "would be.", name=item.name))
+                        overlong = True
+                        break
                     if on_progress is not None:
                         on_progress(done, total)
+            # Both of these throw the part file away, and Windows refuses to
+            # unlink one that is still open, so neither can happen until the
+            # block above has closed it.
+            if stopped:
+                part.unlink(missing_ok=True)
+                return False
+            if overlong:
+                part.unlink(missing_ok=True)
+                raise LocalError(t("{name} is longer than it said it "
+                                   "would be.", name=item.name))
         # A proxy notice or an error page that came back as 200 would otherwise
         # be renamed into place and only fail when something tries to read it.
         if total and done != total:
@@ -208,6 +221,16 @@ def _arch():
     return "x64"
 
 
+def _has_vulkan_linux():
+    return bool(ctypes.util.find_library("vulkan"))
+
+
+def _has_vulkan_windows():
+    """The loader is called vulkan-1.dll here, which is not a name the Linux
+    spelling would ever find."""
+    return bool(ctypes.util.find_library("vulkan-1"))
+
+
 def _has_vulkan():
     """Whether a Vulkan loader is installed, which decides which build to fetch.
 
@@ -216,15 +239,37 @@ def _has_vulkan():
     fetching the Vulkan one for a machine that cannot load it would only make
     the download bigger.
     """
-    return bool(ctypes.util.find_library("vulkan"))
+    return (_has_vulkan_windows() if sys.platform == "win32"
+            else _has_vulkan_linux())
 
 
-def _wanted_assets(program):
-    """Asset name endings to accept, best first."""
+def _wanted_assets_linux(program):
     arch = _arch()
     if program is LLAMA and _has_vulkan():
         return (f"bin-ubuntu-vulkan-{arch}.tar.gz", f"bin-ubuntu-{arch}.tar.gz")
     return (f"bin-ubuntu-{arch}.tar.gz",)
+
+
+def _wanted_assets_windows(program):
+    """The two projects name their Windows zips differently.
+
+    llama.cpp puts the backend in the name and needs a tail to match on, while
+    whisper.cpp publishes whisper-bin-x64.zip with blas and cublas builds
+    beside it that end in the same three words. Matching whisper on its whole
+    name is what keeps the plain build from losing to one of those.
+    """
+    arch = _arch()
+    if program is LLAMA:
+        if _has_vulkan():
+            return (f"bin-win-vulkan-{arch}.zip", f"bin-win-cpu-{arch}.zip")
+        return (f"bin-win-cpu-{arch}.zip",)
+    return (f"whisper-bin-{arch}.zip",)
+
+
+def _wanted_assets(program):
+    """Asset name endings to accept, best first."""
+    return (_wanted_assets_windows(program) if sys.platform == "win32"
+            else _wanted_assets_linux(program))
 
 
 def _install_record(program):
@@ -267,27 +312,94 @@ def system_program(program):
     return bool(shutil.which(program.binary))
 
 
+def _command_line_linux(pid):
+    try:
+        blob = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    return blob.replace(b"\0", b" ").decode("utf-8", "replace")
+
+
+def _command_line_windows(pid):
+    """Windows keeps a command line inside the process rather than in a file,
+    and WMI is the supported way to ask another one for its own.
+
+    Starting PowerShell is not cheap, and nothing pays for it on a normal run:
+    the only caller looks first for a pid file, which exists only when a Dikte
+    was killed without getting to clean up after itself.
+    """
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
+             ".CommandLine"],
+            capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip()
+
+
+def _command_line(pid):
+    """How a running process was started, or "" when it cannot be read.
+
+    Empty is the answer that keeps a pid alone, which is the safe way to be
+    wrong: a pid handed out again belongs to somebody else's process.
+    """
+    return (_command_line_windows(pid) if sys.platform == "win32"
+            else _command_line_linux(pid))
+
+
+def _binary_names(name):
+    """What the program is called in the archive, best first.
+
+    A Windows release carries whisper-server.exe, and rglob matches a name
+    rather than a stem, so the bare name would find nothing there.
+    """
+    return (f"{name}.exe", name) if sys.platform == "win32" else (name,)
+
+
 def _find_binary(root, name):
-    for path in sorted(pathlib.Path(root).rglob(name)):
-        if path.is_file():
-            return path
+    for candidate in _binary_names(name):
+        for path in sorted(pathlib.Path(root).rglob(candidate)):
+            if path.is_file():
+                return path
     return None
 
 
+def _extract_tar(archive, into):
+    with tarfile.open(archive, "r:gz") as tar:
+        try:
+            tar.extractall(into, filter="data")
+        except TypeError:      # Python without the extraction filters
+            tar.extractall(into)
+
+
+def _extract_zip(archive, into):
+    """What both projects ship for Windows.
+
+    ZipFile writes a member's name through its own sanitiser, which drops a
+    drive letter, a leading separator and every "..", so a member cannot land
+    outside `into` the way a tar entry could.
+    """
+    with zipfile.ZipFile(archive) as zf:
+        zf.extractall(into)
+
+
 def _extract(archive, into):
-    """Unpack a release tarball, refusing anything that reaches outside `into`.
+    """Unpack a release archive, refusing anything that reaches outside `into`.
 
     The archives lay their libraries next to their binaries and are linked with
     an $ORIGIN runpath, so a whole directory is what has to survive the trip and
     the binary cannot be lifted out of it.
+
+    Which unpacker to use follows the file rather than the platform: what was
+    downloaded is what has to be opened.
     """
+    unpack = (_extract_zip if str(archive).endswith(".zip") else _extract_tar)
     try:
-        with tarfile.open(archive, "r:gz") as tar:
-            try:
-                tar.extractall(into, filter="data")
-            except TypeError:      # Python without the extraction filters
-                tar.extractall(into)
-    except (tarfile.TarError, OSError) as exc:
+        unpack(archive, into)
+    except (tarfile.TarError, zipfile.BadZipFile, OSError) as exc:
         raise LocalError(t("Could not unpack {name}: {error}",
                            name=os.path.basename(str(archive)), error=exc)) from exc
 
@@ -678,12 +790,8 @@ class Server:
         could be somebody else's copy; the name together with Dikte's own data
         directory on the command line could not.
         """
-        try:
-            blob = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
-        except OSError:
-            return False
-        return (self.program.binary.encode() in blob
-                and str(DATA_DIR).encode() in blob)
+        line = _command_line(pid)
+        return bool(line) and self.program.binary in line and str(DATA_DIR) in line
 
     def sweep(self):
         """Kill a server a previous Dikte left behind. True when one was found.
