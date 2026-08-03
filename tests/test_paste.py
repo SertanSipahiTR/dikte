@@ -16,7 +16,8 @@ from typing import ClassVar
 from unittest import mock
 
 import paste
-from tests.support import DikteTest, FakeCompleted, linux_only, only_these_tools
+from tests.support import (DikteTest, FakeCompleted, linux_only, only_these_tools,
+                           windows_only)
 
 
 @linux_only
@@ -230,6 +231,95 @@ class X11(DesktopContract, DikteTest):
         with self.assertRaises(paste.PasteError) as caught:
             self.press("ctrl+v", FakeCompleted(returncode=1, stderr="bad keysym"))
         self.assertNotIn("ydotoold", str(caught.exception))
+
+
+class WindowsKeyEvents(DikteTest):
+    """The order a combination is sent in, which is the whole of a paste.
+
+    Pure enough to run anywhere, and worth it: a paste that lets go of Ctrl
+    before it lets go of V types a v into the document instead of pasting.
+    """
+
+    def test_it_goes_down_in_order_and_up_in_reverse(self):
+        ctrl, v = paste.VIRTUAL_KEYS["ctrl"], paste.VIRTUAL_KEYS["v"]
+        self.assertEqual(paste._key_events_windows("ctrl+v"),
+                         [(ctrl, True), (v, True), (v, False), (ctrl, False)])
+
+    def test_three_keys(self):
+        ctrl = paste.VIRTUAL_KEYS["ctrl"]
+        shift = paste.VIRTUAL_KEYS["shift"]
+        v = paste.VIRTUAL_KEYS["v"]
+        self.assertEqual(paste._key_events_windows("ctrl+shift+v"),
+                         [(ctrl, True), (shift, True), (v, True),
+                          (v, False), (shift, False), (ctrl, False)])
+
+    def test_every_key_the_shared_table_allows_has_one_here(self):
+        """paste._keys() is what decides a shortcut is spellable, and it is
+        the same table on both platforms, so a key it accepts and this cannot
+        send is a shortcut that parses and then does nothing."""
+        for key in paste.KEYCODES:
+            with self.subTest(key=key):
+                self.assertIn(key, paste.VIRTUAL_KEYS)
+
+    def test_a_key_nobody_mapped_is_refused(self):
+        with self.assertRaises(paste.PasteError) as caught:
+            paste._key_events_windows("ctrl+f13")
+        self.assertIn("f13", str(caught.exception))
+
+    def test_case_and_spacing_do_not_matter(self):
+        self.assertEqual(paste._key_events_windows(" Ctrl + V "),
+                         paste._key_events_windows("ctrl+v"))
+
+
+@windows_only
+class WindowsClipboard(DikteTest):
+    """The promises DesktopContract holds the other two to, kept here by the
+    operating system rather than by a pair of programs."""
+
+    def test_there_is_always_something_to_paste_with(self):
+        """Nothing to install and nothing to find on a PATH: the key press and
+        the clipboard are both the operating system's own."""
+        with only_these_tools():
+            self.assertTrue(paste.paste_ready())
+
+    def test_the_text_survives_the_round_trip(self):
+        before = paste.read_clipboard()
+        self.addCleanup(paste.copy_bytes, before)
+        paste.copy("günaydın")
+        self.assertEqual(paste.read_clipboard(), "günaydın".encode())
+
+    def test_the_bytes_go_back_untouched(self):
+        before = paste.read_clipboard()
+        self.addCleanup(paste.copy_bytes, before)
+        paste.copy("something else entirely")
+        paste.copy_bytes("günaydın".encode())
+        self.assertEqual(paste.read_clipboard(), "günaydın".encode())
+
+    def test_there_is_nothing_to_restore(self):
+        before = paste.read_clipboard()
+        self.addCleanup(paste.copy_bytes, before)
+        paste.copy("left alone")
+        paste.copy_bytes(None)
+        self.assertEqual(paste.read_clipboard(), b"left alone")
+
+    def test_restoring_never_raises(self):
+        """It runs after the paste went in; failing here must not undo that."""
+        with mock.patch.object(paste, "_clipboard_set_windows",
+                               side_effect=OSError("nope")):
+            paste.copy_bytes(b"whatever was there before")
+
+    def test_a_clipboard_that_will_not_open_is_reported(self):
+        with mock.patch.object(paste, "_clipboard_set_windows",
+                               side_effect=OSError("nope")), \
+                self.assertRaises(paste.PasteError):
+            paste.copy("hello")
+
+    def test_a_key_press_that_goes_nowhere_is_reported(self):
+        with mock.patch.object(paste, "_send_key_events_windows",
+                               return_value=0), \
+                mock.patch.object(paste.time, "sleep", lambda seconds: None), \
+                self.assertRaises(paste.PasteError):
+            paste.press("ctrl+v")
 
 
 if __name__ == "__main__":

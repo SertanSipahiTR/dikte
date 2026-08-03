@@ -11,6 +11,7 @@ import collections
 import os
 import shutil
 import subprocess
+import sys
 import time
 
 from i18n import t
@@ -82,6 +83,157 @@ X11 = Desktop(
 )
 
 
+# --- Windows ---------------------------------------------------------------
+
+# The same keys KEYCODES holds, in the numbers SendInput takes. The two tables
+# are kept in step by a test: a key a shortcut may be spelled with and this
+# cannot send is a shortcut that parses and then does nothing.
+VIRTUAL_KEYS = {
+    "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12,
+    "super": 0x5B, "meta": 0x5B,
+    "v": 0x56, "insert": 0x2D, "enter": 0x0D, "return": 0x0D,
+}
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+KEYEVENTF_KEYUP = 0x0002
+INPUT_KEYBOARD = 1
+
+
+def _key_events_windows(shortcut):
+    """[(virtual key, pressed)] for one combination.
+
+    Down in the order written and up in reverse, which is what a focused
+    application expects: letting go of Ctrl before V types a v into the
+    document rather than pasting into it.
+    """
+    codes = [VIRTUAL_KEYS[key] for key in _keys(shortcut)]
+    return ([(code, True) for code in codes]
+            + [(code, False) for code in reversed(codes)])
+
+
+def _win32():
+    """user32 and kernel32 with the signatures spelled out.
+
+    Every one of them, not only the ones that look like they matter: a handle
+    left to default comes back as a 32 bit int, which on a 64 bit process is
+    half a pointer, and the crash lands later in whatever is handed it.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    return user32, kernel32
+
+
+def _clipboard_get_windows():
+    """What is on the clipboard as text, or None.
+
+    Only text. An image left on the clipboard is not handed back, and so is
+    not put back afterwards either, which is the one thing the restore does
+    not cover here.
+    """
+    import ctypes
+    user32, kernel32 = _win32()
+    if not user32.OpenClipboard(None):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            return None
+        try:
+            return ctypes.c_wchar_p(pointer).value
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def _clipboard_set_windows(text):
+    """Put text on the clipboard, which owns the memory once it has it.
+
+    The block is allocated moveable and handed over rather than freed: the
+    clipboard takes ownership, and freeing it here would be freeing what
+    somebody else now holds.
+    """
+    import ctypes
+    user32, kernel32 = _win32()
+    size = (len(text) + 1) * ctypes.sizeof(ctypes.c_wchar)
+    block = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+    if not block:
+        raise OSError(ctypes.get_last_error(), "out of memory for the clipboard")
+    pointer = kernel32.GlobalLock(block)
+    if not pointer:
+        raise OSError(ctypes.get_last_error(), "could not lock the clipboard block")
+    ctypes.memmove(pointer, ctypes.create_unicode_buffer(text), size)
+    kernel32.GlobalUnlock(block)
+
+    if not user32.OpenClipboard(None):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(CF_UNICODETEXT, block):
+            raise OSError(ctypes.get_last_error(), "could not set the clipboard")
+    finally:
+        user32.CloseClipboard()
+
+
+def _send_key_events_windows(events):
+    """Send key events; the number of them that went in.
+
+    SendInput reports how many it accepted, and a zero is the interesting
+    answer: a window running as administrator refuses input from a process
+    that is not, and nothing else says so.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+                    ("dwExtraInfo", ctypes.POINTER(wintypes.ULONG))]
+
+    class INPUT(ctypes.Structure):
+        class _VALUE(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT)]
+        _anonymous_ = ("value",)
+        _fields_ = [("type", wintypes.DWORD), ("value", _VALUE)]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+
+    batch = (INPUT * len(events))()
+    for slot, (code, pressed) in zip(batch, events):
+        slot.type = INPUT_KEYBOARD
+        slot.ki = KEYBDINPUT(wVk=code, wScan=0,
+                             dwFlags=0 if pressed else KEYEVENTF_KEYUP,
+                             time=0, dwExtraInfo=None)
+    return user32.SendInput(len(batch), batch, ctypes.sizeof(INPUT))
+
+
 def desktop():
     """The pair of programs this session's clipboard and keyboard go through.
 
@@ -98,7 +250,7 @@ def desktop():
 
 # --- the clipboard ---------------------------------------------------------
 
-def read_clipboard():
+def _read_clipboard_linux():
     here = desktop()
     if not shutil.which(here.read_command[0]):
         return None
@@ -107,6 +259,19 @@ def read_clipboard():
     except (subprocess.SubprocessError, OSError):
         return None
     return res.stdout if res.returncode == 0 else None
+
+
+def _read_clipboard_windows():
+    try:
+        text = _clipboard_get_windows()
+    except OSError:
+        return None
+    return None if text is None else text.encode("utf-8")
+
+
+def read_clipboard():
+    return (_read_clipboard_windows() if sys.platform == "win32"
+            else _read_clipboard_linux())
 
 
 def _run_copy(payload):
@@ -121,7 +286,7 @@ def _run_copy(payload):
     )
 
 
-def copy(text):
+def _copy_linux(text):
     here = desktop()
     if not shutil.which(here.clipboard):
         raise PasteError(t("{tool} not found. Install {packages}.",
@@ -135,8 +300,19 @@ def copy(text):
                            tool=here.clipboard, code=res.returncode))
 
 
-def copy_bytes(data):
-    if data is None or not shutil.which(desktop().clipboard):
+def _copy_windows(text):
+    try:
+        _clipboard_set_windows(text)
+    except OSError as exc:
+        raise PasteError(t("Could not copy to clipboard: {error}", error=exc)) from exc
+
+
+def copy(text):
+    return _copy_windows(text) if sys.platform == "win32" else _copy_linux(text)
+
+
+def _copy_bytes_linux(data):
+    if not shutil.which(desktop().clipboard):
         return
     try:
         _run_copy(data)
@@ -144,14 +320,47 @@ def copy_bytes(data):
         pass
 
 
+def _copy_bytes_windows(data):
+    try:
+        _clipboard_set_windows(data.decode("utf-8"))
+    except (OSError, UnicodeDecodeError):
+        pass
+
+
+def copy_bytes(data):
+    """Put back what was on the clipboard before. Never raises: it runs after
+    the paste has already gone in, and failing here must not undo that."""
+    if data is None:
+        return
+    return (_copy_bytes_windows(data) if sys.platform == "win32"
+            else _copy_bytes_linux(data))
+
+
 # --- the key press ---------------------------------------------------------
 
 def paste_ready():
+    """Windows has nothing to install for this and nothing to find on a PATH:
+    the clipboard and the key press are both the operating system's own."""
+    if sys.platform == "win32":
+        return True
     return shutil.which(desktop().keyboard) is not None
 
 
-def press(shortcut="ctrl+v", delay=0.12):
-    """Press a key combination, e.g. 'ctrl+v'."""
+def _press_windows(shortcut, delay):
+    events = _key_events_windows(shortcut)   # before the wait, so a bad key is quick
+    time.sleep(delay)                        # let focus come back
+    try:
+        sent = _send_key_events_windows(events)
+    except OSError as exc:
+        raise PasteError(t("Could not send the key press: {error}",
+                           error=exc)) from exc
+    if sent != len(events):
+        raise PasteError(t(
+            "The key press was refused. A window running as administrator "
+            "does not take one from a program that is not."))
+
+
+def _press_linux(shortcut, delay):
     here = desktop()
     if not paste_ready():
         raise PasteError(t("{tool} not found, cannot paste automatically.",
@@ -169,3 +378,9 @@ def press(shortcut="ctrl+v", delay=0.12):
                     error=res.stderr.strip() or "unknown error")
         raise PasteError(f"{message}\n{t(here.key_hint)}" if here.key_hint
                          else message)
+
+
+def press(shortcut="ctrl+v", delay=0.12):
+    """Press a key combination, e.g. 'ctrl+v'."""
+    return (_press_windows(shortcut, delay) if sys.platform == "win32"
+            else _press_linux(shortcut, delay))
