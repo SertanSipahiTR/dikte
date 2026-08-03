@@ -33,6 +33,13 @@ from tests.support import (
 # machine rather than invented: the names are localised, they arrive on stderr,
 # and each one is followed by the alternative name that is unique where the
 # friendly one is not.
+OPENAL_LISTING = (
+    "[in#0 @ 0000] List of OpenAL capture devices on this system:\n"
+    "[in#0 @ 0000]   OpenAL Soft on Mikrofon Dizisi (Intel® Smart Sound)\n"
+    "[in#0 @ 0000]   OpenAL Soft on Kulaklık (AirPods Pro)\n"
+    "Error opening input file dummy.\n"
+)
+
 DSHOW_LISTING = (
     '[in#0 @ 0000] "Integrated Camera" (video)\n'
     '[in#0 @ 0000]   Alternative name "@device_pnp_\\\\?\\usb#vid_5986&pid_215d"\n'
@@ -317,6 +324,11 @@ class WindowsDeviceList(DikteTest):
     started against, so it is worth pinning the same way the pactl parsing is.
     """
 
+    def setUp(self):
+        super().setUp()
+        for cache in ("_dshow_sources", "_openal_sources", "_openal_present"):
+            self.patch_attr(audio, cache, None)
+
     def listing(self, text=DSHOW_LISTING):
         # ffmpeg prints the list while failing to open the device it was given,
         # so the output arrives on stderr and the exit code is not zero.
@@ -327,7 +339,7 @@ class WindowsDeviceList(DikteTest):
     def test_the_microphones_are_listed_and_the_camera_is_not(self):
         self.listing()
         with only_these_tools("ffmpeg"):
-            found = audio._list_sources_windows(refresh=True)
+            found = audio._list_sources_dshow(refresh=True)
         self.assertEqual([label for _, label in found],
                          ["Mikrofon Dizisi (Intel® Smart Sound)",
                           "Headset (WH-1000XM4)"])
@@ -337,12 +349,12 @@ class WindowsDeviceList(DikteTest):
         alternative name is what tells them apart."""
         self.listing()
         with only_these_tools("ffmpeg"):
-            found = audio._list_sources_windows(refresh=True)
+            found = audio._list_sources_dshow(refresh=True)
         self.assertEqual(found[0][0], "@device_cm_{33D9A762}\\wave_{0FEFD438}")
 
     def test_without_ffmpeg_the_list_is_empty_rather_than_an_error(self):
         with only_these_tools():
-            self.assertEqual(audio._list_sources_windows(refresh=True), [])
+            self.assertEqual(audio._list_sources_dshow(refresh=True), [])
 
     def test_the_listing_is_read_as_utf8(self):
         """ffmpeg writes device names in UTF-8 and Windows hands a program the
@@ -356,7 +368,7 @@ class WindowsDeviceList(DikteTest):
 
         self.patch_attr(audio.subprocess, "run", remember)
         with only_these_tools("ffmpeg"):
-            audio._list_sources_windows(refresh=True)
+            audio._list_sources_dshow(refresh=True)
         self.assertEqual(seen.get("encoding"), "utf-8")
         self.assertEqual(seen.get("errors"), "replace")
 
@@ -372,18 +384,24 @@ class WindowsDeviceList(DikteTest):
 
         self.patch_attr(audio.subprocess, "run", counted)
         with only_these_tools("ffmpeg"):
-            audio._list_sources_windows(refresh=True)
-            audio._list_sources_windows()
-            audio._list_sources_windows()
+            audio._list_sources_dshow(refresh=True)
+            audio._list_sources_dshow()
+            audio._list_sources_dshow()
         self.assertEqual(len(calls), 1)
 
 
 @windows_only
 class WindowsRecordingCommand(DikteTest):
-    """ffmpeg through DirectShow, which is what reads a microphone here."""
+    """The DirectShow command, which is what a build without OpenAL falls to."""
+
+    def setUp(self):
+        super().setUp()
+        for cache in ("_dshow_sources", "_openal_sources", "_openal_present"):
+            self.patch_attr(audio, cache, None)
+        self.patch_attr(audio, "_has_openal", lambda refresh=False: False)
 
     def sources(self, *found):
-        self.patch_attr(audio, "_list_sources_windows",
+        self.patch_attr(audio, "_list_sources_dshow",
                         lambda refresh=False: list(found))
 
     def test_it_captures_the_format_the_rest_of_the_code_expects(self):
@@ -605,3 +623,111 @@ class RecorderChain(DikteTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OpenAlDeviceList(DikteTest):
+    """Parsing what ffmpeg says its OpenAL capture devices are."""
+
+    def setUp(self):
+        super().setUp()
+        for cache in ("_dshow_sources", "_openal_sources", "_openal_present"):
+            self.patch_attr(audio, cache, None)
+
+    def listing(self, text=OPENAL_LISTING):
+        self.patch_attr(audio.subprocess, "run",
+                        lambda *a, **k: FakeCompleted(stdout="", stderr=text,
+                                                      returncode=1))
+
+    def test_the_devices_are_listed_and_the_heading_is_not(self):
+        self.listing()
+        with only_these_tools("ffmpeg"):
+            found = audio._list_sources_openal(refresh=True)
+        self.assertEqual([name for name, _ in found],
+                         ["OpenAL Soft on Mikrofon Dizisi (Intel® Smart Sound)",
+                          "OpenAL Soft on Kulaklık (AirPods Pro)"])
+
+    def test_the_label_drops_the_prefix_every_one_of_them_carries(self):
+        self.listing()
+        with only_these_tools("ffmpeg"):
+            found = audio._list_sources_openal(refresh=True)
+        self.assertEqual([label for _, label in found],
+                         ["Mikrofon Dizisi (Intel® Smart Sound)",
+                          "Kulaklık (AirPods Pro)"])
+
+    def test_nothing_listed_at_all(self):
+        self.listing("List of OpenAL capture devices on this system:\n")
+        with only_these_tools("ffmpeg"):
+            self.assertEqual(audio._list_sources_openal(refresh=True), [])
+
+
+@windows_only
+class WindowsCaptureDevice(DikteTest):
+    """Which of ffmpeg's two capture devices reads the microphone.
+
+    OpenAL opens one in about a third of the time DirectShow takes and hands
+    the samples over in smaller pieces, both of which are the difference
+    between a dictation that catches the first word and one that does not.
+    """
+
+    def setUp(self):
+        super().setUp()
+        for cache in ("_dshow_sources", "_openal_sources", "_openal_present"):
+            self.patch_attr(audio, cache, None)
+
+    def openal(self, present):
+        self.patch_attr(audio, "_has_openal", lambda refresh=False: present)
+
+    def test_openal_is_preferred(self):
+        self.openal(True)
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command()
+        self.assertIn("openal", cmd)
+        self.assertNotIn("dshow", cmd)
+
+    def test_it_needs_no_device_named_to_open_the_default_one(self):
+        """DirectShow has no default, and finding out what to use instead
+        costs a second that a key press cannot wait for."""
+        self.openal(True)
+        asked = []
+        self.patch_attr(audio, "_list_sources_windows",
+                        lambda refresh=False: asked.append(1) or [])
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command()
+        self.assertEqual(cmd[cmd.index("-i") + 1], "")
+        self.assertEqual(asked, [])
+
+    def test_a_chosen_microphone_is_the_one_opened(self):
+        self.openal(True)
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command("OpenAL Soft on Kulaklık (AirPods Pro)")
+        self.assertEqual(cmd[cmd.index("-i") + 1],
+                         "OpenAL Soft on Kulaklık (AirPods Pro)")
+
+    def test_directshow_is_the_fallback_for_a_build_without_it(self):
+        self.openal(False)
+        self.patch_attr(audio, "_list_sources_dshow",
+                        lambda refresh=False: [("@device_cm_{a}", "Mikrofon")])
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command()
+        self.assertIn("dshow", cmd)
+        self.assertIn("audio=@device_cm_{a}", cmd)
+
+    def test_the_fallback_asks_for_a_buffer_it_can_keep_up_with(self):
+        """Left at the driver's default, DirectShow hands over half a second
+        at a time and the waveform stands still and jumps."""
+        self.openal(False)
+        self.patch_attr(audio, "_list_sources_dshow",
+                        lambda refresh=False: [("@device_cm_{a}", "Mikrofon")])
+        with only_these_tools("ffmpeg"):
+            cmd = audio.recording_command()
+        self.assertIn("-audio_buffer_size", cmd)
+
+    def test_the_settings_list_follows_whichever_one_is_used(self):
+        self.patch_attr(audio, "_list_sources_openal",
+                        lambda refresh=False: [("openal-one", "One")])
+        self.patch_attr(audio, "_list_sources_dshow",
+                        lambda refresh=False: [("dshow-one", "One")])
+        self.openal(True)
+        self.assertEqual(audio.list_sources(), [("openal-one", "One")])
+        self.openal(False)
+        self.assertEqual(audio.list_sources(), [("dshow-one", "One")])

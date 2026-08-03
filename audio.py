@@ -199,32 +199,45 @@ def write_wav(pcm, rate=RATE, channels=CHANNELS, width=SAMPLE_WIDTH):
     return path
 
 
-def _recording_command_windows(target=""):
-    """ffmpeg through DirectShow, which is what reads a microphone here.
+# What parec is asked for on the other platform, in the options ffmpeg has for
+# it: hand each block over as it is ready, and make a block the unit the level
+# meter reads. Left alone it buffers, which the waveform shows as a still bar
+# that jumps, and which can cost the tail of a recording on the way out.
+_FFMPEG_HEAD = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error"]
+_FFMPEG_TAIL = ["-ac", str(CHANNELS), "-ar", str(RATE), "-f", "s16le",
+                "-flush_packets", "1", "-blocksize", str(CHUNK_BYTES), "-"]
 
-    DirectShow has no notion of a default device, so one has to be named even
-    when the settings name none, and the first one listed is the choice left.
-    ffmpeg resamples whatever the device runs at down to the rate the rest of
-    this file is written in.
+# How much the DirectShow device is allowed to gather before handing any of it
+# over, in milliseconds. Its own default is around half a second, which arrives
+# as a waveform that stands still and then jumps eight chunks at once.
+DSHOW_BUFFER_MS = 50
+
+
+def _recording_command_windows(target=""):
+    """ffmpeg is what reads a microphone from a command line here, and it has
+    two capture devices to do it through.
+
+    OpenAL opens one in about a third of the time DirectShow takes, hands the
+    samples over in pieces a third the size, and knows what the default device
+    is, which DirectShow does not. On a key press all three matter: the first
+    is the start of the sentence, and the third is a second of enumerating
+    devices that a recording would otherwise wait behind.
+
+    Not every ffmpeg is built with it, so DirectShow stays as the fallback,
+    the same way pw-record stands behind parec on the other platform.
     """
     if not shutil.which("ffmpeg"):
         return []
+    if _has_openal():
+        # An empty name is the default device, which is what no target means.
+        return [*_FFMPEG_HEAD, "-f", "openal", "-i", target, *_FFMPEG_TAIL]
     if not target:
-        found = _list_sources_windows()
+        found = _list_sources_dshow()
         if not found:
             return []
         target = found[0][0]
-    return [
-        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
-        "-f", "dshow", "-i", f"audio={target}",
-        "-ac", str(CHANNELS), "-ar", str(RATE), "-f", "s16le",
-        # What parec is asked for on the other platform, in the two options
-        # ffmpeg has for it: hand each block over as it is ready, and make a
-        # block the unit the level meter reads. Left alone it buffers, which
-        # the waveform shows as a still bar that jumps, and which can cost the
-        # tail of a recording when the process is asked to stop.
-        "-flush_packets", "1", "-blocksize", str(CHUNK_BYTES), "-",
-    ]
+    return [*_FFMPEG_HEAD, "-audio_buffer_size", str(DSHOW_BUFFER_MS),
+            "-f", "dshow", "-i", f"audio={target}", *_FFMPEG_TAIL]
 
 
 def _recording_command_linux(target=""):
@@ -513,44 +526,81 @@ def _peak(samples):
 # before recording starts is a dictation with its first word cut off. The
 # settings window asks with refresh=True, which is where a headset plugged in
 # since the application started gets noticed.
-_windows_sources = None
+_dshow_sources = None
+_openal_sources = None
+_openal_present = None
 
 # ffmpeg names a device, then names it again the way that cannot repeat.
 _DSHOW_DEVICE = re.compile(r'"([^"]+)" \((audio|video)\)')
 _DSHOW_ALTERNATIVE = re.compile(r'Alternative name "([^"]+)"')
+# Every line ffmpeg prints carries a bracketed prefix; a device is one of the
+# indented ones under the heading.
+_LISTED = re.compile(r"^\[[^\]]*\]\s{2,}(\S.*?)\s*$")
+OPENAL_PREFIX = "OpenAL Soft on "
 
 
-def _list_sources_windows(refresh=False):
-    """[(name, description)] for every DirectShow capture device that is audio.
+def _ffmpeg_listing(*device):
+    """What ffmpeg prints when asked what capture devices it can see.
 
-    ffmpeg has no command that lists devices and succeeds: it prints them while
+    There is no command that lists them and succeeds: it prints the list while
     failing to open one that does not exist, so the list arrives on stderr and
-    the exit code says the run went wrong.
+    the exit code says the run went wrong. The names come out as UTF-8 whatever
+    the machine's code page is, and decoding them with the code page instead
+    hands the settings window mojibake.
+    """
+    if not shutil.which("ffmpeg"):
+        return ""
+    try:
+        return subprocess.run(
+            ["ffmpeg", "-hide_banner", "-list_devices", "true",
+             *device, "-i", "dummy"],
+            capture_output=True, timeout=20,
+            encoding="utf-8", errors="replace",
+        ).stderr
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def _has_openal(refresh=False):
+    """Whether this ffmpeg was built with the OpenAL capture device."""
+    global _openal_present
+    if _openal_present is None or refresh:
+        _openal_present = bool(_list_sources_openal(refresh=refresh))
+    return _openal_present
+
+
+def _list_sources_openal(refresh=False):
+    """[(name, description)] for every OpenAL capture device.
+
+    The name is what a recording is started against and carries the prefix
+    every one of them shares; the label is what is worth showing without it.
+    """
+    global _openal_sources
+    if _openal_sources is not None and not refresh:
+        return _openal_sources
+    found = []
+    for line in _ffmpeg_listing("-f", "openal").splitlines():
+        listed = _LISTED.match(line)
+        if listed and not listed.group(1).endswith(":"):
+            name = listed.group(1)
+            found.append((name, name[len(OPENAL_PREFIX):]
+                          if name.startswith(OPENAL_PREFIX) else name))
+    _openal_sources = found
+    return found
+
+
+def _list_sources_dshow(refresh=False):
+    """[(name, description)] for every DirectShow capture device that is audio.
 
     The friendly name is what the settings window shows, and the alternative
     name is what a recording is started against, because two identical headsets
     share the first and not the second.
     """
-    global _windows_sources
-    if _windows_sources is not None and not refresh:
-        return _windows_sources
-    if not shutil.which("ffmpeg"):
-        return []
-    try:
-        printed = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-list_devices", "true",
-             "-f", "dshow", "-i", "dummy"],
-            capture_output=True, timeout=20,
-            # ffmpeg writes these names in UTF-8 whatever the machine's code
-            # page is, and text=True alone would decode them with the code
-            # page and hand the settings window a mangled device name.
-            encoding="utf-8", errors="replace",
-        ).stderr
-    except (subprocess.SubprocessError, OSError):
-        return []
-
+    global _dshow_sources
+    if _dshow_sources is not None and not refresh:
+        return _dshow_sources
     found, pending = [], None
-    for line in printed.splitlines():
+    for line in _ffmpeg_listing("-f", "dshow").splitlines():
         device = _DSHOW_DEVICE.search(line)
         if device:
             pending = device.group(1) if device.group(2) == "audio" else None
@@ -559,8 +609,15 @@ def _list_sources_windows(refresh=False):
         if alternative and pending is not None:
             found.append((alternative.group(1), pending))
             pending = None
-    _windows_sources = found
+    _dshow_sources = found
     return found
+
+
+def _list_sources_windows(refresh=False):
+    """The microphones, through whichever capture device is being recorded
+    with, so that a name picked here is a name that can be opened there."""
+    return (_list_sources_openal(refresh) if _has_openal(refresh)
+            else _list_sources_dshow(refresh))
 
 
 def _sources():
