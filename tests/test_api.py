@@ -9,6 +9,7 @@ is blocked on, and a faked urlopen has no socket to cut, so those tests talk to
 a server of their own on the loopback interface.
 """
 
+import base64
 import http.server
 import json
 import os
@@ -714,3 +715,156 @@ class Aborter(unittest.TestCase):
         with self.assertRaises(api.Aborted):
             with aborter.holding(lambda: None):
                 pass
+
+
+GOOGLE = api.Target("google", "Google AI Studio", "AIza-test",
+                    api.GOOGLE_URL, "gemini-3.5-flash")
+
+
+def google_body(request):
+    return json.loads(request.data.decode("utf-8"))
+
+
+def google_reply(text):
+    return {"candidates": [{"content": {"parts": [{"text": text}]},
+                            "finishReason": "STOP"}]}
+
+
+class GoogleTranscribe(DikteTest):
+    """Google speaks its own shape rather than OpenAI's.
+
+    There is no /audio/transcriptions on the compatibility layer, so the audio
+    goes to generateContent as bytes inside the request, the key travels in a
+    header of its own, and the transcript is dug out of a candidate.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.wav = str(self.path("clip.wav"))
+        os.makedirs(self.root, exist_ok=True)
+        with open(self.wav, "wb") as fh:
+            fh.write(b"RIFFfake")
+
+    def test_it_goes_to_generate_content_for_the_chosen_model(self):
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav)
+        self.assertEqual(
+            calls[0].full_url,
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-3.5-flash:generateContent")
+
+    def test_the_key_travels_in_googles_own_header(self):
+        """A bearer token is not what this API reads, and sending one as well
+        would put the key somewhere it was not asked for."""
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav)
+        headers = {k.lower(): v for k, v in calls[0].header_items()}
+        self.assertEqual(headers["X-goog-api-key".lower()], "AIza-test")
+        self.assertNotIn("authorization", headers)
+
+    def test_the_audio_goes_in_as_bytes_with_a_type_google_knows(self):
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav)
+        parts = google_body(calls[0])["contents"][0]["parts"]
+        blob = next(p["inline_data"] for p in parts if "inline_data" in p)
+        self.assertEqual(blob["mime_type"], "audio/wav")
+        self.assertEqual(base64.b64decode(blob["data"]), b"RIFFfake")
+
+    def test_an_mp3_is_named_the_way_google_names_it(self):
+        mp3 = str(self.path("clip.mp3"))
+        with open(mp3, "wb") as fh:
+            fh.write(b"ID3fake")
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, mp3)
+        parts = google_body(calls[0])["contents"][0]["parts"]
+        blob = next(p["inline_data"] for p in parts if "inline_data" in p)
+        self.assertEqual(blob["mime_type"], "audio/mp3")
+
+    def test_the_instruction_asks_for_the_words_and_nothing_else(self):
+        """It is a chat model: left to itself it answers about the audio
+        rather than writing down what is in it."""
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav)
+        parts = google_body(calls[0])["contents"][0]["parts"]
+        said = " ".join(p["text"] for p in parts if "text" in p).lower()
+        self.assertIn("transcribe", said)
+
+    def test_the_language_is_named_in_the_instruction(self):
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav, language="tr")
+        parts = google_body(calls[0])["contents"][0]["parts"]
+        said = " ".join(p["text"] for p in parts if "text" in p)
+        self.assertIn("tr", said)
+
+    def test_auto_names_no_language_at_all(self):
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav, language="auto")
+        parts = google_body(calls[0])["contents"][0]["parts"]
+        said = " ".join(p["text"] for p in parts if "text" in p)
+        self.assertNotIn("auto", said)
+
+    def test_the_hint_reaches_it_as_a_glossary(self):
+        with fake_urlopen(google_reply("hi")) as calls:
+            api.transcribe(GOOGLE, self.wav, prompt="Dikte, PyQt6")
+        parts = google_body(calls[0])["contents"][0]["parts"]
+        said = " ".join(p["text"] for p in parts if "text" in p)
+        self.assertIn("Dikte, PyQt6", said)
+
+    def test_the_transcript_comes_back_stripped(self):
+        with fake_urlopen(google_reply("  hello there \n")):
+            self.assertEqual(api.transcribe(GOOGLE, self.wav), "hello there")
+
+    def test_several_parts_are_joined(self):
+        reply = {"candidates": [{"content": {"parts": [{"text": "hello "},
+                                                       {"text": "there"}]}}]}
+        with fake_urlopen(reply):
+            self.assertEqual(api.transcribe(GOOGLE, self.wav), "hello there")
+
+    def test_an_answer_with_no_candidate_is_an_error_not_an_empty_string(self):
+        """A prompt Google refused comes back shaped like a success."""
+        with fake_urlopen({"promptFeedback": {"blockReason": "SAFETY"}}):
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(GOOGLE, self.wav)
+        self.assertIn("SAFETY", str(caught.exception))
+
+    def test_an_empty_key_is_refused_before_the_audio_is_read(self):
+        with self.assertRaises(api.ApiError) as caught:
+            api.transcribe(GOOGLE._replace(api_key=""), self.wav)
+        self.assertIn("Google AI Studio", str(caught.exception))
+
+    def test_subtitles_say_they_are_not_on_offer_here(self):
+        """generateContent returns words, not the segment times an SRT is
+        built from, and a file transcribed to nothing would look like a bug."""
+        with self.assertRaises(api.ApiError) as caught:
+            api.transcribe_segments(GOOGLE, self.wav)
+        self.assertIn("timestamp", str(caught.exception).lower())
+
+
+class GoogleKeyStatus(DikteTest):
+    def test_the_models_it_can_see_are_counted(self):
+        reply = {"models": [{"name": "models/gemini-3.5-flash"},
+                            {"name": "models/gemini-3.5-flash-lite"}]}
+        with fake_urlopen(reply) as calls:
+            said = api.google_key_status("AIza-test", api.GOOGLE_URL)
+        self.assertIn("2", said)
+        self.assertTrue(calls[0].full_url.endswith("/models"))
+
+    def test_the_key_goes_in_the_header_rather_than_the_query(self):
+        """A key in a URL lands in logs and in history."""
+        with fake_urlopen({"models": []}) as calls:
+            api.google_key_status("AIza-test", api.GOOGLE_URL)
+        headers = {k.lower(): v for k, v in calls[0].header_items()}
+        self.assertEqual(headers["x-goog-api-key"], "AIza-test")
+        self.assertNotIn("AIza-test", calls[0].full_url)
+
+    def test_an_empty_key_says_so_without_asking(self):
+        with fake_urlopen({"models": []}) as calls:
+            with self.assertRaises(api.ApiError):
+                api.google_key_status("", api.GOOGLE_URL)
+        self.assertEqual(calls, [])
+
+    def test_a_refused_key_is_explained(self):
+        with fake_urlopen(http_error(403)):
+            with self.assertRaises(api.ApiError) as caught:
+                api.google_key_status("AIza-bad", api.GOOGLE_URL)
+        self.assertIn("Settings", str(caught.exception))

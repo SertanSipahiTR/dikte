@@ -403,10 +403,16 @@ DEFAULTS = {
     "groq_base_url": "https://api.groq.com/openai/v1",
     "openrouter_api_key": "",
     "openrouter_base_url": "https://openrouter.ai/api/v1",
+    "google_api_key": "",
+    "google_base_url": api.GOOGLE_URL,
     "transcribe_provider": "local",  # "local", or a key of TRANSCRIBERS
     "transcribe_model": "gpt-4o-transcribe",           # used when provider is openai
     "groq_transcribe_model": "whisper-large-v3-turbo",
     "openrouter_transcribe_model": "openai/gpt-4o-transcribe",
+    # Google names its models rather than offering one that transcribes, so
+    # this is a chat model asked to write down what it hears. Whichever one is
+    # typed in Settings is the one asked.
+    "google_transcribe_model": "gemini-3.5-flash",
     "language": "tr",
     "transcribe_prompt": "",
 
@@ -530,6 +536,11 @@ TRANSCRIBERS = {
                         "groq_transcribe_model"),
     "openrouter": Transcriber("OpenRouter", "openrouter_api_key",
                               "openrouter_base_url", "openrouter_transcribe_model"),
+    # The one that is not OpenAI-shaped. api.py sends it Google's own request
+    # rather than the multipart the other three take; everything above this
+    # line is the same for it as for them.
+    "google": Transcriber("Google AI Studio", "google_api_key",
+                          "google_base_url", "google_transcribe_model"),
 }
 
 # Corners used to be stored with Turkish names.

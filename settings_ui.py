@@ -612,6 +612,9 @@ class SettingsWindow(QDialog):
         self.openrouter_key = self._key_row(
             keys_form, "openrouter", t("sk-or-… (falls back to OPENROUTER_API_KEY)"),
             self._test_openrouter)
+        self.google_key = self._key_row(
+            keys_form, "google", t("AIza… (falls back to GOOGLE_API_KEY)"),
+            self._test_google)
         outer.addWidget(keys)
 
         stt = QGroupBox(t("Speech to text"))
@@ -1682,6 +1685,10 @@ class SettingsWindow(QDialog):
     def _test_openrouter(self):
         key, _ = self._typed_key("openrouter")
         self._test_key("openrouter", lambda: api.openrouter_key_status(key))
+
+    def _test_google(self):
+        key, base = self._typed_key("google")
+        self._test_key("google", lambda: api.google_key_status(key, base))
 
     def _typed_key(self, provider):
         """(key, base URL) for a provider, preferring what is in the field now."""

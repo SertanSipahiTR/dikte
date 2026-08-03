@@ -10,6 +10,7 @@ What is on this machine has no key, and its base URL is not known until a server
 is up, which is the one thing this module has to fill in for it.
 """
 
+import base64
 import collections
 import contextlib
 import http.client
@@ -30,6 +31,9 @@ USER_AGENT = f"dikte/1.0 (+{APP_URL})"
 OPENAI_URL = "https://api.openai.com/v1"
 GROQ_URL = "https://api.groq.com/openai/v1"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
+# Google's own API rather than the OpenAI-shaped layer beside it, which
+# answers /chat/completions and has no /audio/transcriptions at all.
+GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 # The floor for a local request. The timeouts elsewhere are sized for a hosted
 # API, where a slow answer is a bill running; here the only thing being spent is
@@ -303,6 +307,14 @@ def _multipart(fields, file_field, file_path):
 
 def _headers(provider, api_key, content_type=None):
     headers = {"User-Agent": USER_AGENT}
+    if provider == "google":
+        # Google reads a header of its own and not a bearer token, and sending
+        # one as well would put the key somewhere it was never asked for.
+        if api_key:
+            headers["x-goog-api-key"] = api_key
+        if content_type:
+            headers["Content-Type"] = content_type
+        return headers
     # A server on this machine has nothing to authorise, and sending it a
     # bearer token would only be a made-up one.
     if api_key:
@@ -339,6 +351,68 @@ def local_failure(service, server, exc):
                     exc.status)
 
 
+# What Google calls the two kinds of audio Dikte sends. Its own list, which is
+# not the one the multipart body uses: audio/x-wav is not on it.
+GOOGLE_AUDIO_TYPES = {".wav": "audio/wav", ".mp3": "audio/mp3"}
+
+# It is a chat model rather than a transcriber, so it has to be told that the
+# job is writing down the words instead of answering questions about them. The
+# sentence about saying nothing else is what keeps "Sure, here is the
+# transcript:" out of the middle of a dictation.
+GOOGLE_INSTRUCTION = (
+    "Transcribe this audio verbatim. Write only the words that are spoken, "
+    "with no commentary, no preamble and no quotation marks around them. "
+    "If the audio contains no speech, answer with nothing at all."
+)
+
+
+def _google_transcribe(target, audio_path, language, prompt, timeout, aborter):
+    """Ask generateContent for the words, and hand back the shape the rest of
+    this module reads: {"text": ...}."""
+    said = [GOOGLE_INSTRUCTION]
+    if language and language != "auto":
+        said.append(f"The language spoken is {language}.")
+    if prompt:
+        said.append(f"Words and names that occur in it: {prompt}")
+    with open(audio_path, "rb") as fh:
+        audio = base64.b64encode(fh.read()).decode("ascii")
+    mime = GOOGLE_AUDIO_TYPES.get(
+        os.path.splitext(audio_path)[1].lower(), "audio/wav")
+
+    body = json.dumps({
+        "contents": [{"parts": [
+            {"text": " ".join(said)},
+            {"inline_data": {"mime_type": mime, "data": audio}},
+        ]}],
+        # Transcription is not a place for invention, and a model left at its
+        # default temperature will tidy up what it thought it heard.
+        "generationConfig": {"temperature": 0},
+    }).encode("utf-8")
+
+    url = (f"{target.base_url.rstrip('/')}/models/"
+           f"{target.model}:generateContent")
+    data = _request(url, body,
+                    _headers(target.provider, target.api_key, "application/json"),
+                    timeout=timeout, aborter=aborter)
+    return {"text": _google_text(data)}
+
+
+def _google_text(data):
+    """The words out of a candidate, or an error saying why there are none.
+
+    A refusal comes back with a 200 and no candidate at all, which read as an
+    empty transcript would look like a microphone that heard nothing.
+    """
+    candidates = data.get("candidates") or []
+    if not candidates:
+        reason = ((data.get("promptFeedback") or {}).get("blockReason")
+                  or t("no reason given"))
+        raise ApiError(t("Google returned no transcript ({reason}).",
+                         reason=reason))
+    parts = ((candidates[0].get("content") or {}).get("parts")) or []
+    return "".join(part.get("text") or "" for part in parts)
+
+
 def _transcribe_request(target, audio_path, language, prompt, response_format,
                         granularity=None, timeout=300, aborter=None):
     if target.provider == "local":
@@ -349,6 +423,13 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     elif not target.api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=target.service))
+    if target.provider == "google":
+        if response_format != "json":
+            raise ApiError(t(
+                "Google returns the words without timestamps, so subtitles "
+                "need one of the other providers."))
+        return _google_transcribe(target, audio_path, language, prompt,
+                                  timeout, aborter)
     fields = [("model", target.model), ("response_format", response_format)]
     if language and language != "auto":
         fields.append(("language", language))
@@ -592,6 +673,24 @@ def openrouter_key_status(api_key):
         return t("Key works, no spending limit set.")
     return t("Key works. Used {usage} of {limit}.",
              usage=round(float(usage or 0), 3), limit=round(float(limit), 3))
+
+
+def google_key_status(api_key, base_url=GOOGLE_URL):
+    """Check the key by asking Google what it is allowed to see.
+
+    The key goes in the header rather than the query string it also accepts:
+    a URL is written down in logs and in histories, and a header is not.
+    """
+    if not api_key:
+        raise ApiError(t("{service} API key is empty. Add it in Settings.",
+                         service="Google AI Studio"))
+    try:
+        data = _get_json(f"{base_url.rstrip('/')}/models",
+                         {"x-goog-api-key": api_key, "User-Agent": USER_AGENT})
+    except ApiError as exc:
+        raise explain(exc, "Google AI Studio") from None
+    return t("Key works. {count} models visible.",
+             count=len(data.get("models") or []))
 
 
 def openrouter_models(api_key="", transcription=False):

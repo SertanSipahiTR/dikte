@@ -202,6 +202,22 @@ class TranscribeTarget(DikteTest):
         self.assertEqual(target.base_url, api.GROQ_URL)
         self.assertEqual(target.model, "whisper-large-v3")
 
+    def test_google_when_it_is_picked(self):
+        conf = self.config(transcribe_provider="google",
+                           google_api_key="AIza-test",
+                           google_transcribe_model="gemini-3.5-flash")
+        target = conf.transcribe_target()
+        self.assertEqual(target.provider, "google")
+        self.assertEqual(target.service, "Google AI Studio")
+        self.assertEqual(target.api_key, "AIza-test")
+        self.assertEqual(target.base_url, api.GOOGLE_URL)
+        self.assertEqual(target.model, "gemini-3.5-flash")
+
+    def test_google_reads_its_key_out_of_the_environment_too(self):
+        with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "AIza-env"}):
+            conf = self.config(transcribe_provider="google")
+            self.assertEqual(conf.transcribe_target().api_key, "AIza-env")
+
     def test_a_provider_this_version_has_never_heard_of(self):
         """A config written by a fork, or by a version that dropped one."""
         target = self.config(transcribe_provider="deepgram").transcribe_target()
