@@ -215,9 +215,23 @@ def _send_key_events_windows(events):
                     ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
                     ("dwExtraInfo", ctypes.POINTER(wintypes.ULONG))]
 
+    class MOUSEINPUT(ctypes.Structure):
+        """Never filled in, and it cannot be left out.
+
+        SendInput checks the size of the structure it is handed against the one
+        it was built with, and what sets that size is the largest member of the
+        union rather than the one being used. A union holding only the keyboard
+        half measures eight bytes short on a 64 bit process, and every call is
+        refused with ERROR_INVALID_PARAMETER.
+        """
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
+                    ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD),
+                    ("dwExtraInfo", ctypes.POINTER(wintypes.ULONG))]
+
     class INPUT(ctypes.Structure):
         class _VALUE(ctypes.Union):
-            _fields_ = [("ki", KEYBDINPUT)]
+            _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
         _anonymous_ = ("value",)
         _fields_ = [("type", wintypes.DWORD), ("value", _VALUE)]
 
@@ -347,6 +361,8 @@ def paste_ready():
 
 
 def _press_windows(shortcut, delay):
+    import ctypes
+
     events = _key_events_windows(shortcut)   # before the wait, so a bad key is quick
     time.sleep(delay)                        # let focus come back
     try:
@@ -355,9 +371,15 @@ def _press_windows(shortcut, delay):
         raise PasteError(t("Could not send the key press: {error}",
                            error=exc)) from exc
     if sent != len(events):
+        # Which of the reasons it was matters, and the code is the only thing
+        # that separates them: a window running as administrator refuses input
+        # from a program that is not, and so does a locked screen, and so does
+        # a structure Windows did not recognise.
         raise PasteError(t(
-            "The key press was refused. A window running as administrator "
-            "does not take one from a program that is not."))
+            "The key press was refused (error {code}, {sent} of {total} sent). "
+            "A window running as administrator does not take one from a "
+            "program that is not.",
+            code=ctypes.get_last_error(), sent=sent, total=len(events)))
 
 
 def _press_linux(shortcut, delay):

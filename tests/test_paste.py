@@ -314,6 +314,31 @@ class WindowsClipboard(DikteTest):
                 self.assertRaises(paste.PasteError):
             paste.copy("hello")
 
+    def test_a_key_press_actually_reaches_windows(self):
+        """A bare Ctrl down and up: no application acts on one, and SendInput
+        either takes it or refuses it.
+
+        Worth doing for real. SendInput checks the size of the structure it is
+        handed against the one it was compiled with, and an INPUT whose union
+        holds only the keyboard half measures eight bytes short of it on a 64
+        bit process. Every mocked test passes on that, and every actual paste
+        is refused with ERROR_INVALID_PARAMETER.
+        """
+        ctrl = paste.VIRTUAL_KEYS["ctrl"]
+        self.assertEqual(paste._send_key_events_windows([(ctrl, True),
+                                                         (ctrl, False)]), 2)
+
+    def test_the_refusal_says_which_error_it_was(self):
+        """"A window running as administrator" is one reason among several,
+        and on its own it sends somebody looking for a window that is not
+        there."""
+        with mock.patch.object(paste, "_send_key_events_windows",
+                               return_value=0), \
+                mock.patch.object(paste.time, "sleep", lambda seconds: None), \
+                self.assertRaises(paste.PasteError) as caught:
+            paste.press("ctrl+v")
+        self.assertRegex(str(caught.exception), r"\d")
+
     def test_a_key_press_that_goes_nowhere_is_reported(self):
         with mock.patch.object(paste, "_send_key_events_windows",
                                return_value=0), \
