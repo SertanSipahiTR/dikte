@@ -1231,6 +1231,14 @@ class SettingsWindow(QDialog):
             "Works immediately, no session restart. The only difference: the key "
             "combination also reaches the focused application."
         ))
+        if hotkey.listener_required():
+            # Nothing to fall back to here, so there is no choice to offer: the
+            # box would turn the shortcuts off and nothing else.
+            self.evdev_enabled.setText(t("The shortcuts are held by Dikte itself "
+                                         "while it is running"))
+            self.evdev_enabled.setToolTip("")
+            self.evdev_enabled.setChecked(True)
+            self.evdev_enabled.setEnabled(False)
         layout.addWidget(self.evdev_enabled)
 
         note = QLabel(t(

@@ -10,7 +10,9 @@ import select
 import shutil
 import struct
 import subprocess
+import sys
 import threading
+import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -84,6 +86,179 @@ def parse_shortcut(text):
     if key is None:
         return None, None
     return mods, key
+
+
+# --- Windows --------------------------------------------------------------
+
+# What RegisterHotKey takes in place of the evdev codes above. MOD_NOREPEAT is
+# not a modifier anybody types: without it a held combination fires as fast as
+# the key repeats, which starts and stops a recording over and over.
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN = 0x0001, 0x0002, 0x0004, 0x0008
+MOD_NOREPEAT = 0x4000
+WM_HOTKEY = 0x0312
+PM_REMOVE = 0x0001
+
+WINDOWS_MODS = {
+    "ctrl": MOD_CONTROL, "control": MOD_CONTROL, "shift": MOD_SHIFT,
+    "alt": MOD_ALT, "meta": MOD_WIN, "super": MOD_WIN,
+}
+
+# The same keys KEYS holds, as virtual key codes. A test keeps the two in step,
+# because a key the settings window offers and this cannot register is a
+# shortcut somebody sets and then finds does nothing at all.
+WINDOWS_KEYS = {
+    "space": 0x20, "tab": 0x09, "enter": 0x0D, "return": 0x0D,
+    "esc": 0x1B, "escape": 0x1B, "backspace": 0x08, "insert": 0x2D,
+    "delete": 0x2E, "home": 0x24, "end": 0x23, "pgup": 0x21, "pgdown": 0x22,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    **{str(digit): 0x30 + digit for digit in range(10)},
+    **{chr(ord("a") + step): 0x41 + step for step in range(26)},
+    **{f"f{number}": 0x6F + number for number in range(1, 13)},
+}
+
+
+def parse_shortcut_windows(text):
+    """'Ctrl+Space' -> (modifier flags, virtual key), or (None, None)."""
+    parts = [part.strip().lower() for part in str(text).split("+") if part.strip()]
+    if not parts:
+        return None, None
+    mods, key = MOD_NOREPEAT, None
+    for part in parts:
+        if part in WINDOWS_MODS:
+            mods |= WINDOWS_MODS[part]
+        else:
+            key = WINDOWS_KEYS.get(part)
+            if key is None:
+                return None, None
+    if key is None:
+        return None, None
+    return mods, key
+
+
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int,
+                                      wintypes.UINT, wintypes.UINT]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
+    user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                                    wintypes.UINT, wintypes.UINT, wintypes.UINT]
+    user32.PeekMessageW.restype = wintypes.BOOL
+    return user32
+
+
+def _register_hotkey_windows(ident, mods, key):
+    """Claim one combination for this thread. False when somebody else has it.
+
+    A null window means the message lands on the queue of the thread that
+    registered, which is why every one of these runs on the listener's own
+    thread rather than where start() was called.
+    """
+    return bool(_user32().RegisterHotKey(None, ident, mods, key))
+
+
+def _unregister_hotkey_windows(ident):
+    _user32().UnregisterHotKey(None, ident)
+
+
+def _next_hotkey_windows(timeout):
+    """The id of a combination that was pressed, or None once `timeout` is up.
+
+    Peeking rather than waiting, so that stop() does not sit behind a call that
+    only comes back when somebody presses a key.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = _user32()
+    message = wintypes.MSG()
+    deadline = time.monotonic() + timeout
+    while True:
+        if user32.PeekMessageW(ctypes.byref(message), None,
+                               WM_HOTKEY, WM_HOTKEY, PM_REMOVE):
+            return int(message.wParam)
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.01)
+
+
+class WindowsHotkey(QObject):
+    """Catches global shortcuts through RegisterHotKey.
+
+    Unlike the evdev listener this does swallow the key, so the focused
+    application never sees the combination, and it needs no group membership
+    or device permission to work.
+    """
+
+    triggered = pyqtSignal(str)   # the name the binding was registered under
+    failed = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._thread = None
+        self._stop = threading.Event()
+        self._bindings = []   # (id, name, shortcut, mods, key)
+
+    @property
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, bindings):
+        """`bindings` is {name: 'Ctrl+Space'}; an empty combination is skipped.
+
+        True once there is something to listen for. Whether the combination
+        was free is not known yet and cannot be: RegisterHotKey has to run on
+        the thread its messages arrive on, so a combination another program
+        already holds is reported through `failed` from there.
+        """
+        self.stop()
+        wanted = []
+        for name, shortcut in bindings.items():
+            if not shortcut:
+                continue
+            mods, key = parse_shortcut_windows(shortcut)
+            if key is None:
+                self.failed.emit(
+                    t("Could not parse the shortcut: {shortcut}", shortcut=shortcut)
+                )
+                continue
+            wanted.append((len(wanted) + 1, name, shortcut, mods, key))
+        if not wanted:
+            return False
+        self._bindings = wanted
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, args=(wanted,),
+                                        daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+        self._thread = None
+
+    def _loop(self, wanted):
+        held = {}
+        for ident, name, shortcut, mods, key in wanted:
+            if _register_hotkey_windows(ident, mods, key):
+                held[ident] = name
+            else:
+                self.failed.emit(t(
+                    "{shortcut} is already taken by another program.",
+                    shortcut=shortcut))
+        try:
+            while not self._stop.is_set():
+                ident = _next_hotkey_windows(0.15)
+                if ident in held:
+                    self.triggered.emit(held[ident])
+        finally:
+            for ident in held:
+                _unregister_hotkey_windows(ident)
 
 
 # --- built-in listener ----------------------------------------------------
@@ -321,14 +496,41 @@ def gnome_shortcut_status(desktop_id=DESKTOP_ID):
         return None
 
 
+def listener(parent=None):
+    """The thing that catches the shortcuts, whichever one this platform has."""
+    return (WindowsHotkey(parent) if sys.platform == "win32"
+            else EvdevHotkey(parent))
+
+
+def listener_required():
+    """Whether the built-in listener is the only thing that can catch a key.
+
+    On Linux it is a fallback: KDE and GNOME each keep a register of global
+    shortcuts, and once the entry there goes live the listener is turned off
+    for doubling every key press. Windows has no such register, so turning the
+    listener off would be turning the shortcuts off.
+    """
+    return sys.platform == "win32"
+
+
 def install_shortcut(shortcut, exec_command, name="Dikte: start/stop recording",
                      desktop_id=DESKTOP_ID):
+    """Register the combination with the desktop, where there is one to ask.
+
+    Windows has no such register. A shortcut there is held by the running
+    application through RegisterHotKey and goes away with it, so there is
+    nothing to install and nothing that would outlive this process.
+    """
+    if sys.platform == "win32":
+        return True, ""
     if _gnome():
         return install_gnome_shortcut(shortcut, exec_command, name, desktop_id)
     return install_kde_shortcut(shortcut, exec_command, name, desktop_id)
 
 
 def remove_shortcut(desktop_id=DESKTOP_ID):
+    if sys.platform == "win32":
+        return
     if _gnome():
         remove_gnome_shortcut(desktop_id)
     else:
@@ -336,11 +538,16 @@ def remove_shortcut(desktop_id=DESKTOP_ID):
 
 
 def shortcut_status(desktop_id=DESKTOP_ID):
+    """What the desktop has registered, or None when nothing has."""
+    if sys.platform == "win32":
+        return None
     return (gnome_shortcut_status(desktop_id) if _gnome()
             else kde_shortcut_status(desktop_id))
 
 
 def desktop_name():
+    if sys.platform == "win32":
+        return "Windows"
     return "GNOME" if _gnome() else "KDE"
 
 
@@ -424,7 +631,14 @@ def kde_shortcut_status(desktop_id=DESKTOP_ID):
 
 
 def conflicting_shortcuts(shortcut, desktop_id=DESKTOP_ID):
-    """Names of other KDE entries bound to the same combination."""
+    """Names of other KDE entries bound to the same combination.
+
+    Empty on Windows, where there is no list of everybody's shortcuts to read.
+    RegisterHotKey refusing the combination is the only notice another
+    program's claim on it ever gives, and the listener reports that.
+    """
+    if sys.platform == "win32":
+        return []
     try:
         text = SHORTCUTS_FILE.read_text(encoding="utf-8")
     except OSError:

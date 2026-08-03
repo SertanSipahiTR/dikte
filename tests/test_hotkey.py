@@ -3,12 +3,14 @@
 import contextlib
 import os
 import subprocess
+import sys
+import time
 import unittest
 from unittest import mock
 
 import config as cfg
 import hotkey
-from tests.support import DikteTest, FakeCompleted, linux_only
+from tests.support import DikteTest, FakeCompleted, linux_only, windows_only
 
 SHORTCUTS_RC = """[services][dikte-toggle.desktop]
 _launch=Ctrl+Space
@@ -449,3 +451,183 @@ class KdeShortcut(DikteTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsShortcut(unittest.TestCase):
+    """Parsing a combination into what RegisterHotKey takes.
+
+    Pure, so it runs anywhere. The table is the part a port gets wrong
+    quietly: a key the settings window offers and this cannot register is a
+    shortcut somebody sets and then finds does nothing.
+    """
+
+    def test_a_modifier_and_a_key(self):
+        mods, key = hotkey.parse_shortcut_windows("Ctrl+Space")
+        self.assertEqual(mods & hotkey.MOD_CONTROL, hotkey.MOD_CONTROL)
+        self.assertEqual(key, hotkey.WINDOWS_KEYS["space"])
+
+    def test_several_modifiers(self):
+        mods, _ = hotkey.parse_shortcut_windows("Ctrl+Alt+Shift+Meta+Space")
+        for flag in (hotkey.MOD_CONTROL, hotkey.MOD_ALT,
+                     hotkey.MOD_SHIFT, hotkey.MOD_WIN):
+            self.assertEqual(mods & flag, flag)
+
+    def test_the_key_does_not_repeat_while_it_is_held(self):
+        """Held down, a shortcut without this starts and stops a recording as
+        fast as the key repeats."""
+        mods, _ = hotkey.parse_shortcut_windows("Ctrl+Space")
+        self.assertEqual(mods & hotkey.MOD_NOREPEAT, hotkey.MOD_NOREPEAT)
+
+    def test_case_and_spacing_do_not_matter(self):
+        self.assertEqual(hotkey.parse_shortcut_windows(" ctrl + SPACE "),
+                         hotkey.parse_shortcut_windows("Ctrl+Space"))
+
+    def test_a_combination_nobody_can_spell(self):
+        self.assertEqual(hotkey.parse_shortcut_windows("Ctrl+F13"), (None, None))
+        self.assertEqual(hotkey.parse_shortcut_windows(""), (None, None))
+
+    def test_a_modifier_on_its_own_is_not_a_shortcut(self):
+        self.assertEqual(hotkey.parse_shortcut_windows("Ctrl"), (None, None))
+
+    def test_every_key_the_other_table_allows_has_one_here(self):
+        """parse_shortcut is what the settings window validates against, and
+        both platforms are offered the same list."""
+        for key in hotkey.KEYS:
+            with self.subTest(key=key):
+                self.assertIn(key, hotkey.WINDOWS_KEYS)
+
+
+class WindowsListener(DikteTest):
+    """The listener, with the three calls into user32 faked and its loop run
+    where the test can see it.
+
+    Registering for real would take Ctrl+Space away from the machine running
+    the tests, and the loop has a thread in it whose signals would need an
+    event loop to arrive. Driving the loop directly is what the evdev tests do
+    with their own, and it keeps both deterministic.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.registered = {}
+        self.unregistered = []
+        self.pressed = []
+        self.refuse = set()
+
+        def register(ident, mods, key):
+            if key in self.refuse:
+                return False
+            self.registered[ident] = (mods, key)
+            return True
+
+        def pump(timeout):
+            # One turn of the loop per queued press, and then it is over.
+            if self.pressed:
+                return self.pressed.pop(0)
+            self.listener._stop.set()
+            return None
+
+        self.patch_attr(hotkey, "_register_hotkey_windows", register)
+        self.patch_attr(hotkey, "_unregister_hotkey_windows",
+                        self.unregistered.append)
+        self.patch_attr(hotkey, "_next_hotkey_windows", pump)
+        self.listener = hotkey.WindowsHotkey()
+        self.addCleanup(self.listener.stop)
+
+    def bind(self, **bindings):
+        """start() without the thread, then its loop here."""
+        with mock.patch.object(hotkey.threading, "Thread"):
+            started = self.listener.start(bindings)
+        return started
+
+    def run_loop(self):
+        self.listener._stop.clear()
+        self.listener._loop(self.listener._bindings)
+
+    def test_a_binding_is_registered_and_fires_by_name(self):
+        fired = []
+        self.listener.triggered.connect(fired.append)
+        self.assertTrue(self.bind(toggle="Ctrl+Space"))
+        self.assertEqual(len(self.listener._bindings), 1)
+        self.pressed.append(self.listener._bindings[0][0])
+        self.run_loop()
+        self.assertEqual(fired, ["toggle"])
+        self.assertEqual(list(self.registered.values()),
+                         [hotkey.parse_shortcut_windows("Ctrl+Space")])
+
+    def test_an_empty_combination_is_skipped_rather_than_registered(self):
+        self.assertTrue(self.bind(toggle="Ctrl+Space", ask=""))
+        self.assertEqual(len(self.listener._bindings), 1)
+
+    def test_an_unparsable_shortcut_is_reported_and_the_rest_go_on(self):
+        failures = []
+        self.listener.failed.connect(failures.append)
+        self.assertTrue(self.bind(toggle="Ctrl+F13", ask="Ctrl+Space"))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Ctrl+F13", failures[0])
+        self.assertEqual([name for _, name, *_ in self.listener._bindings], ["ask"])
+
+    def test_nothing_to_bind_at_all(self):
+        self.assertFalse(self.bind(toggle="", ask=""))
+
+    def test_a_combination_already_held_elsewhere_is_reported(self):
+        """RegisterHotKey refusing is the only notice another program's claim
+        on a combination ever gives: there is nothing to enumerate first."""
+        complaints = []
+        self.listener.failed.connect(complaints.append)
+        self.refuse.add(hotkey.WINDOWS_KEYS["space"])
+        self.bind(toggle="Ctrl+Space")
+        self.run_loop()
+        self.assertEqual(len(complaints), 1)
+        self.assertIn("Ctrl+Space", complaints[0])
+        self.assertEqual(self.registered, {})
+
+    def test_the_loop_gives_every_combination_back_when_it_ends(self):
+        """They are the machine's, not this process's, and one left behind is
+        a combination nothing can use until a reboot."""
+        self.bind(toggle="Ctrl+Space", cancel="Ctrl+Alt+Space")
+        self.run_loop()
+        self.assertEqual(sorted(self.unregistered), sorted(self.registered))
+        self.assertEqual(len(self.unregistered), 2)
+
+    def test_two_shortcuts_one_modifier_apart_are_kept_apart(self):
+        self.bind(toggle="Ctrl+Space", cancel="Ctrl+Alt+Space")
+        self.run_loop()
+        self.assertEqual(len({mods for mods, _ in self.registered.values()}), 2)
+
+
+@windows_only
+class WindowsDesktopEntry(DikteTest):
+    """There is no desktop to register a shortcut with here."""
+
+    def test_the_application_is_what_holds_the_combination(self):
+        ok, _ = hotkey.install_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertIsNone(hotkey.shortcut_status())
+
+    def test_it_says_which_desktop_it_is(self):
+        self.assertEqual(hotkey.desktop_name(), "Windows")
+
+    def test_nothing_else_can_be_asked_what_it_has_claimed(self):
+        self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
+
+
+class WhichListener(unittest.TestCase):
+    """Which mechanism catches a shortcut, and whether there is a choice."""
+
+    def test_the_listener_is_the_one_this_platform_has(self):
+        made = hotkey.listener()
+        self.addCleanup(made.stop)
+        self.assertIsInstance(made, hotkey.WindowsHotkey if sys.platform == "win32"
+                              else hotkey.EvdevHotkey)
+
+    @windows_only
+    def test_windows_has_nothing_else_to_fall_back_on(self):
+        """The KDE and GNOME registers are what make the built-in listener
+        optional on Linux. There is no counterpart here, so a setting that
+        turns it off is a setting that turns the shortcuts off."""
+        self.assertTrue(hotkey.listener_required())
+
+    @linux_only
+    def test_a_desktop_register_makes_the_listener_optional(self):
+        self.assertFalse(hotkey.listener_required())
