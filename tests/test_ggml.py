@@ -365,13 +365,17 @@ class WindowsAssets(Local):
         self.assertEqual(ggml._wanted_assets_windows(ggml.LLAMA),
                          ("bin-win-cpu-x64.zip",))
 
-    def test_whisper_has_no_win_in_its_name_and_no_vulkan_build(self):
-        """whisper.cpp calls its Windows zip whisper-bin-x64.zip, and the
-        blas and cublas ones beside it end the same way, so the whole name is
-        what gets matched rather than the tail llama.cpp would need."""
+    def test_whisper_takes_the_blas_build_and_falls_back_to_the_plain_one(self):
+        """whisper.cpp publishes no Vulkan build for Windows, so the graphics
+        card is not on offer, but it does publish one linked against OpenBLAS
+        and that one transcribes about half again as fast on the same machine.
+
+        The names are matched whole. blas and cublas sit beside the plain zip
+        and every one of them ends in the same three words.
+        """
         self.patch_attr(ggml, "_has_vulkan", lambda: True)
         self.assertEqual(ggml._wanted_assets_windows(ggml.WHISPER),
-                         ("whisper-bin-x64.zip",))
+                         ("whisper-blas-bin-x64.zip", "whisper-bin-x64.zip"))
 
     def test_the_vulkan_loader_is_looked_for_under_its_windows_name(self):
         seen = []

@@ -255,15 +255,20 @@ def _wanted_assets_windows(program):
 
     llama.cpp puts the backend in the name and needs a tail to match on, while
     whisper.cpp publishes whisper-bin-x64.zip with blas and cublas builds
-    beside it that end in the same three words. Matching whisper on its whole
-    name is what keeps the plain build from losing to one of those.
+    beside it that end in the same three words, so whisper is matched on whole
+    names rather than on a tail any of the three would answer to.
+
+    whisper.cpp has no Vulkan build for Windows, so a graphics card is not on
+    offer, but the one linked against OpenBLAS transcribes about half again as
+    fast on the same processor and asks nothing of the machine for it. Taken
+    where it is published, with the plain build behind it.
     """
     arch = _arch()
     if program is LLAMA:
         if _has_vulkan():
             return (f"bin-win-vulkan-{arch}.zip", f"bin-win-cpu-{arch}.zip")
         return (f"bin-win-cpu-{arch}.zip",)
-    return (f"whisper-bin-{arch}.zip",)
+    return (f"whisper-blas-bin-{arch}.zip", f"whisper-bin-{arch}.zip")
 
 
 def _wanted_assets(program):
