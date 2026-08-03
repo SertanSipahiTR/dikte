@@ -118,6 +118,24 @@ class Settings(DikteTest):
         self.addCleanup(window.close)
         return window
 
+    def test_every_provider_can_be_picked_without_taking_the_window_with_it(self):
+        """The provider box is built from cfg.TRANSCRIBERS and what picking one
+        reaches for afterwards is not, so a provider added to the first and not
+        to the second closes the window the moment somebody chooses it."""
+        window = self.window(cfg.Config())
+        box = window.transcribe_provider
+        self.assertEqual(box.count(), len(cfg.TRANSCRIBERS) + 1)   # and local
+        for index in range(box.count()):
+            with self.subTest(provider=box.itemData(index)):
+                box.setCurrentIndex(index)
+
+    def test_every_provider_starts_the_model_box_off_with_something(self):
+        """An empty editable box on a provider that takes any id is a box
+        nobody can guess what to type into."""
+        for name in cfg.TRANSCRIBERS:
+            with self.subTest(provider=name):
+                self.assertTrue(settings_ui.TRANSCRIBE_MODELS.get(name))
+
     def test_the_window_opens_with_every_tab_on_it(self):
         window = self.window(cfg.Config())
         tabs = window.findChildren(settings_ui.QTabWidget)[0]

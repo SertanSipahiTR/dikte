@@ -693,6 +693,31 @@ def google_key_status(api_key, base_url=GOOGLE_URL):
              count=len(data.get("models") or []))
 
 
+def google_models(api_key, base_url=GOOGLE_URL):
+    """Model ids that can answer a prompt, without the "models/" Google
+    prefixes them with: what goes in the box is what goes in the URL.
+
+    An embedding model is on the same list and cannot transcribe anything, so
+    offering one would only be offering a failure.
+    """
+    if not api_key:
+        raise ApiError(t("{service} API key is empty. Add it in Settings.",
+                         service="Google AI Studio"))
+    try:
+        data = _get_json(f"{base_url.rstrip('/')}/models",
+                         {"x-goog-api-key": api_key, "User-Agent": USER_AGENT})
+    except ApiError as exc:
+        raise explain(exc, "Google AI Studio") from None
+    names = []
+    for model in data.get("models") or []:
+        if "generateContent" not in (model.get("supportedGenerationMethods") or []):
+            continue
+        name = (model.get("name") or "").split("/")[-1]
+        if name:
+            names.append(name)
+    return sorted(names)
+
+
 def openrouter_models(api_key="", transcription=False):
     """Model ids available on OpenRouter (no key required).
 

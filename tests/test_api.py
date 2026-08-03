@@ -868,3 +868,37 @@ class GoogleKeyStatus(DikteTest):
             with self.assertRaises(api.ApiError) as caught:
                 api.google_key_status("AIza-bad", api.GOOGLE_URL)
         self.assertIn("Settings", str(caught.exception))
+
+
+class GoogleModels(DikteTest):
+    def reply(self):
+        return {"models": [
+            {"name": "models/gemini-3.5-flash",
+             "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash",
+             "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/embedding-001",
+             "supportedGenerationMethods": ["embedContent"]},
+        ]}
+
+    def test_the_names_come_back_without_googles_prefix(self):
+        """What goes in the box is what goes in the URL."""
+        with fake_urlopen(self.reply()):
+            self.assertIn("gemini-3.5-flash", api.google_models("AIza-test"))
+
+    def test_a_model_that_cannot_answer_a_prompt_is_left_out(self):
+        """An embedding model in the box is a model that fails when picked."""
+        with fake_urlopen(self.reply()):
+            names = api.google_models("AIza-test")
+        self.assertNotIn("embedding-001", names)
+
+    def test_they_come_back_sorted(self):
+        with fake_urlopen(self.reply()):
+            names = api.google_models("AIza-test")
+        self.assertEqual(names, sorted(names))
+
+    def test_it_asks_with_the_header_google_reads(self):
+        with fake_urlopen(self.reply()) as calls:
+            api.google_models("AIza-test")
+        headers = {k.lower(): v for k, v in calls[0].header_items()}
+        self.assertEqual(headers["x-goog-api-key"], "AIza-test")

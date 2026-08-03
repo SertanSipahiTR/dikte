@@ -47,6 +47,12 @@ TRANSCRIBE_MODELS = {
         "openai/whisper-large-v3-turbo", "mistralai/voxtral-mini-transcribe",
         "deepgram/nova-3", "google/chirp-3",
     ],
+    # Google publishes no model that only transcribes, so these are the chat
+    # models that take audio, asked to write down what they hear.
+    "google": [
+        "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash",
+        "gemini-2.5-flash", "gemini-2.5-flash-lite",
+    ],
 }
 CLEANUP_MODELS = [
     "google/gemini-3.5-flash-lite", "google/gemini-3.1-flash-lite",
@@ -1623,9 +1629,12 @@ class SettingsWindow(QDialog):
 
         def work():
             try:
-                models = (api.openrouter_models(key, transcription=True)
-                          if provider == "openrouter"
-                          else api.openai_models(key, base, service))
+                if provider == "openrouter":
+                    models = api.openrouter_models(key, transcription=True)
+                elif provider == "google":
+                    models = api.google_models(key, base)
+                else:
+                    models = api.openai_models(key, base, service)
                 self._transcribe_models_loaded.emit(models, "")
             except api.ApiError as exc:
                 self._transcribe_models_loaded.emit([], str(exc))
