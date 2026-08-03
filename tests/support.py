@@ -40,6 +40,12 @@ linux_only = unittest.skipUnless(
     "covers the Linux desktop stack (PipeWire, wl-clipboard, ydotool, KDE)",
 )
 
+windows_only = unittest.skipUnless(
+    sys.platform == "win32",
+    "covers the Windows desktop stack (dshow capture, the clipboard and "
+    "SendInput, RegisterHotKey, file ACLs)",
+)
+
 
 def _no_network(*args, **kwargs):
     raise AssertionError(

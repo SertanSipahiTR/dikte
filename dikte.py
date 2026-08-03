@@ -907,6 +907,17 @@ def main():
     return run_app([arg for arg in argv if arg != "--gui"])
 
 
+def _shutdown_signals():
+    """The signals that mean the session is ending, as many as there are here.
+
+    Windows has no SIGHUP, and closing a session there does not arrive as a
+    signal at all; SIGINT and SIGTERM are what is left to hang a handler on.
+    """
+    named = ("SIGINT", "SIGTERM", "SIGHUP")
+    return tuple(getattr(signal, name) for name in named
+                 if hasattr(signal, name))
+
+
 def install_signal_handlers(app):
     """Quit properly on the signals a session sends, rather than dying where we stand.
 
@@ -935,7 +946,7 @@ def install_signal_handlers(app):
         app.quit()          # aboutToQuit runs shutdown()
 
     notifier.activated.connect(woken)
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for sig in _shutdown_signals():
         # A handler that does nothing, so that the default action, stopping the
         # process where it stands, is replaced by the wakeup above.
         signal.signal(sig, lambda *_: None)

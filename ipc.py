@@ -8,13 +8,31 @@ understood, because that is what earlier versions sent and what a stale KDE
 shortcut may still send.
 """
 
+import getpass
 import json
 import os
 import sys
 
 from PyQt6.QtNetwork import QLocalSocket
 
-SERVER_NAME = "dikte-" + str(os.getuid())
+
+def _server_name_posix():
+    return "dikte-" + str(os.getuid())
+
+
+def _server_name_windows():
+    """Windows has no user id, and the account name is what is unique instead.
+
+    QLocalServer turns this into a named pipe, and a Windows account name
+    cannot hold any of the characters a pipe name refuses.
+    """
+    return "dikte-" + getpass.getuser()
+
+
+# One instance per user rather than per machine, so two accounts logged in at
+# once do not talk to each other's recording.
+SERVER_NAME = (_server_name_windows() if sys.platform == "win32"
+               else _server_name_posix())
 
 # Long enough for a process that is already running to answer, short enough that
 # "nothing is running" is not a noticeable pause in front of a key press.

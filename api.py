@@ -14,10 +14,10 @@ import collections
 import contextlib
 import http.client
 import json
-import mimetypes
 import os
 import secrets
 import socket
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -135,19 +135,41 @@ class _Sockets:
             _stop_using(conn)
 
 
+def _release_posix(sock):
+    """close() alone leaves the read waiting for bytes which are never coming
+    now; the shutdown is what makes it return."""
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+
+
+def _release_windows(sock):
+    """Winsock leaves a blocked recv blocked through a shutdown, and close()
+    defers the real one until the file object urllib made over this socket lets
+    go, which is the thread being blocked. Neither ends the read on its own.
+    Taking the handle out and closing that does.
+    """
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(OSError):
+        socket.close(sock.detach())
+
+
+def _release(sock):
+    return (_release_windows(sock) if sys.platform == "win32"
+            else _release_posix(sock))
+
+
 def _stop_using(conn):
     """Take a connection out of use, connected or not.
 
     A connection whose socket is not open yet would open one on the next line,
     so the reconnect is turned off first. One that is open is being read from,
-    and close() alone leaves that read waiting for bytes which are never coming
-    now; the shutdown is what makes it return.
+    and what ends that read differs by platform.
     """
     conn.auto_open = 0
     sock = getattr(conn, "sock", None)
     if sock is not None:
-        with contextlib.suppress(OSError):
-            sock.shutdown(socket.SHUT_RDWR)
+        _release(sock)
     with contextlib.suppress(OSError):
         conn.close()
 
@@ -246,6 +268,13 @@ def _extract_error(body):
     return body[:300]
 
 
+# The audio going up is audio this application wrote, so its type is known
+# rather than guessed. mimetypes reads the registry on Windows and the shared
+# MIME database on Linux, which answer differently for the same wav file and
+# would put whatever a machine happens to say on the wire.
+AUDIO_TYPES = {".wav": "audio/x-wav", ".mp3": "audio/mpeg"}
+
+
 def _multipart(fields, file_field, file_path):
     """Build a multipart/form-data body; returns (body, content-type)."""
     boundary = "----dikte" + secrets.token_hex(16)
@@ -258,7 +287,8 @@ def _multipart(fields, file_field, file_path):
         out += str(value).encode("utf-8") + b"\r\n"
 
     filename = os.path.basename(file_path)
-    ctype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    ctype = AUDIO_TYPES.get(os.path.splitext(filename)[1].lower(),
+                            "application/octet-stream")
     with open(file_path, "rb") as fh:
         payload = fh.read()
     out += f"--{boundary}\r\n".encode()

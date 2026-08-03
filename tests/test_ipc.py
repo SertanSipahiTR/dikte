@@ -69,7 +69,16 @@ class Paths(unittest.TestCase):
                          "the socket is named after a user id, which Windows "
                          "has no equivalent of")
     def test_the_socket_is_per_user(self):
-        self.assertEqual(ipc.SERVER_NAME, f"dikte-{os.getuid()}")
+        self.assertEqual(ipc._server_name_posix(), f"dikte-{os.getuid()}")
+
+    def test_the_windows_socket_is_named_after_the_account(self):
+        with mock.patch.object(ipc.getpass, "getuser", return_value="ada"):
+            self.assertEqual(ipc._server_name_windows(), "dikte-ada")
+
+    def test_the_socket_is_named_on_every_platform(self):
+        """Whatever the platform, there is a name and it is the user's own."""
+        self.assertTrue(ipc.SERVER_NAME.startswith("dikte-"))
+        self.assertNotEqual(ipc.SERVER_NAME, "dikte-")
 
 
 class Send(unittest.TestCase):

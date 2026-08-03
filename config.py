@@ -1,10 +1,13 @@
 """Settings storage in ~/.config/dikte/config.json"""
 
 import collections
+import getpass
 import hashlib
 import json
 import os
 import pathlib
+import subprocess
+import sys
 
 import api
 import ggml
@@ -14,6 +17,36 @@ from i18n import t
 
 def _xdg(var, default):
     return pathlib.Path(os.environ.get(var) or os.path.expanduser(default))
+
+
+def _restrict_posix(path):
+    os.chmod(path, 0o600)
+
+
+def _restrict_windows(path):
+    """icacls is what Windows has in place of a mode.
+
+    A new file takes the access control list its parent hands down, and on a
+    machine joined to a domain that list reaches past the account: dropping the
+    inheritance is the part that matters. What is granted back is the account
+    plus the two principals that can read anything on the machine anyway, which
+    is where 0600 leaves root as well.
+    """
+    domain = os.environ.get("USERDOMAIN", "")
+    account = f"{domain}\\{getpass.getuser()}" if domain else getpass.getuser()
+    subprocess.run(
+        ["icacls", str(path), "/inheritance:r",
+         "/grant:r", f"{account}:F",
+         "/grant:r", "*S-1-5-18:F",        # SYSTEM
+         "/grant:r", "*S-1-5-32-544:F"],   # the Administrators group
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+    )
+
+
+def restrict_to_owner(path):
+    """Keep a file holding API keys away from everyone but the account."""
+    return (_restrict_windows(path) if sys.platform == "win32"
+            else _restrict_posix(path))
 
 
 CONFIG_DIR = _xdg("XDG_CONFIG_HOME", "~/.config") / "dikte"
@@ -534,7 +567,7 @@ class Config:
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
-        os.chmod(tmp, 0o600)
+        restrict_to_owner(tmp)
         tmp.replace(CONFIG_FILE)
         i18n.set_language(self.data["ui_language"])
 

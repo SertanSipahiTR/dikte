@@ -134,6 +134,20 @@ class Multipart(DikteTest):
         self.assertIn(b"Content-Type: audio/x-wav", body)
         self.assertIn(b"RIFFfake", body)
 
+    def test_an_mp3_goes_in_as_mpeg(self):
+        mp3 = str(self.path("clip.mp3"))
+        with open(mp3, "wb") as fh:
+            fh.write(b"ID3fake")
+        body, _ = api._multipart([], "file", mp3)
+        self.assertIn(b"Content-Type: audio/mpeg", body)
+
+    def test_anything_else_goes_in_as_bytes(self):
+        other = str(self.path("clip.bin"))
+        with open(other, "wb") as fh:
+            fh.write(b"...")
+        body, _ = api._multipart([], "file", other)
+        self.assertIn(b"Content-Type: application/octet-stream", body)
+
     def test_a_boundary_is_not_reused_between_requests(self):
         first, _ = self.build([])
         second, _ = self.build([])

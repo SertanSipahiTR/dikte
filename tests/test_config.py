@@ -6,8 +6,10 @@ setting stored under its Turkish name, a prompt that used to be copied into the
 config and now shadows the default.
 """
 
+import getpass
 import json
 import os
+import subprocess
 import unittest
 from unittest import mock
 
@@ -16,7 +18,18 @@ import cleanup
 import config as cfg
 import ggml
 import i18n
-from tests.support import DikteTest
+from tests.support import DikteTest, linux_only, windows_only
+
+
+def acl_entries(path):
+    """The access control entries icacls prints for a file, one per line.
+
+    Every one of them carries its rights in brackets, which is what separates
+    them from the path and the count icacls prints around them.
+    """
+    printed = subprocess.run(["icacls", str(path)],
+                             capture_output=True, text=True).stdout
+    return [line.strip() for line in printed.splitlines() if ":(" in line]
 
 
 class Loading(DikteTest):
@@ -88,10 +101,29 @@ class Saving(DikteTest):
         cfg.Config().save()
         self.assertTrue(cfg.CONFIG_FILE.exists())
 
+    @linux_only
     def test_the_file_is_readable_by_nobody_else(self):
         """It holds two API keys."""
         cfg.Config().save()
         self.assertEqual(cfg.CONFIG_FILE.stat().st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_the_file_is_readable_by_nobody_else_on_windows(self):
+        """The same two API keys, guarded the only way Windows guards a file.
+
+        Mode bits carry no rights here. A new file takes the access control
+        list its parent hands down, and on a machine joined to a domain that
+        reaches well past the one account, so the inheritance is dropped and
+        the account granted back.
+        """
+        cfg.Config().save()
+        entries = acl_entries(cfg.CONFIG_FILE)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the keys cannot read them")
 
     def test_nothing_is_left_behind_half_written(self):
         cfg.Config().save()
