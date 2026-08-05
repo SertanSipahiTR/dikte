@@ -41,6 +41,11 @@ Shortcut = collections.namedtuple("Shortcut", "verb desktop_id name setting fall
 # bind, which is what makes taking one safe.
 DEFAULT_TOGGLE = "Meta+J" if sys.platform == "win32" else "Ctrl+Space"
 
+# The same argument for discarding one. Ctrl+Alt+Space is a combination other
+# programs on Windows do register, and a default that RegisterHotKey turns
+# down is an error message on every start about a shortcut nobody chose.
+DEFAULT_CANCEL = "Meta+Alt+J" if sys.platform == "win32" else "Ctrl+Alt+Space"
+
 # Every global shortcut in one place, because there are four of them and the
 # command line, the settings window and the installer each used to carry their
 # own copy of the list. `fallback` is what to register when the setting is

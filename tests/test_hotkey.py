@@ -650,3 +650,34 @@ class WhichListener(unittest.TestCase):
     @linux_only
     def test_a_desktop_register_makes_the_listener_optional(self):
         self.assertFalse(hotkey.listener_required())
+
+
+class DefaultsInStep(DikteTest):
+    """The stored setting and the fallback are two different things and they
+    are both the default shortcut, so they have to agree.
+
+    A settings window reads the setting, not the fallback: a default changed
+    in one place and not the other changes nothing anybody can see.
+    """
+
+    def test_the_toggle_setting_starts_on_the_fallback(self):
+        self.assertEqual(cfg.DEFAULTS["shortcut"],
+                         hotkey.SHORTCUTS["toggle"].fallback)
+
+    @windows_only
+    def test_no_default_asks_for_a_combination_this_platform_refuses(self):
+        """A default that RegisterHotKey turns down is an error message on
+        every start, about a shortcut nobody chose."""
+        import ctypes
+        user32 = hotkey._user32()
+        for name, spec in hotkey.SHORTCUTS.items():
+            combination = cfg.DEFAULTS[spec.setting]
+            if not combination:
+                continue
+            with self.subTest(shortcut=name, combination=combination):
+                mods, key = hotkey.parse_shortcut_windows(combination)
+                self.assertIsNotNone(key)
+                taken = not user32.RegisterHotKey(None, 4242, mods, key)
+                if not taken:
+                    user32.UnregisterHotKey(None, 4242)
+                self.assertFalse(taken, f"{combination} is already spoken for")

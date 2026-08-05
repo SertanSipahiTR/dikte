@@ -11,6 +11,7 @@ import sys
 
 import api
 import ggml
+import hotkey
 import i18n
 from i18n import t
 
@@ -463,11 +464,15 @@ DEFAULTS = {
     "speech_margin_db": 10.0,     # how far speech must rise above the noise floor
     "min_voiced_seconds": 0.3,
     "filter_hallucinations": True,
-    "shortcut": "Ctrl+Space",
+    # Both of these come from hotkey.py rather than being spelled again here:
+    # this is the value the setting starts on and that one is what an emptied
+    # box falls back to, and a default changed in one place and not the other
+    # changes nothing anybody can see.
+    "shortcut": hotkey.DEFAULT_TOGGLE,
     # Ctrl+Alt+Space rather than Escape: the combination the recording started
     # with, one modifier along. Escape belongs to whatever window has focus, and
     # while you are dictating something else usually has it.
-    "cancel_shortcut": "Ctrl+Alt+Space",
+    "cancel_shortcut": hotkey.DEFAULT_CANCEL,
     "evdev_hotkey": False,
     "overlay_corner": "bottom-left",
     "keep_audio": False,
