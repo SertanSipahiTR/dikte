@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import wave
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -279,6 +280,219 @@ def recording_command(target=""):
             else _recording_command_linux(target))
 
 
+# How far the two streams are allowed to come apart before the longer one is
+# trimmed. They are clocked by separate hardware, so over an hour one of them
+# ends up with frames the other will never have a partner for. A tenth of a
+# second is under a syllable, and letting the pile grow instead would put the
+# two halves of the meeting minutes apart by the end of it.
+MAX_DRIFT_FRAMES = RATE // 10
+
+
+class _LoopbackCapture:
+    """The microphone and the speaker output, shaped like a process.
+
+    The meeting recorder drives one ffmpeg reading both devices, and reads
+    interleaved stereo out of its stdout. Windows has no ffmpeg input that
+    carries what the speakers are playing, but it does have WASAPI loopback,
+    which is two streams rather than one. Wearing the shape of the process
+    keeps everything the recorder does with what comes out of it, the WAV, the
+    level meter, the duration cap, exactly as it already is.
+
+    Two streams also means two clocks. What is written is one frame of each per
+    frame of the file, and whichever runs ahead is trimmed back rather than
+    left to build a pile that never finds a partner.
+    """
+
+    def __init__(self, mic_stream, system_stream):
+        self._buffers = [bytearray(), bytearray()]
+        self._out = bytearray()
+        self._lock = threading.Lock()
+        self._arrived = threading.Condition(self._lock)
+        self._stop = threading.Event()
+        self._done = threading.Event()
+        self.returncode = None
+        self.stderr = None
+        self.stdout = _CaptureReader(self)
+        # One thread each, and not for tidiness. Asking a stream for what it
+        # has waits until it has some, and a turn spent waiting on one of them
+        # is a turn the other spends overflowing: read in one thread the two
+        # together hand over less than half of real time, and the driver
+        # reports the gaps as a discontinuity.
+        self._threads = [
+            threading.Thread(target=self._drain, args=(index, stream), daemon=True)
+            for index, stream in enumerate((mic_stream, system_stream))
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def backlog_frames(self):
+        with self._lock:
+            return max(len(b) for b in self._buffers) // SAMPLE_WIDTH
+
+    def _drain(self, index, stream):
+        try:
+            with stream:
+                while not self._stop.is_set():
+                    block = stream.record(numframes=None)
+                    if len(block):
+                        with self._lock:
+                            self._buffers[index] += _to_s16(block)
+                            if index == 1:
+                                self._trim_backlog()
+                    else:
+                        # Nothing to be had. Sleeping keeps this off a core it
+                        # would otherwise spin on for the length of a meeting.
+                        time.sleep(0.005)
+                    # The microphone is the clock, so it is what moves paired
+                    # frames out; the speaker side only fills its own buffer.
+                    if index == 0:
+                        self._pair_up()
+        except Exception:      # noqa: BLE001 - a device that went away ends it
+            pass
+        finally:
+            if index == 0:
+                # Without the microphone there is no clock and no recording.
+                self._done.set()
+                with self._arrived:
+                    self._arrived.notify_all()
+
+    def _pair_up(self):
+        """Move what the microphone has into the interleaved output.
+
+        The microphone is the clock, and not by preference. A loopback stream
+        hands over nothing at all while nothing is being played rather than
+        handing over silence, so waiting for the two to have the same number
+        of frames would stop the recording for every quiet stretch of the
+        meeting, which is most of one somebody is talking through. An hour of
+        meeting is an hour of microphone; what the speakers did through it
+        cannot make the file shorter.
+        """
+        with self._arrived:
+            paired = min(len(b) for b in self._buffers)
+            # How far the microphone is allowed to get in front before what it
+            # is waiting for is called silence. Some lead is only the two
+            # threads taking their turns, and pairing that with silence would
+            # throw away speaker frames that were about to arrive. Past the
+            # allowance nothing is coming, and the recording goes on without
+            # it rather than stopping to wait.
+            lead = len(self._buffers[0]) - paired
+            allowed = MAX_DRIFT_FRAMES * SAMPLE_WIDTH
+            width = paired + max(0, lead - allowed)
+            if width:
+                mine = bytes(self._buffers[0][:width])
+                theirs = bytes(self._buffers[1][:width])
+                del self._buffers[0][:width]
+                del self._buffers[1][:len(theirs)]
+                theirs += b"\0" * (width - len(theirs))
+                self._out += _interleave(mine, theirs)
+            self._trim_backlog()
+            self._arrived.notify_all()
+
+    def _trim_backlog(self):
+        """Bound what the speaker side is holding. Call with the lock.
+
+        The two are clocked separately, so over an hour the speaker side ends
+        up with frames the microphone will never have a partner for. Past the
+        allowance that is drift rather than timing, and the oldest of it goes.
+        """
+        extra = len(self._buffers[1]) - MAX_DRIFT_FRAMES * SAMPLE_WIDTH
+        if extra > 0:
+            del self._buffers[1][:extra]
+
+    def _read(self, count):
+        """`count` bytes, or fewer once the capture is over."""
+        with self._arrived:
+            while len(self._out) < count and not self._done.is_set():
+                self._arrived.wait(timeout=0.1)
+            data = bytes(self._out[:count])
+            del self._out[:count]
+            return data
+
+    # --- the questions a process is asked ---------------------------------
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self._stop.set()
+        self._done.wait(timeout=2)
+        self.returncode = 0
+
+    kill = terminate
+
+    def wait(self, timeout=None):
+        self._stop.set()
+        self._done.wait(timeout=timeout)
+        for thread in self._threads:
+            thread.join(timeout=timeout)
+        self.returncode = 0 if self.returncode is None else self.returncode
+        return self.returncode
+
+
+class _CaptureReader:
+    """The stdout of the thing above, as much of one as the recorder reads."""
+
+    def __init__(self, capture):
+        self._capture = capture
+
+    def read(self, count):
+        return self._capture._read(count)
+
+
+def _soundcard():
+    """The library that reaches WASAPI, or None when it is not installed.
+
+    Imported where it is used rather than at the top: it is the one thing
+    Dikte needs beyond PyQt6, it is only needed for a meeting, and dictation
+    on a machine without it should start rather than fail to.
+    """
+    try:
+        import soundcard
+    except (ImportError, OSError):
+        return None
+    return soundcard
+
+
+def _open_capture_windows(mic_target, system_target):
+    """The two streams a meeting is recorded from, wrapped as one process."""
+    card = _soundcard()
+    if card is None:
+        raise OSError(t("Recording a meeting needs the soundcard library. "
+                        "Install it with: pip install soundcard"))
+    speaker = system_target or default_monitor()
+    if not speaker:
+        raise OSError(t("Could not work out which speaker output to record. "
+                        "Pick one in Settings → Meeting."))
+    try:
+        loopback = card.get_microphone(speaker, include_loopback=True)
+        microphone = (card.get_microphone(mic_target) if mic_target
+                      else card.default_microphone())
+    except Exception as exc:      # noqa: BLE001 - the library raises its own
+        raise OSError(str(exc)) from exc
+    opened = [device.recorder(samplerate=RATE, channels=1,
+                              blocksize=CHUNK_FRAMES)
+              for device in (microphone, loopback)]
+    return _LoopbackCapture(*opened)
+
+
+def _to_s16(block):
+    """A float32 frames-by-one array from WASAPI, as little-endian s16 bytes."""
+    import numpy
+    flat = numpy.asarray(block).reshape(-1)
+    clipped = numpy.clip(flat, -1.0, 1.0)
+    return (clipped * 32767.0).astype("<i2").tobytes()
+
+
+def _interleave(mine, theirs):
+    """Two mono s16 runs of the same length into one stereo one."""
+    out = bytearray(len(mine) * 2)
+    out[0::4] = mine[0::2]
+    out[1::4] = mine[1::2]
+    out[2::4] = theirs[0::2]
+    out[3::4] = theirs[1::2]
+    return bytes(out)
+
+
 class MeetingRecorder(QObject):
     """Microphone and speaker output into one stereo file: left is you, right is
     everyone else.
@@ -318,21 +532,16 @@ class MeetingRecorder(QObject):
         # what a meeting needs is the sound going to the speakers, and nothing
         # on this platform hands that to a recorder without a driver being
         # installed for it. Dictation does not go through here.
-        if sys.platform == "win32":
-            self.failed.emit(t(
-                "Recording a meeting needs the sound going to the speakers, "
-                "which Windows does not offer to a recorder. Dictation still "
-                "works."))
-            return
-        if not shutil.which("ffmpeg"):
-            self.failed.emit(t("ffmpeg not found. Install it to record a meeting."))
-            return
-        if not system_target:
-            system_target = default_monitor()
-        if not system_target:
-            self.failed.emit(t("Could not work out which speaker output to record. "
-                               "Pick one in Settings → Meeting."))
-            return
+        if sys.platform != "win32":
+            if not shutil.which("ffmpeg"):
+                self.failed.emit(t("ffmpeg not found. Install it to record a meeting."))
+                return
+            if not system_target:
+                system_target = default_monitor()
+            if not system_target:
+                self.failed.emit(t("Could not work out which speaker output to "
+                                   "record. Pick one in Settings → Meeting."))
+                return
 
         merge = (
             "[0:a]aresample={rate}:async=1,aformat=sample_fmts=s16:channel_layouts=mono[m];"
@@ -356,9 +565,13 @@ class MeetingRecorder(QObject):
             # ffmpeg keeps talking to stderr for as long as it runs; a pipe
             # nobody drains would eventually block it, so it writes to a file.
             self._log = tempfile.TemporaryFile()
-            self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=self._log, bufsize=0
-            )
+            # Two WASAPI streams wearing the shape of the one process, so that
+            # everything below this line is the same on both platforms.
+            self._proc = (
+                _open_capture_windows(mic_target, system_target)
+                if sys.platform == "win32" else
+                subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                 stderr=self._log, bufsize=0))
         except (OSError, wave.Error) as exc:
             self._close_file()
             self._drop_log()
@@ -653,12 +866,19 @@ def list_monitors():
     Recording a monitor is recording whatever is being played, which in a
     meeting is the other participants and nothing of your own microphone.
 
-    Windows has none to offer. DirectShow is what reads a capture device from
-    a command line here, and it exposes microphones and nothing that carries
-    what the speakers are playing, so the list is empty rather than short.
+    On Windows every output is one. WASAPI hands over what is being played to
+    a device without any driver being installed for it, and the loopback of a
+    speaker is that. ffmpeg has no input here that carries it, which is a fact
+    about ffmpeg rather than about the platform.
     """
     if sys.platform == "win32":
-        return []
+        card = _soundcard()
+        if card is None:
+            return []
+        try:
+            return [(speaker.name, speaker.name) for speaker in card.all_speakers()]
+        except Exception:      # noqa: BLE001 - the library raises its own
+            return []
     return [
         (src.get("name", ""), src.get("description") or src.get("name", ""))
         for src in _sources()
@@ -669,7 +889,13 @@ def list_monitors():
 def default_monitor():
     """The monitor of the output sound is currently going to, or ''."""
     if sys.platform == "win32":
-        return ""
+        card = _soundcard()
+        if card is None:
+            return ""
+        try:
+            return card.default_speaker().name
+        except Exception:      # noqa: BLE001 - the library raises its own
+            return ""
     if not shutil.which("pactl"):
         return ""
     try:

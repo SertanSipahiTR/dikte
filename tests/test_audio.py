@@ -12,6 +12,7 @@ import json
 import os
 import signal
 import subprocess
+import threading
 import unittest
 import wave
 from unittest import mock
@@ -463,22 +464,48 @@ class WindowsRecordingCommand(DikteTest):
 
 @windows_only
 class WindowsMeeting(DikteTest):
-    """The half of a meeting that is everyone else."""
+    """The half of a meeting that is everyone else.
 
-    def test_the_speaker_side_is_not_on_offer(self):
+    WASAPI hands over what is being played to an output without any driver
+    being installed for it, so the loopback of every speaker is a device a
+    meeting can record from. ffmpeg has no input here that carries it, which
+    is a fact about ffmpeg rather than about Windows.
+    """
+
+    class FakeSpeaker:
+        def __init__(self, name):
+            self.name = name
+            self.isloopback = True
+
+    def soundcard(self, speakers=("Headphones", "Speakers"), default="Speakers"):
+        module = mock.Mock()
+        module.all_speakers.return_value = [self.FakeSpeaker(n) for n in speakers]
+        module.default_speaker.return_value = self.FakeSpeaker(default)
+        self.patch_attr(audio, "_soundcard", lambda: module)
+        return module
+
+    def test_every_output_can_be_recorded_from(self):
+        self.soundcard()
+        self.assertEqual([name for name, _ in audio.list_monitors()],
+                         ["Headphones", "Speakers"])
+
+    def test_the_default_is_the_output_the_sound_is_going_to(self):
+        self.soundcard(default="Headphones")
+        self.assertEqual(audio.default_monitor(), "Headphones")
+
+    def test_without_the_library_there_is_nothing_to_offer(self):
+        self.patch_attr(audio, "_soundcard", lambda: None)
         self.assertEqual(audio.list_monitors(), [])
         self.assertEqual(audio.default_monitor(), "")
 
-    def test_starting_one_says_what_cannot_be_done_rather_than_what_to_click(self):
-        """DirectShow offers no loopback of what the speakers are playing, so
-        there is no device a settings tab could list. Sending somebody there
-        to pick one is sending them to look for something that is not there."""
+    def test_starting_one_without_the_library_says_what_is_missing(self):
+        self.patch_attr(audio, "_soundcard", lambda: None)
         recorder = audio.MeetingRecorder()
         failures = []
         recorder.failed.connect(failures.append)
         recorder.start(str(self.path("meeting.wav")))
         self.assertEqual(len(failures), 1)
-        self.assertIn("speakers", failures[0])
+        self.assertIn("soundcard", failures[0])
         self.assertFalse(recorder.active)
 
     def test_the_microphone_list_is_still_the_directshow_one(self):
@@ -731,3 +758,176 @@ class WindowsCaptureDevice(DikteTest):
         self.assertEqual(audio.list_sources(), [("openal-one", "One")])
         self.openal(False)
         self.assertEqual(audio.list_sources(), [("dshow-one", "One")])
+
+
+class Interleave(unittest.TestCase):
+    """Which stream ends up in which channel, which is the whole point of the
+    stereo file: left is you, right is everyone else, and no guessing after."""
+
+    def test_the_microphone_is_the_left_channel_and_the_speakers_the_right(self):
+        mine = pcm([1000, 2000])
+        theirs = pcm([-1000, -2000])
+        samples = array.array("h")
+        samples.frombytes(audio._interleave(mine, theirs))
+        self.assertEqual(list(samples), [1000, -1000, 2000, -2000])
+
+    def test_the_length_is_one_stereo_frame_per_mono_frame(self):
+        out = audio._interleave(pcm([1] * 10), pcm([2] * 10))
+        self.assertEqual(len(out), 10 * audio.SAMPLE_WIDTH * 2)
+
+
+
+class PairingUp(DikteTest):
+    """What comes out of the two buffers, decided without the threads.
+
+    Driven straight because the threads are the wrong place to pin this: with
+    nothing rate-limiting them, whichever wins a turn runs arbitrarily far
+    ahead, and the rule under test is about what happens when it does.
+    """
+
+    def capture(self):
+        made = audio._LoopbackCapture.__new__(audio._LoopbackCapture)
+        made._buffers = [bytearray(), bytearray()]
+        made._out = bytearray()
+        made._lock = threading.Lock()
+        made._arrived = threading.Condition(made._lock)
+        return made
+
+    def fill(self, cap, mine=0, theirs=0):
+        cap._buffers[0] += pcm([1000] * mine)
+        cap._buffers[1] += pcm([-1000] * theirs)
+
+    def written(self, cap):
+        samples = array.array("h")
+        samples.frombytes(bytes(cap._out))
+        return samples[0::2], samples[1::2]
+
+    def test_what_both_have_is_paired(self):
+        cap = self.capture()
+        self.fill(cap, mine=100, theirs=100)
+        cap._pair_up()
+        left, right = self.written(cap)
+        self.assertEqual(len(left), 100)
+        self.assertTrue(all(s < 0 for s in right))
+
+    def test_a_speaker_a_moment_behind_is_waited_for(self):
+        """Some lead is only the two threads taking their turns, and calling
+        that silence throws away frames that were about to land."""
+        cap = self.capture()
+        self.fill(cap, mine=100, theirs=0)
+        cap._pair_up()
+        self.assertEqual(cap._out, b"")
+
+    def test_a_speaker_that_is_not_coming_is_called_silence(self):
+        """Past the allowance it is not late, it is quiet, and the microphone
+        cannot wait for it or the meeting stops being recorded."""
+        cap = self.capture()
+        ahead = audio.MAX_DRIFT_FRAMES + 100
+        self.fill(cap, mine=ahead, theirs=0)
+        cap._pair_up()
+        left, right = self.written(cap)
+        self.assertEqual(len(left), 100)
+        self.assertEqual(set(right), {0})
+
+    def test_the_speaker_backlog_is_bounded(self):
+        cap = self.capture()
+        self.fill(cap, mine=0, theirs=audio.RATE * 60)
+        cap._pair_up()
+        self.assertLessEqual(cap.backlog_frames(), audio.MAX_DRIFT_FRAMES)
+
+
+@windows_only
+class LoopbackCapture(DikteTest):
+    """The microphone and the speaker output, shaped like the ffmpeg process
+    the meeting recorder drives on the other platform.
+
+    Everything the recorder does with what comes out of that process, the WAV
+    writing, the level meter, the duration cap, is already tested against the
+    process. What is new is only the thing standing in for it.
+    """
+
+    class FakeStream:
+        """One WASAPI stream: hands over whatever it has been given."""
+
+        def __init__(self, blocks):
+            self.blocks = list(blocks)
+            self.closed = False
+
+        def record(self, numframes=None):
+            import numpy
+            if self.blocks:
+                return self.blocks.pop(0)
+            return numpy.zeros((0, 1), dtype="float32")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.closed = True
+            return False
+
+    def tone(self, value, frames):
+        import numpy
+        return numpy.full((frames, 1), value, dtype="float32")
+
+    def capture(self, mine, theirs):
+        made = audio._LoopbackCapture(self.FakeStream(mine),
+                                      self.FakeStream(theirs))
+        self.addCleanup(made.kill)
+        return made
+
+    def test_silence_from_the_speakers_does_not_stop_the_recording(self):
+        """A loopback stream hands over nothing at all while nothing is being
+        played, rather than handing over silence. Waiting for it to catch up
+        would drop the microphone for every quiet stretch of the meeting,
+        which is most of a meeting somebody is talking through.
+        """
+        ahead = audio.MAX_DRIFT_FRAMES + 400
+        cap = self.capture([self.tone(0.5, ahead)], [])
+        data = cap.stdout.read(400 * audio.SAMPLE_WIDTH * 2)
+        cap.kill()
+        self.assertEqual(len(data), 400 * audio.SAMPLE_WIDTH * 2)
+        samples = array.array("h")
+        samples.frombytes(data)
+        self.assertTrue(all(s > 0 for s in samples[0::2]))    # the microphone
+        self.assertEqual(set(samples[1::2]), {0})             # silence, not a gap
+
+    def test_the_microphone_is_what_the_length_is_measured_by(self):
+        """An hour of meeting is an hour of microphone. What the speakers did
+        or did not play through it cannot make the file shorter."""
+        ahead = audio.MAX_DRIFT_FRAMES + 300
+        cap = self.capture([self.tone(0.5, ahead)], [self.tone(-0.25, 100)])
+        data = cap.stdout.read(300 * audio.SAMPLE_WIDTH * 2)
+        cap.kill()
+        self.assertEqual(len(data), 300 * audio.SAMPLE_WIDTH * 2)
+
+    def test_a_speaker_only_a_moment_behind_is_waited_for(self):
+        """Some lead is only the two threads taking their turns. Calling that
+        silence would throw away speaker frames that were about to land."""
+        cap = self.capture([self.tone(0.5, 200)], [self.tone(-0.25, 200)])
+        data = cap.stdout.read(200 * audio.SAMPLE_WIDTH * 2)
+        cap.kill()
+        samples = array.array("h")
+        samples.frombytes(data)
+        self.assertTrue(all(s < 0 for s in samples[1::2]))
+
+    def test_a_speaker_backlog_is_not_allowed_to_grow_without_end(self):
+        """The two are clocked separately, so over an hour one of them ends up
+        with frames the other will never have a partner for."""
+        cap = self.capture([self.tone(0.5, 10)], [self.tone(0.0, audio.RATE * 60)])
+        cap.stdout.read(10 * audio.SAMPLE_WIDTH * 2)
+        self.assertLessEqual(cap.backlog_frames(), audio.MAX_DRIFT_FRAMES)
+        cap.kill()
+
+    def test_reading_past_the_end_says_the_recording_is_over(self):
+        cap = self.capture([self.tone(0.5, 2)], [self.tone(0.5, 2)])
+        cap.stdout.read(2 * audio.SAMPLE_WIDTH * 2)
+        cap.kill()
+        self.assertEqual(cap.stdout.read(1024), b"")
+
+    def test_it_answers_the_questions_a_process_is_asked(self):
+        cap = self.capture([], [])
+        self.assertIsNone(cap.poll())
+        cap.terminate()
+        self.assertEqual(cap.wait(timeout=5), 0)
+        self.assertIsNotNone(cap.poll())

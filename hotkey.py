@@ -30,6 +30,17 @@ GNOME_BINDING_SCHEMA = "org.gnome.settings-daemon.plugins.media-keys.custom-keyb
 
 Shortcut = collections.namedtuple("Shortcut", "verb desktop_id name setting fallback")
 
+# The key the application is unusable without, and the one thing about it that
+# is not the same on both platforms.
+#
+# The evdev listener does not swallow a combination: the focused application
+# sees Ctrl+Space too, so sharing it with Excel or an editor costs neither of
+# them anything. RegisterHotKey does swallow it, and Ctrl+Space there is a
+# column in Excel and a completion in most editors, taken away for as long as
+# Dikte runs. A Windows-key combination is the one class applications do not
+# bind, which is what makes taking one safe.
+DEFAULT_TOGGLE = "Meta+J" if sys.platform == "win32" else "Ctrl+Space"
+
 # Every global shortcut in one place, because there are four of them and the
 # command line, the settings window and the installer each used to carry their
 # own copy of the list. `fallback` is what to register when the setting is
@@ -37,7 +48,7 @@ Shortcut = collections.namedtuple("Shortcut", "verb desktop_id name setting fall
 # unusable without.
 SHORTCUTS = {
     "toggle": Shortcut("toggle", DESKTOP_ID, "Dikte: start/stop recording",
-                       "shortcut", "Ctrl+Space"),
+                       "shortcut", DEFAULT_TOGGLE),
     "cancel": Shortcut("cancel", CANCEL_DESKTOP_ID, "Dikte: discard the recording",
                        "cancel_shortcut", ""),
     "ask": Shortcut("ask", ASK_DESKTOP_ID, "Dikte: ask Claude Code",

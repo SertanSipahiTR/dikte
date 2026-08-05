@@ -76,9 +76,28 @@ class Table(unittest.TestCase):
     def test_only_the_toggle_falls_back_to_a_key_of_its_own(self):
         """The rest are off until you pick one, and emptying the box is how you
         turn them off again."""
-        self.assertEqual(hotkey.SHORTCUTS["toggle"].fallback, "Ctrl+Space")
+        self.assertTrue(hotkey.SHORTCUTS["toggle"].fallback)
         self.assertEqual([name for name, spec in hotkey.SHORTCUTS.items()
                           if spec.fallback], ["toggle"])
+
+    @linux_only
+    def test_the_default_is_the_one_that_is_shared_rather_than_taken(self):
+        """The evdev listener does not swallow the combination, so a shortcut
+        that an application also uses costs that application nothing."""
+        self.assertEqual(hotkey.SHORTCUTS["toggle"].fallback, "Ctrl+Space")
+
+    @windows_only
+    def test_the_default_does_not_take_a_key_applications_want(self):
+        """RegisterHotKey swallows it, so whatever is bound here the focused
+        window never sees. Ctrl+Space selects a column in Excel and completes
+        a word in most editors, and binding it takes all of that away for as
+        long as Dikte is running. Applications do not bind Windows-key
+        combinations at all, which is what makes one safe to take.
+        """
+        self.assertEqual(hotkey.SHORTCUTS["toggle"].fallback, "Meta+J")
+        mods, key = hotkey.parse_shortcut_windows(
+            hotkey.SHORTCUTS["toggle"].fallback)
+        self.assertEqual(mods & hotkey.MOD_WIN, hotkey.MOD_WIN)
 
 
 class ModsMatch(unittest.TestCase):
