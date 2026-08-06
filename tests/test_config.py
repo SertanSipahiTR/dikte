@@ -163,6 +163,18 @@ class Keys(DikteTest):
         with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk-env"}):
             self.assertEqual(cfg.Config().groq_key(), "gsk-env")
 
+    def test_no_provider_key_can_reach_the_tests_from_the_environment(self):
+        """That fallback is why the suite empties these before importing
+        anything: a key in the developer's own environment would answer for
+        the tests that ask what happens when there is none, and they would
+        pass here and fail on a machine that had one."""
+        import tests
+        for setting in cfg.DEFAULTS:
+            if not setting.endswith("_api_key"):
+                continue
+            with self.subTest(setting=setting):
+                self.assertIn(setting.upper(), tests.SCRUBBED_KEYS)
+
 
 class TranscribeTarget(DikteTest):
     def test_this_machine_by_default(self):

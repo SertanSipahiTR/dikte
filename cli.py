@@ -500,7 +500,10 @@ def cmd_history_clear(opts):
 
 # --- settings ---------------------------------------------------------------
 
-SECRET_KEYS = ("openai_api_key", "openrouter_api_key")
+# Found by name rather than listed. Typing the list out is how Groq and then
+# Google came to be printed in full: each was added to the settings and to the
+# provider table, and neither trip came back through here.
+SECRET_KEYS = tuple(name for name in cfg.DEFAULTS if name.endswith("_api_key"))
 
 
 def _mask(key, value):

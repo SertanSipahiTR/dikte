@@ -133,6 +133,22 @@ class Masking(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertTrue(cli._mask(key, "sk-secret").startswith("…"))
 
+    def test_the_key_of_every_provider_is_covered(self):
+        """The test above draws its list from the tuple it is checking, so it
+        passes whatever that tuple happens to hold. This one asks the provider
+        table instead, which is what gains a row when a provider is added."""
+        for provider, who in cfg.TRANSCRIBERS.items():
+            with self.subTest(provider=provider, setting=who.key):
+                self.assertEqual(cli._mask(who.key, "sk-secret"), "…cret")
+
+    def test_nothing_named_like_a_credential_is_printed_in_full(self):
+        """A key that belongs to no provider is still a key."""
+        for setting in cfg.DEFAULTS:
+            if not setting.endswith("_api_key"):
+                continue
+            with self.subTest(setting=setting):
+                self.assertEqual(cli._mask(setting, "sk-secret"), "…cret")
+
 
 class Parser(unittest.TestCase):
     """Every verb has to parse, and keep the flag that was typed before it."""

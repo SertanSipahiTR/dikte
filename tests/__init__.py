@@ -21,8 +21,12 @@ atexit.register(shutil.rmtree, _SANDBOX, True)
 
 # A key sitting in the environment would otherwise reach the code that falls
 # back to it, and the tests for "there is no key" would pass only on a machine
-# without one.
-for _var in ("OPENAI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"):
+# without one. Spelled out rather than read from the settings, because this
+# runs before anything under test may be imported; a test in test_config keeps
+# the list in step with the providers.
+SCRUBBED_KEYS = ("OPENAI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
+                 "GOOGLE_API_KEY")
+for _var in SCRUBBED_KEYS:
     os.environ.pop(_var, None)
 
 # The interface language leaks through module-level state, so the tests fix it
