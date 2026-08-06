@@ -455,6 +455,26 @@ def _soundcard():
     return soundcard
 
 
+def _wasapi_name(target):
+    """A microphone the settings window stored, as WASAPI knows it.
+
+    Those boxes are filled from list_sources, which names a device the way
+    the recorder that captures dictation does: OpenAL puts "OpenAL Soft on"
+    in front of it, and DirectShow uses a moniker that is not a name at all.
+    soundcard has heard of neither and says so, so a choice made there ended
+    a meeting rather than starting one.
+
+    What the two lists share is the label, which is the name Windows gives
+    the device and the one soundcard matches on. A target that is not in the
+    list is handed over untouched: the speaker box is already filled from
+    soundcard itself, and what it holds needs no translating.
+    """
+    for value, label in list_sources():
+        if value == target:
+            return label or target
+    return target
+
+
 def _numpy():
     """The library the WASAPI blocks are converted with, or None.
 
@@ -485,8 +505,8 @@ def _open_capture_windows(mic_target, system_target):
                         "Pick one in Settings → Meeting."))
     try:
         loopback = card.get_microphone(speaker, include_loopback=True)
-        microphone = (card.get_microphone(mic_target) if mic_target
-                      else card.default_microphone())
+        microphone = (card.get_microphone(_wasapi_name(mic_target))
+                      if mic_target else card.default_microphone())
     except Exception as exc:      # noqa: BLE001 - the library raises its own
         raise OSError(str(exc)) from exc
     opened = [device.recorder(samplerate=RATE, channels=1,

@@ -477,6 +477,9 @@ class WindowsMeeting(DikteTest):
             self.name = name
             self.isloopback = True
 
+        def recorder(self, **kwargs):
+            return mock.MagicMock()
+
     def soundcard(self, speakers=("Headphones", "Speakers"), default="Speakers"):
         module = mock.Mock()
         module.all_speakers.return_value = [self.FakeSpeaker(n) for n in speakers]
@@ -507,6 +510,57 @@ class WindowsMeeting(DikteTest):
         self.assertEqual(len(failures), 1)
         self.assertIn("soundcard", failures[0])
         self.assertFalse(recorder.active)
+
+    def strict_soundcard(self, known):
+        """A soundcard that answers for `known` and refuses everything else.
+
+        Matching the real one, measured rather than guessed: what is asked
+        for has to be part of the device's name, so a partial name is found
+        and a name with something in front of it is not. It raises rather
+        than falling back to a default, so a name it does not hold ends the
+        meeting.
+        """
+        module = self.soundcard()
+
+        def get_microphone(target, include_loopback=False):
+            if include_loopback:
+                return self.FakeSpeaker(target)
+            for name in known:
+                if target in name:
+                    return self.FakeSpeaker(name)
+            raise IndexError(f"no device with id {target}")
+
+        module.get_microphone.side_effect = get_microphone
+        return module
+
+    def test_a_microphone_chosen_in_the_settings_window_can_be_recorded_from(self):
+        """The boxes there are filled from list_sources, which names a device
+        the way the recorder that captures dictation does: OpenAL puts its own
+        name in front of it. soundcard has never heard of that name and says
+        so, so every choice but "Default microphone" ended the meeting before
+        it started - including one made only for dictation, since the meeting
+        falls back to it."""
+        stored = "OpenAL Soft on Kulaklık (AirPods Pro)"
+        self.patch_attr(audio, "list_sources",
+                        lambda refresh=False: [(stored, "Kulaklık (AirPods Pro)")])
+        self.strict_soundcard({"Kulaklık (AirPods Pro)"})
+        capture = audio._open_capture_windows(stored, "Speakers")
+        self.assertIsNotNone(capture)
+
+    def test_a_name_soundcard_gave_us_is_still_taken_as_it_is(self):
+        """list_monitors fills the speaker box from soundcard itself, and a
+        microphone id could be stored the same way one day. A translation
+        that only understood the other list would break those."""
+        self.patch_attr(audio, "list_sources", lambda refresh=False: [])
+        self.strict_soundcard({"Kulaklık (AirPods Pro)"})
+        capture = audio._open_capture_windows("Kulaklık (AirPods Pro)", "Speakers")
+        self.assertIsNotNone(capture)
+
+    def test_a_microphone_that_is_gone_is_reported_rather_than_guessed_at(self):
+        self.patch_attr(audio, "list_sources", lambda refresh=False: [])
+        self.strict_soundcard({"Kulaklık (AirPods Pro)"})
+        with self.assertRaises(OSError):
+            audio._open_capture_windows("Webcam nobody plugged in", "Speakers")
 
     def test_starting_one_without_numpy_says_what_is_missing_too(self):
         """It was imported inside the thread that drains the streams, whose
