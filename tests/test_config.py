@@ -574,8 +574,6 @@ class Defaults(unittest.TestCase):
                     self.assertTrue(getattr(cfg, f"{name}_{suffix}").strip())
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LocalCleanup(DikteTest):
@@ -642,3 +640,7 @@ class ReadyToRun(DikteTest):
         self.assertEqual(ggml.whisper.settings()["threads"], 4)
         self.assertFalse(ggml.whisper.settings()["gpu"])
         self.assertEqual(ggml.llm.settings()["context"], 4096)
+
+
+if __name__ == "__main__":
+    unittest.main()

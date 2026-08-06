@@ -83,6 +83,7 @@ class Dikte:
         # Whether the next run pastes, when the request said so instead of
         # leaving it to the setting.
         self.paste_override = {}
+        self._tray_connected = False
         # Which recording is the current one, so a timer set for the run that
         # started it cannot stop the one that came after.
         self._run_id = 0
@@ -194,7 +195,11 @@ class Dikte:
 
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip(t("Dikte: ready"))
-        self.tray.activated.connect(self._tray_clicked)
+        # Once, not once per build: this runs again on every Apply and every
+        # reload, and each connection is another call for the same click.
+        if not self._tray_connected:
+            self.tray.activated.connect(self._tray_clicked)
+            self._tray_connected = True
         self._set_icon("audio-input-microphone")
 
     def _tray_clicked(self, reason):

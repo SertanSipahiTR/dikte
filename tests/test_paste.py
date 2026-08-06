@@ -314,6 +314,61 @@ class WindowsClipboard(DikteTest):
                 self.assertRaises(paste.PasteError):
             paste.copy("hello")
 
+    def fake_win32(self, opens=True, sets=True):
+        """user32 and kernel32, as much of them as putting text on the
+        clipboard touches. GlobalAlloc hands back a number that stands for the
+        block, so a test can see whether it was ever given back."""
+        import ctypes
+
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        # Somewhere real to copy into: the code memmoves to whatever the lock
+        # hands back, and a made-up address is a made-up address.
+        self._block = ctypes.create_unicode_buffer(4096)
+        kernel32.GlobalAlloc.return_value = 0xB10C
+        kernel32.GlobalLock.return_value = ctypes.addressof(self._block)
+        user32.OpenClipboard.side_effect = lambda _h: 1 if opens else 0
+        user32.SetClipboardData.side_effect = lambda _f, _b: 1 if sets else 0
+        self.patch_attr(paste, "_win32", lambda: (user32, kernel32))
+        return user32, kernel32
+
+    def test_the_block_is_given_back_when_the_clipboard_will_not_open(self):
+        """The clipboard owns that memory once it has been handed it, and
+        until then nobody else does. Every failure after the allocation left
+        it behind - a small leak, once per failed dictation, forever."""
+        _user32, kernel32 = self.fake_win32(opens=False)
+        with self.assertRaises(OSError):
+            paste._clipboard_set_windows("hello")
+        kernel32.GlobalFree.assert_called_once_with(0xB10C)
+
+    def test_the_block_is_given_back_when_the_clipboard_refuses_it(self):
+        _user32, kernel32 = self.fake_win32(sets=False)
+        with self.assertRaises(OSError):
+            paste._clipboard_set_windows("hello")
+        kernel32.GlobalFree.assert_called_once_with(0xB10C)
+
+    def test_a_block_the_clipboard_took_is_not_freed_here(self):
+        """Freeing it then would be freeing what somebody else now holds."""
+        _user32, kernel32 = self.fake_win32()
+        paste._clipboard_set_windows("hello")
+        self.assertFalse(kernel32.GlobalFree.called)
+
+    def test_a_clipboard_somebody_else_is_holding_is_waited_for(self):
+        """Another process owns it for a moment at a time, all the time, and
+        one refusal used to end the paste."""
+        user32, _kernel32 = self.fake_win32()
+        attempts = []
+
+        def open_clipboard(_handle):
+            attempts.append(True)
+            return 1 if len(attempts) >= 3 else 0
+
+        user32.OpenClipboard.side_effect = open_clipboard
+        paste._clipboard_set_windows("hello")
+        self.assertGreaterEqual(len(attempts), 3)
+
+    def test_the_libraries_are_loaded_once(self):
+        self.assertIs(paste._win32()[0], paste._win32()[0])
+
     def test_a_key_press_actually_reaches_windows(self):
         """A bare Ctrl down and up: no application acts on one, and SendInput
         either takes it or refuses it.

@@ -153,7 +153,12 @@ class Pipeline(QObject):
                 "duration": round(duration, 1),
                 "elapsed": round(time.monotonic() - started, 1),
                 "model": target.model,
-                "cleanup_model": cleanup.model(conf) if conf["cleanup_enabled"] else "",
+                # Which setting decides depends on which of the two ran: a
+                # command for the agent is cleaned up on its own switch, so
+                # reading the dictation one here named a model that never ran
+                # and left blank one that did.
+                "cleanup_model": cleanup.model(conf) if conf[
+                    "assistant_cleanup" if ask else "cleanup_enabled"] else "",
                 "cleanup_error": warning,
                 "mode": "ask" if ask else "",
                 "question": question,

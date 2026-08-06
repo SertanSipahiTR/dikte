@@ -640,7 +640,11 @@ def cmd_devices(opts):
                  "default": name == default}
                 for name, desc in audio.list_monitors()]
     if not mics and not monitors:
-        return fail(opts, "pactl found nothing; is PipeWire running?")
+        # Named for whatever does the listing here. PipeWire is not a thing to
+        # go and start on Windows, and a message about it is a dead end.
+        return fail(opts, "ffmpeg found no devices; is it on your PATH?"
+                    if sys.platform == "win32" else
+                    "pactl found nothing; is PipeWire running?")
 
     lines = ["Microphones:"]
     lines += [f"  {'*' if item['chosen'] else ' '} {item['name']}\n"

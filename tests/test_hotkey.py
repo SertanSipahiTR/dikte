@@ -467,8 +467,6 @@ class KdeShortcut(DikteTest):
         self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class WindowsShortcut(unittest.TestCase):
@@ -710,3 +708,7 @@ class DefaultsInStep(DikteTest):
             for ident in held:
                 user32.UnregisterHotKey(None, ident)
         self.assertEqual(taken, [], "already spoken for")
+
+
+if __name__ == "__main__":
+    unittest.main()

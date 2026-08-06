@@ -587,8 +587,6 @@ class Overlay(DikteTest):
         self.assertFalse(widget.muted)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class LocalModels(DikteTest):
@@ -664,3 +662,7 @@ class LocalModels(DikteTest):
         self.assertFalse(window.cleanup_form.isRowVisible(window.cleanup_model_row))
         # Its own thinking box, because the two default to opposite things.
         self.assertFalse(window.cleanup_form.isRowVisible(window.cleanup_reasoning))
+
+
+if __name__ == "__main__":
+    unittest.main()

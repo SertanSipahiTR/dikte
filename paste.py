@@ -113,13 +113,24 @@ def _key_events_windows(shortcut):
             + [(code, False) for code in reversed(codes)])
 
 
+_WIN32 = None
+
+
 def _win32():
-    """user32 and kernel32 with the signatures spelled out.
+    """user32 and kernel32 with the signatures spelled out, loaded once.
 
     Every one of them, not only the ones that look like they matter: a handle
     left to default comes back as a 32 bit int, which on a 64 bit process is
     half a pointer, and the crash lands later in whatever is handed it.
+
+    Built afresh for each clipboard operation before, which is a pair of
+    LoadLibrary calls and a page of signatures per dictation for two handles
+    that never change.
     """
+    global _WIN32
+    if _WIN32 is not None:
+        return _WIN32
+
     import ctypes
     from ctypes import wintypes
 
@@ -143,7 +154,10 @@ def _win32():
     kernel32.GlobalLock.restype = wintypes.LPVOID
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalUnlock.restype = wintypes.BOOL
-    return user32, kernel32
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    _WIN32 = (user32, kernel32)
+    return _WIN32
 
 
 def _clipboard_get_windows():
@@ -172,6 +186,24 @@ def _clipboard_get_windows():
         user32.CloseClipboard()
 
 
+CLIPBOARD_TRIES = 6
+CLIPBOARD_WAIT = 0.03
+
+
+def _open_clipboard_windows(user32):
+    """Take the clipboard, waiting out whoever has it. False when nobody let go.
+
+    Under a fifth of a second in total, which is shorter than the pause before
+    the paste key goes in anyway.
+    """
+    for attempt in range(CLIPBOARD_TRIES):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < CLIPBOARD_TRIES:
+            time.sleep(CLIPBOARD_WAIT)
+    return False
+
+
 def _clipboard_set_windows(text):
     """Put text on the clipboard, which owns the memory once it has it.
 
@@ -191,14 +223,27 @@ def _clipboard_set_windows(text):
     ctypes.memmove(pointer, ctypes.create_unicode_buffer(text), size)
     kernel32.GlobalUnlock(block)
 
-    if not user32.OpenClipboard(None):
-        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    # Nobody owns that block until the clipboard takes it, so every way out
+    # from here without handing it over has to give it back. Losing it is a
+    # small leak, once per failed dictation, for as long as Dikte runs.
+    taken = False
     try:
-        user32.EmptyClipboard()
-        if not user32.SetClipboardData(CF_UNICODETEXT, block):
-            raise OSError(ctypes.get_last_error(), "could not set the clipboard")
+        # The clipboard is owned by one process at a time and something is
+        # always taking it for a moment - a browser, a password manager, the
+        # editor being pasted into. One refusal used to end the dictation.
+        if not _open_clipboard_windows(user32):
+            raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(CF_UNICODETEXT, block):
+                raise OSError(ctypes.get_last_error(),
+                              "could not set the clipboard")
+            taken = True
+        finally:
+            user32.CloseClipboard()
     finally:
-        user32.CloseClipboard()
+        if not taken:
+            kernel32.GlobalFree(block)
 
 
 def _send_key_events_windows(events):
