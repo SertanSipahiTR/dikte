@@ -1,0 +1,17 @@
+# Everything the application needs beyond the standard library and the
+# programs it looks for on a PATH. A test reads this file and the imports and
+# refuses to let the two drift apart.
+#
+# ffmpeg is not here because it is not a Python package: it is a program that
+# has to be on the PATH, and dictation does not start without it. Linux
+# distributions package it; on Windows it comes from winget, chocolatey, or
+# the build on ffmpeg.org.
+
+PyQt6
+
+# The two halves of recording a meeting on Windows: soundcard reaches WASAPI
+# for what the speakers are playing, and numpy converts its float32 blocks.
+# Linux records the same thing through ffmpeg and a PulseAudio monitor, so it
+# needs neither.
+soundcard; sys_platform == "win32"
+numpy; sys_platform == "win32"

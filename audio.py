@@ -455,12 +455,30 @@ def _soundcard():
     return soundcard
 
 
+def _numpy():
+    """The library the WASAPI blocks are converted with, or None.
+
+    Asked for here rather than where it is used, for the same reason as
+    soundcard and one more: what uses it runs on a thread that ends quietly
+    when a device goes away, and an ImportError arriving there looked exactly
+    like that. The meeting came back empty and said nothing.
+    """
+    try:
+        import numpy
+    except (ImportError, OSError):
+        return None
+    return numpy
+
+
 def _open_capture_windows(mic_target, system_target):
     """The two streams a meeting is recorded from, wrapped as one process."""
     card = _soundcard()
     if card is None:
         raise OSError(t("Recording a meeting needs the soundcard library. "
                         "Install it with: pip install soundcard"))
+    if _numpy() is None:
+        raise OSError(t("Recording a meeting needs the numpy library. "
+                        "Install it with: pip install numpy"))
     speaker = system_target or default_monitor()
     if not speaker:
         raise OSError(t("Could not work out which speaker output to record. "
@@ -479,7 +497,7 @@ def _open_capture_windows(mic_target, system_target):
 
 def _to_s16(block):
     """A float32 frames-by-one array from WASAPI, as little-endian s16 bytes."""
-    import numpy
+    numpy = _numpy()
     flat = numpy.asarray(block).reshape(-1)
     clipped = numpy.clip(flat, -1.0, 1.0)
     return (clipped * 32767.0).astype("<i2").tobytes()

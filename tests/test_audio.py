@@ -508,6 +508,22 @@ class WindowsMeeting(DikteTest):
         self.assertIn("soundcard", failures[0])
         self.assertFalse(recorder.active)
 
+    def test_starting_one_without_numpy_says_what_is_missing_too(self):
+        """It was imported inside the thread that drains the streams, whose
+        `except Exception` is there to end quietly when a device goes away.
+        An ImportError landed in it too: the thread stopped, the meeting came
+        back with nothing in it, and nothing anywhere said why. A build that
+        failed to collect numpy behaves exactly like that."""
+        self.soundcard()
+        self.patch_attr(audio, "_numpy", lambda: None)
+        recorder = audio.MeetingRecorder()
+        failures = []
+        recorder.failed.connect(failures.append)
+        recorder.start(str(self.path("meeting.wav")))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("numpy", failures[0])
+        self.assertFalse(recorder.active)
+
     def test_the_microphone_list_is_still_the_directshow_one(self):
         self.patch_attr(audio, "_list_sources_windows",
                         lambda refresh=False: [("@device_cm_{a}", "Mikrofon")])
