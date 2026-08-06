@@ -5,17 +5,41 @@ No gettext, no .mo files; the string table is small enough to keep in code.
 """
 
 import os
+import sys
 
 _lang = "en"
 
 
+def _system_language_windows():
+    """'tr-TR', or "" when Windows will not say.
+
+    Windows sets none of the variables below, so without asking it directly
+    every machine looks like one with no locale at all.
+    """
+    import ctypes
+
+    size = 85  # LOCALE_NAME_MAX_LENGTH
+    name = ctypes.create_unicode_buffer(size)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if kernel32.GetUserDefaultLocaleName(name, size):
+        return name.value
+    return ""
+
+
+def _system_language():
+    """What this platform says the user's language is, outside the variables."""
+    return _system_language_windows() if sys.platform == "win32" else ""
+
+
 def resolve(code):
-    """'auto' -> language guessed from the locale environment."""
+    """'auto' -> language guessed from the locale."""
     if code in ("tr", "en"):
         return code
-    env = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
-           or os.environ.get("LANG") or "")
-    return "tr" if env.lower().startswith("tr") else "en"
+    # The variables first wherever they are set, so that running Dikte under
+    # a different language stays a matter of setting one.
+    locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
+              or os.environ.get("LANG") or _system_language())
+    return "tr" if locale.lower().startswith("tr") else "en"
 
 
 def set_language(code):

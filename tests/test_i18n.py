@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 import i18n
-from tests.support import DikteTest
+from tests.support import DikteTest, linux_only, windows_only
 
 
 def placeholders(text):
@@ -35,12 +35,40 @@ class Resolve(unittest.TestCase):
                              clear=True):
             self.assertEqual(i18n.resolve("auto"), "tr")
 
+    @linux_only
     def test_no_locale_at_all_falls_back_to_english(self):
         with mock.patch.dict("os.environ", {}, clear=True):
             self.assertEqual(i18n.resolve("auto"), "en")
 
+    @windows_only
+    def test_the_system_language_answers_where_the_variables_are_silent(self):
+        """Windows sets none of those variables, so an empty environment is
+        not the same statement there that it is on Linux: reading it as "no
+        locale" is how a machine running in Turkish comes up in English."""
+        for reported, wanted in (("tr-TR", "tr"), ("en-GB", "en"), ("", "en")):
+            with self.subTest(locale=reported), \
+                    mock.patch.dict("os.environ", {}, clear=True), \
+                    mock.patch.object(i18n, "_system_language",
+                                      return_value=reported):
+                self.assertEqual(i18n.resolve("auto"), wanted)
+
+    @windows_only
+    def test_the_variables_still_win_when_somebody_sets_them(self):
+        with mock.patch.dict("os.environ", {"LANG": "en_GB.UTF-8"}, clear=True), \
+                mock.patch.object(i18n, "_system_language", return_value="tr-TR"):
+            self.assertEqual(i18n.resolve("auto"), "en")
+
+    @windows_only
+    def test_this_machine_can_actually_be_asked(self):
+        """Against the real system rather than a stand-in: a reader that
+        always returned nothing would satisfy every test above."""
+        self.assertRegex(i18n._system_language(), r"^[a-z]{2}(-[A-Za-z]+)*$")
+
     def test_an_unknown_code_is_not_taken_at_its_word(self):
-        with mock.patch.dict("os.environ", {}, clear=True):
+        # Nothing anywhere to read, rather than nothing in the environment:
+        # on Windows those are two different statements.
+        with mock.patch.dict("os.environ", {}, clear=True), \
+                mock.patch.object(i18n, "_system_language", return_value=""):
             self.assertEqual(i18n.resolve("de"), "en")
 
 

@@ -30,6 +30,10 @@ for _var in SCRUBBED_KEYS:
     os.environ.pop(_var, None)
 
 # The interface language leaks through module-level state, so the tests fix it
-# rather than inherit whatever the developer's locale says.
-for _var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+# rather than inherit whatever the developer's locale says. Emptying these is
+# not enough to say it: the shipped ui_language is "auto", every Config that
+# is loaded resolves it, and outside the variables Windows still knows full
+# well what language the machine is in. So one is set rather than removed.
+for _var in ("LC_ALL", "LC_MESSAGES"):
     os.environ.pop(_var, None)
+os.environ["LANG"] = "en_GB.UTF-8"
