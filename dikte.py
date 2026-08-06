@@ -325,8 +325,14 @@ class Dikte:
         # that same press. Its lateness is also the proof we were waiting for
         # that the shortcut is live, which leaves the listener with nothing to
         # do but double every press.
+        #
+        # Only where there is a desktop register to catch up, though. Nothing
+        # echoes the listener on Windows, so an arrival that looks like one is
+        # somebody running the verb from a terminal, and retiring for it would
+        # turn off the only thing there catching keys at all.
         timer = self.last_evdev.get(name)
-        if self.evdev.running and timer is not None and timer.elapsed() < ECHO_MS:
+        if (not hotkey.listener_required() and self.evdev.running
+                and timer is not None and timer.elapsed() < ECHO_MS):
             self._retire_listener()
             return
         handler()
