@@ -36,14 +36,25 @@ def _restrict_windows(path):
     """
     domain = os.environ.get("USERDOMAIN", "")
     account = f"{domain}\\{getpass.getuser()}" if domain else getpass.getuser()
-    subprocess.run(
-        ["icacls", str(path), "/inheritance:r",
-         "/grant:r", f"{account}:F",
-         "/grant:r", "*S-1-5-18:F",        # SYSTEM
-         "/grant:r", "*S-1-5-32-544:F"],   # the Administrators group
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-        creationflags=spawn.NO_WINDOW,
-    )
+    try:
+        done = subprocess.run(
+            ["icacls", str(path), "/inheritance:r",
+             "/grant:r", f"{account}:F",
+             "/grant:r", "*S-1-5-18:F",        # SYSTEM
+             "/grant:r", "*S-1-5-32-544:F"],   # the Administrators group
+            capture_output=True, text=True, errors="replace", timeout=10,
+            creationflags=spawn.NO_WINDOW,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Not an OSError, so it would otherwise go straight past every caller
+        # that already handles a file it could not write.
+        raise OSError(f"icacls did not finish for {path}") from exc
+    if done.returncode:
+        # The other side of this raises when it cannot do it, and saying
+        # nothing here left a key holding whatever list it inherited on the
+        # kind of machine this exists for.
+        raise OSError((done.stderr or done.stdout).strip()
+                      or f"icacls refused {path}")
 
 
 def restrict_to_owner(path):
@@ -583,9 +594,14 @@ class Config:
     def save(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
+        # Restricted while it is still empty. What goes into it is an API key,
+        # and a file created here starts out with the list its parent hands
+        # down; doing it afterwards leaves a moment where the key is on disk
+        # under that list.
+        tmp.touch()
+        restrict_to_owner(tmp)
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
-        restrict_to_owner(tmp)
         tmp.replace(CONFIG_FILE)
         i18n.set_language(self.data["ui_language"])
 
@@ -752,6 +768,13 @@ def default_assistant_prompt():
 
 def append_history(entry):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # Every sentence ever dictated ends up in here, so it is kept to the
+    # account like the keys are, rather than to whatever list the directory
+    # hands down. Only when the file is made: restricting costs a process on
+    # Windows, and paying that on each dictation would be paying it forever.
+    if not HISTORY_FILE.exists():
+        HISTORY_FILE.touch()
+        restrict_to_owner(HISTORY_FILE)
     with open(HISTORY_FILE, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -778,6 +801,11 @@ def _write_history(lines):
     """Replace the file in one go, so a crash cannot leave it half written."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     tmp = HISTORY_FILE.with_suffix(".jsonl.tmp")
+    # The replacement carries its own permissions across, so the file that
+    # trimming or deleting leaves behind has to be restricted like the one it
+    # stands in for - and while it is still empty, as with the config.
+    tmp.touch()
+    restrict_to_owner(tmp)
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.writelines(lines)
     tmp.replace(HISTORY_FILE)

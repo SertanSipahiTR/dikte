@@ -125,6 +125,66 @@ class Saving(DikteTest):
                          if getpass.getuser().lower() in e.lower()],
                         "the account that owns the keys cannot read them")
 
+    @windows_only
+    def test_a_restriction_that_did_not_work_is_not_reported_as_working(self):
+        """os.chmod raises when it cannot do it. This ran icacls with its
+        output thrown away and never looked at what came back, so a key could
+        be left holding whatever list its parent handed down - on the exact
+        kind of machine the function exists for - and nothing would say so."""
+        refused = subprocess.CompletedProcess([], 5, "", "Access is denied.")
+        with mock.patch.object(cfg.subprocess, "run", return_value=refused):
+            with self.assertRaises(OSError):
+                cfg.restrict_to_owner(cfg.CONFIG_FILE)
+
+    @windows_only
+    def test_a_restriction_that_hung_is_an_error_of_the_usual_kind(self):
+        """TimeoutExpired is not an OSError, so it went straight past every
+        caller that already handles a file it could not write."""
+        def hang(*args, **kwargs):
+            raise subprocess.TimeoutExpired(["icacls"], 10)
+
+        with mock.patch.object(cfg.subprocess, "run", side_effect=hang):
+            with self.assertRaises(OSError):
+                cfg.restrict_to_owner(cfg.CONFIG_FILE)
+
+    def test_the_key_goes_into_a_file_that_is_already_restricted(self):
+        """The file was created with the list it inherited, the key written
+        into it, and only then was the list dropped. Small, but it is a
+        window in which the key is on disk under the wrong permissions."""
+        sizes = []
+        restrict = cfg.restrict_to_owner
+
+        def watch(path):
+            sizes.append(os.path.getsize(path))
+            return restrict(path)
+
+        self.patch_attr(cfg, "restrict_to_owner", watch)
+        conf = cfg.Config()
+        conf["openai_api_key"] = "sk-secret"
+        conf.save()
+        self.assertTrue(sizes, "the file was never restricted at all")
+        self.assertEqual(sizes[0], 0,
+                         "it already had the key in it when it was restricted")
+
+    def test_the_history_is_kept_to_the_account_as_well(self):
+        """It holds every sentence that was ever dictated and was relying on
+        whatever list its directory handed down. That list happens to be a
+        safe one on the machine this was written on; the config file exists
+        as proof that it is not always."""
+        restricted = []
+        self.patch_attr(cfg, "restrict_to_owner", restricted.append)
+        cfg.append_history({"ts": "now", "text": "something said out loud"})
+        self.assertIn(cfg.HISTORY_FILE, restricted)
+
+    def test_the_history_is_restricted_once_rather_than_per_sentence(self):
+        """Restricting costs a process on Windows, measured at a third of a
+        second. Paying it on every dictation would be paying it forever."""
+        restricted = []
+        self.patch_attr(cfg, "restrict_to_owner", restricted.append)
+        for _ in range(3):
+            cfg.append_history({"ts": "now", "text": "again"})
+        self.assertEqual(len(restricted), 1)
+
     def test_nothing_is_left_behind_half_written(self):
         cfg.Config().save()
         self.assertEqual([p.name for p in cfg.CONFIG_DIR.iterdir()], ["config.json"])
