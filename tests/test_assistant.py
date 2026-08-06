@@ -311,9 +311,20 @@ class AskClaude(DikteTest):
         self.assertEqual(answer, "done")
         self.assertEqual(warning, "")
 
+    def test_the_program_is_started_by_the_path_it_was_found_at(self):
+        """A .cmd shim is what npm installs and what CreateProcess refuses to
+        start from a bare name, so the path which() gave has to be the one
+        that is run."""
+        proc = FakeCli([{"type": "result", "session_id": "a", "result": "done"}])
+        with mock.patch("shutil.which",
+                        side_effect=lambda tool: f"C:\\node\\{tool}.CMD"), \
+                mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
+            assistant._ask_claude("book it", self.config(), "", [].append, None)
+        self.assertEqual(popen.call_args.args[0][0], "C:\\node\\claude.CMD")
+
     def test_the_prompt_goes_in_as_one_argument(self):
         _, cmd, _ = self.run_ask()
-        self.assertEqual(cmd[:3], ["claude", "-p", "book it"])
+        self.assertEqual(cmd[:3], ["/usr/bin/claude", "-p", "book it"])
 
     def test_the_stream_is_asked_for_so_progress_can_be_shown(self):
         _, cmd, _ = self.run_ask()
@@ -442,11 +453,11 @@ class AskCodex(DikteTest):
 
     def test_a_conversation_is_resumed(self):
         _, cmd, _ = self.run_ask(session="t-1")
-        self.assertEqual(cmd[:4], ["codex", "exec", "resume", "t-1"])
+        self.assertEqual(cmd[:4], ["/usr/bin/codex", "exec", "resume", "t-1"])
 
     def test_a_fresh_conversation(self):
         _, cmd, _ = self.run_ask()
-        self.assertEqual(cmd[:2], ["codex", "exec"])
+        self.assertEqual(cmd[:2], ["/usr/bin/codex", "exec"])
 
     def test_the_closing_message_is_the_answer(self):
         (answer, _), _, _ = self.run_ask(events=[

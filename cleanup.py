@@ -190,11 +190,16 @@ def _output(cmd, timeout, service):
     none of them are about this transcript.
     """
     binary = cmd[0]
-    if not shutil.which(binary):
+    found = shutil.which(binary)
+    if not found:
         raise CleanupError(t(
             "{binary} not found. Install it, or have OpenRouter clean up "
             "instead, under Settings → API and models.", binary=binary,
         ))
+    # The path rather than the name: npm installs these as .cmd shims, and
+    # CreateProcess appends .exe and nothing else, so a name which() answered
+    # for is still a file it refuses to start.
+    cmd = [found, *cmd[1:]]
     try:
         done = subprocess.run(
             cmd, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,

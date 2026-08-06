@@ -101,10 +101,20 @@ class ClaudeCode(DikteTest):
     def test_the_transcript_goes_in_fenced_and_the_rules_go_in_as_the_prompt(self):
         answer, cmd = self.run_cleanup(stdout="Book it.\n")
         self.assertEqual(answer, "Book it.")
-        self.assertEqual(cmd[0], "claude")
+        self.assertEqual(cmd[0], "/usr/bin/claude")
         self.assertIn("<transcript>\nuh, book it\n</transcript>", cmd)
         self.assertEqual(cmd[cmd.index("--system-prompt") + 1], "the rules")
         self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
+
+    def test_the_program_is_started_by_the_path_it_was_found_at(self):
+        """which() answering is not the same as the name being runnable.
+        Windows CreateProcess appends .exe and nothing else, so a CLI that
+        npm installed as a .cmd shim is found here and cannot be started by
+        name: the check passes and every run fails with a file-not-found."""
+        self.patch_attr(cleanup.shutil, "which",
+                        lambda name: f"C:\\node\\{name}.CMD")
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertEqual(cmd[0], "C:\\node\\claude.CMD")
 
     def test_it_is_given_nothing_to_run_and_nothing_to_remember(self):
         _, cmd = self.run_cleanup(stdout="Book it.")
@@ -171,7 +181,7 @@ class Codex(DikteTest):
     def test_the_rules_ride_in_front_of_the_transcript(self):
         answer, cmd = self.run_cleanup(last_message="Book it.\n")
         self.assertEqual(answer, "Book it.")
-        self.assertEqual(cmd[:2], ["codex", "exec"])
+        self.assertEqual(cmd[:2], ["/usr/bin/codex", "exec"])
         self.assertEqual(cmd[-1],
                          "the rules\n\n---\n\n<transcript>\nuh, book it\n</transcript>")
 

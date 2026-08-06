@@ -374,6 +374,10 @@ def _stream(cmd, conf, on_event, should_stop):
     Returns (exit code, stderr). Raises Cancelled when the stop was asked for,
     and AssistantError when the clock ran out.
     """
+    # The path rather than the name: npm installs these as .cmd shims, and
+    # CreateProcess appends .exe and nothing else, so a name shutil.which
+    # answered for is still a file it refuses to start.
+    cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     try:
         proc = subprocess.Popen(
             cmd, cwd=working_dir(conf), stdin=subprocess.DEVNULL,
