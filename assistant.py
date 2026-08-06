@@ -401,6 +401,16 @@ def _stream(cmd, conf, on_event, should_stop):
     )
     watchdog.start()
 
+    # Emptied as it arrives rather than at the end. A CLI with more to say on
+    # this stream than a pipe holds blocks writing it, which stops it printing
+    # to stdout, which stalls the loop below until the watchdog kills the run -
+    # reported as a run that took too long, with the reason it actually failed
+    # still sitting unread in the pipe that caused the stall.
+    complaint = []
+    drain = threading.Thread(target=_drain, args=(proc.stderr, complaint),
+                             daemon=True)
+    drain.start()
+
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -414,7 +424,8 @@ def _stream(cmd, conf, on_event, should_stop):
             if isinstance(event, dict):
                 on_event(event)
     finally:
-        stderr = _finish(proc)
+        drain.join(timeout=5)
+        stderr = _finish(proc, "".join(complaint))
         watchdog.join(timeout=1)
 
     if ended["cancelled"]:
@@ -472,11 +483,21 @@ def _kill(proc):
         pass
 
 
-def _finish(proc):
+def _drain(stream, into):
+    """Read a stream to its end, so whoever writes it is never blocked."""
     try:
-        stderr = proc.stderr.read() or ""
+        for line in stream:
+            into.append(line)
     except (OSError, ValueError):
-        stderr = ""
+        pass
+
+
+def _finish(proc, stderr=None):
+    if stderr is None:
+        try:
+            stderr = proc.stderr.read() or ""
+        except (OSError, ValueError):
+            stderr = ""
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:

@@ -68,11 +68,30 @@ class Recorder(QObject):
         super().__init__(parent)
         self._proc = None
         self._thread = None
+        self._log = None
         self._buffer = bytearray()
         self._rms = []
         self._cancelled = False
         self._stopping = False
         self._lock = threading.Lock()
+
+    def _read_log(self):
+        """What the recorder said about itself, or "" when it said nothing."""
+        if self._log is None:
+            return ""
+        try:
+            self._log.seek(0)
+            return self._log.read().decode("utf-8", "replace").strip()
+        except (OSError, ValueError):
+            return ""
+
+    def _drop_log(self):
+        log, self._log = self._log, None
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
 
     @property
     def active(self):
@@ -90,11 +109,19 @@ class Recorder(QObject):
             return
 
         try:
+            # A file rather than a pipe, for the reason the meeting recorder
+            # gives: the capturing program talks about itself for as long as
+            # it runs, only its stdout is read while it does, and a pipe
+            # nobody drains fills up and blocks whoever is writing to it. That
+            # would stop the recording partway through, with the explanation
+            # sitting unread in the pipe that caused it.
+            self._log = tempfile.TemporaryFile()
             self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                cmd, stdout=subprocess.PIPE, stderr=self._log, bufsize=0,
                 creationflags=spawn.NO_WINDOW,
             )
         except OSError as exc:
+            self._drop_log()
             self.failed.emit(t("Could not start recording: {error}", error=exc))
             return
 
@@ -133,10 +160,7 @@ class Recorder(QObject):
             captured = bool(self._buffer)
         if self._stopping or self._cancelled or captured:
             return
-        try:
-            detail = proc.stderr.read().decode("utf-8", "replace").strip()
-        except (AttributeError, OSError):
-            detail = ""
+        detail = self._read_log()
         self.failed.emit(t(
             "Audio recorder stopped before receiving sound: {error}",
             error=detail or f"exit code {proc.returncode}",
@@ -162,6 +186,7 @@ class Recorder(QObject):
             self._thread.join(timeout=2)
         self._thread = None
         self._proc = None
+        self._drop_log()
         with self._lock:
             self._buffer = bytearray()
 
@@ -174,6 +199,7 @@ class Recorder(QObject):
             self._thread.join(timeout=2)
         self._thread = None
         self._proc = None
+        self._drop_log()
 
         with self._lock:
             pcm = bytes(self._buffer)

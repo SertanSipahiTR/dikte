@@ -651,6 +651,27 @@ class WhichListener(unittest.TestCase):
         self.assertFalse(hotkey.listener_required())
 
 
+@windows_only
+class TheLibraryIsLoadedOnce(DikteTest):
+    """user32 is asked for on every peek, and the peeks never stop.
+
+    Measured: the listener burns no measurable processor time while nothing is
+    pressed, so the loop itself is not the problem and was left alone. What it
+    did do was build a fresh WinDLL about seven times a second for the life of
+    the application, each one another LoadLibrary and another object, for a
+    handle that is the same every time.
+    """
+
+    def test_the_same_handle_comes_back_each_time(self):
+        self.assertIs(hotkey._user32(), hotkey._user32())
+
+    def test_it_still_answers_the_calls_the_listener_makes(self):
+        user32 = hotkey._user32()
+        for name in ("RegisterHotKey", "UnregisterHotKey", "PeekMessageW"):
+            with self.subTest(call=name):
+                self.assertTrue(callable(getattr(user32, name)))
+
+
 class DefaultsInStep(DikteTest):
     """The stored setting and the fallback are two different things and they
     are both the default shortcut, so they have to agree.

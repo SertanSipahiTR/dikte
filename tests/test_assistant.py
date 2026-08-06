@@ -41,6 +41,69 @@ class FakeCli:
         self.killed = True
 
 
+class TheErrorStream(DikteTest):
+    """When what the CLI writes to stderr is read.
+
+    It was read once, after the loop over stdout had ended. A CLI that says
+    more there than a pipe holds blocks writing it, which stops it producing
+    stdout, which stalls that loop - until the watchdog kills the run at the
+    timeout. The failure is then reported as "it did not finish in time",
+    with the real complaint still sitting unread in the pipe that caused it.
+    """
+
+    class WatchedStderr(io.StringIO):
+        """Records how far stdout had got the first time this was touched,
+        whichever way it is consumed."""
+
+        def __init__(self, text):
+            super().__init__(text)
+            self.read_at = "untouched"
+
+        def _note(self):
+            if self.read_at == "untouched":
+                self.read_at = TheErrorStream.line_reached
+
+        def read(self, *args):
+            self._note()
+            return super().read(*args)
+
+        def readline(self, *args):
+            self._note()
+            return super().readline(*args)
+
+    line_reached = None
+
+    def test_it_is_drained_while_stdout_is_still_being_read(self):
+        events = [{"type": "system", "subtype": "init", "session_id": "a"},
+                  {"type": "result", "session_id": "a", "result": "done"}]
+        proc = FakeCli(events)
+        proc.stderr = self.WatchedStderr("a complaint")
+
+        printed = proc.stdout
+
+        class WatchedStdout:
+            def __iter__(inner):
+                for number, line in enumerate(printed, start=1):
+                    TheErrorStream.line_reached = number
+                    time.sleep(0.05)   # long enough for a reader to get there
+                    yield line
+
+            def close(inner):
+                pass
+
+        proc.stdout = WatchedStdout()
+        TheErrorStream.line_reached = None
+
+        with only_these_tools("claude"), \
+                mock.patch.object(subprocess, "Popen", return_value=proc):
+            assistant._ask_claude("book it", self.config(), "", [].append, None)
+
+        self.assertNotEqual(proc.stderr.read_at, "untouched",
+                            "stderr was never read at all")
+        self.assertLess(proc.stderr.read_at or 0, TheErrorStream.line_reached,
+                        "stderr was only read once stdout had finished")
+
+
 class Provider(DikteTest):
     def test_the_default(self):
         self.assertEqual(assistant.provider(self.config()), "claude")

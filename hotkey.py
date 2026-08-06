@@ -155,7 +155,21 @@ def parse_shortcut_windows(text):
     return mods, key
 
 
+_USER32 = None
+
+
 def _user32():
+    """user32, loaded once.
+
+    The peek that waits for a key press asks for this several times a second
+    for as long as the application runs, and the answer is the same library
+    every time. The loop itself costs no measurable processor time and is
+    left alone; building a fresh handle for it was the part worth not doing.
+    """
+    global _USER32
+    if _USER32 is not None:
+        return _USER32
+
     import ctypes
     from ctypes import wintypes
 
@@ -168,6 +182,7 @@ def _user32():
     user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
                                     wintypes.UINT, wintypes.UINT, wintypes.UINT]
     user32.PeekMessageW.restype = wintypes.BOOL
+    _USER32 = user32
     return user32
 
 

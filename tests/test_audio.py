@@ -584,6 +584,58 @@ class WindowsMeeting(DikteTest):
         self.assertEqual(audio.list_sources(), [("@device_cm_{a}", "Mikrofon")])
 
 
+class WhereTheRecorderComplains(DikteTest):
+    """What the capturing program says about itself while it runs, and where.
+
+    Not tied to a platform: the program is different on each and the pipe is
+    the same. The meeting recorder hands ffmpeg a file for this, with a
+    comment saying a pipe nobody drains fills up and blocks the program
+    writing to it. Dictation is the same program on Windows and a similar one
+    elsewhere, and only its stdout is read while a recording runs.
+    """
+
+    def run_recorder(self, said=b""):
+        recorder = audio.Recorder()
+        failures = []
+        recorder.failed.connect(failures.append)
+        given = {}
+
+        def popen(cmd, **kwargs):
+            given.update(kwargs)
+            where = kwargs.get("stderr")
+            if said and hasattr(where, "write"):
+                # The real one writes wherever it was pointed, so this does
+                # too rather than assuming where that is.
+                where.write(said)
+                where.flush()
+            return FakeProcess(b"")
+
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", side_effect=popen):
+            recorder.start()
+            recorder._thread.join(timeout=5)
+        return given, failures
+
+    def test_it_is_not_given_a_pipe_nobody_drains(self):
+        """A device chatty enough to fill the pipe stops the program
+        mid-recording: the level meter freezes and the capture is cut short,
+        for a reason that only appears once the pipe is finally read."""
+        given, _ = self.run_recorder()
+        self.assertIsNot(given.get("stderr"), subprocess.PIPE)
+
+    def test_it_is_somewhere_the_recorder_can_read_back(self):
+        """Whatever it is given has to be readable afterwards: the message is
+        what separates "no microphone" from "you said nothing", and those send
+        somebody looking in different places. What it says is covered where
+        the pump is driven directly, since a signal raised on the recorder's
+        own thread needs an event loop nobody runs in a test."""
+        given, _ = self.run_recorder(said=b"Device or resource busy\n")
+        where = given.get("stderr")
+        where.seek(0)
+        self.assertIn(b"Device or resource busy", where.read())
+
+
 @linux_only
 class RecorderChain(DikteTest):
     """Start to WAV, with pw-record faked out."""
@@ -671,9 +723,11 @@ class RecorderChain(DikteTest):
         failures = []
         recorder.failed.connect(failures.append)
         proc = FakeProcess(data)
-        proc.stderr = io.BytesIO(stderr)
         proc._alive = False
         recorder._proc = proc
+        # Where the recorder keeps what the program said about itself: a file
+        # rather than a pipe, because only stdout is read while it runs.
+        recorder._log = io.BytesIO(stderr)
         recorder._max_bytes = 10 ** 9
         recorder._stopping = stopping
         recorder._cancelled = cancelled
