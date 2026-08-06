@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+import spawn
 from i18n import t
 
 # Linux input event codes (linux/input-event-codes.h), which is what ydotool
@@ -269,7 +270,8 @@ def _read_clipboard_linux():
     if not shutil.which(here.read_command[0]):
         return None
     try:
-        res = subprocess.run(here.read_command, capture_output=True, timeout=5)
+        res = subprocess.run(here.read_command, capture_output=True, timeout=5,
+                             creationflags=spawn.NO_WINDOW)
     except (subprocess.SubprocessError, OSError):
         return None
     return res.stdout if res.returncode == 0 else None
@@ -296,6 +298,7 @@ def _run_copy(payload):
         input=payload,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        creationflags=spawn.NO_WINDOW,
         timeout=10,
     )
 
@@ -391,7 +394,8 @@ def _press_linux(shortcut, delay):
     command = here.key_command(shortcut)
     time.sleep(delay)  # let the selection settle and focus come back
     try:
-        res = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        res = subprocess.run(command, capture_output=True, text=True, timeout=10,
+                             creationflags=spawn.NO_WINDOW)
     except (subprocess.SubprocessError, OSError) as exc:
         raise PasteError(t("Could not run {tool}: {error}",
                            tool=here.keyboard, error=exc)) from exc

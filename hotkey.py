@@ -16,6 +16,7 @@ import time
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+import spawn
 from i18n import t
 
 DESKTOP_ID = "dikte-toggle.desktop"
@@ -444,6 +445,7 @@ def display_accelerator(accelerator):
 def _gsettings(*args, check=True):
     return subprocess.run(
         ["gsettings", *args], capture_output=True, text=True, timeout=10, check=check,
+        creationflags=spawn.NO_WINDOW,
     )
 
 
@@ -601,6 +603,7 @@ def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recordi
              "--group", "services", "--group", desktop_id,
              "--key", "_launch", shortcut],
             capture_output=True, text=True, timeout=10, check=True,
+            creationflags=spawn.NO_WINDOW,
         )
     except (subprocess.SubprocessError, OSError) as exc:
         return False, t("Could not write kglobalshortcutsrc: {error}", error=exc)
@@ -627,6 +630,7 @@ def remove_kde_shortcut(desktop_id=DESKTOP_ID):
                  "--group", "services", "--group", desktop_id,
                  "--key", key, "--delete"],
                 capture_output=True, timeout=10,
+                creationflags=spawn.NO_WINDOW,
             )
         except (subprocess.SubprocessError, OSError):
             pass

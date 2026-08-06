@@ -23,6 +23,7 @@ import wave
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+import spawn
 from i18n import t
 
 RATE = 16000
@@ -90,7 +91,8 @@ class Recorder(QObject):
 
         try:
             self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                creationflags=spawn.NO_WINDOW,
             )
         except OSError as exc:
             self.failed.emit(t("Could not start recording: {error}", error=exc))
@@ -571,7 +573,8 @@ class MeetingRecorder(QObject):
                 _open_capture_windows(mic_target, system_target)
                 if sys.platform == "win32" else
                 subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                 stderr=self._log, bufsize=0))
+                                 stderr=self._log, bufsize=0,
+                                 creationflags=spawn.NO_WINDOW))
         except (OSError, wave.Error) as exc:
             self._close_file()
             self._drop_log()
@@ -767,7 +770,7 @@ def _ffmpeg_listing(*device):
         return subprocess.run(
             ["ffmpeg", "-hide_banner", "-list_devices", "true",
              *device, "-i", "dummy"],
-            capture_output=True, timeout=20,
+            capture_output=True, timeout=20, creationflags=spawn.NO_WINDOW,
             encoding="utf-8", errors="replace",
         ).stderr
     except (subprocess.SubprocessError, OSError):
@@ -840,6 +843,7 @@ def _sources():
         out = subprocess.run(
             ["pactl", "-f", "json", "list", "sources"],
             capture_output=True, text=True, timeout=5, check=True,
+            creationflags=spawn.NO_WINDOW,
         ).stdout
         return json.loads(out)
     except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
@@ -902,6 +906,7 @@ def default_monitor():
         sink = subprocess.run(
             ["pactl", "get-default-sink"],
             capture_output=True, text=True, timeout=5, check=True,
+            creationflags=spawn.NO_WINDOW,
         ).stdout.strip()
     except (subprocess.SubprocessError, OSError):
         return ""

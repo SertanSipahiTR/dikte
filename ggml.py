@@ -46,6 +46,7 @@ import urllib.request
 import zipfile
 
 import hub
+import spawn
 from i18n import t
 
 HOST = "127.0.0.1"
@@ -339,6 +340,7 @@ def _command_line_windows(pid):
              f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
              ".CommandLine"],
             capture_output=True, text=True, timeout=20,
+            creationflags=spawn.NO_WINDOW,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return ""
@@ -696,6 +698,7 @@ class Server:
                         args + ["--host", HOST, "--port", str(port)],
                         stdout=sink, stderr=subprocess.STDOUT,
                         stdin=subprocess.DEVNULL,
+                        creationflags=spawn.NO_WINDOW,
                     )
             except OSError as exc:
                 raise LocalError(t("Could not start {name}: {error}",

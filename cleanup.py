@@ -21,6 +21,7 @@ import tempfile
 import api
 import assistant
 import ggml
+import spawn
 from i18n import t
 
 PROVIDERS = ("openrouter", "local", "claude", "codex")
@@ -198,7 +199,7 @@ def _output(cmd, timeout, service):
         done = subprocess.run(
             cmd, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout,
+            timeout=timeout, creationflags=spawn.NO_WINDOW,
         )
     except subprocess.TimeoutExpired:
         raise CleanupError(t("{service} did not finish within {seconds} seconds.",

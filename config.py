@@ -13,6 +13,7 @@ import api
 import ggml
 import hotkey
 import i18n
+import spawn
 from i18n import t
 
 
@@ -41,6 +42,7 @@ def _restrict_windows(path):
          "/grant:r", "*S-1-5-18:F",        # SYSTEM
          "/grant:r", "*S-1-5-32-544:F"],   # the Administrators group
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+        creationflags=spawn.NO_WINDOW,
     )
 
 
