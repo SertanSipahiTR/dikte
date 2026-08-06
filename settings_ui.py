@@ -1966,12 +1966,21 @@ class SettingsWindow(QDialog):
         self.cleanup_form.setRowVisible(self.local_llm_options, provider == "local")
         binary = cleanup.executable(provider)
         found = shutil.which(binary) if binary else ""
+        # Where the words go rather than where the program runs. Transcribing
+        # on this machine and cleaning up elsewhere is what ships, so somebody
+        # who chose local for privacy still sends the full text of everything
+        # they dictate away - and the two settings sit apart with nothing
+        # between them saying so.
         if provider == "local":
-            self.models_label.setText(t("Runs on this machine, on llama.cpp."))
+            self.models_label.setText(t(
+                "Runs on this machine, on llama.cpp. Nothing is sent anywhere."))
         elif not binary:
-            self.models_label.setText(t("Runs on OpenRouter."))
+            self.models_label.setText(t(
+                "The transcript is sent to OpenRouter, whatever transcribed it."))
         elif found:
-            self.models_label.setText(t("Found: {path}", path=found))
+            self.models_label.setText(t(
+                "Found: {path}. The transcript is sent to whichever service "
+                "it answers to.", path=found))
         else:
             self.models_label.setText(t(
                 "{binary} is not on your PATH, so cleanup would fail and the raw "

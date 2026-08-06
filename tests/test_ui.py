@@ -416,6 +416,22 @@ class Settings(DikteTest):
                 self.assertIn(who.key, CHANGED)
                 self.assertIn(who.model, CHANGED)
 
+    def test_where_the_transcript_goes_is_said_where_it_is_chosen(self):
+        """Transcribing on this machine and cleaning up on OpenRouter is what
+        ships, so somebody who picked local for privacy still sends the full
+        text of everything they dictate to a third party - and the two
+        settings sit on different rows with nothing linking them. The line
+        under the provider said where cleanup runs, not where the words go."""
+        window = self.window(self.config(cleanup_provider="openrouter"))
+        said = window.models_label.text().lower()
+        self.assertIn("sent", said)
+        self.assertIn("openrouter", said)
+
+    def test_cleaning_up_here_says_that_nothing_leaves(self):
+        window = self.window(self.config(cleanup_provider="local"))
+        said = window.models_label.text().lower()
+        self.assertIn("nothing", said)
+
     def test_the_answer_to_a_test_lands_under_the_key_it_was_asked_about(self):
         """One signal serves all three buttons, so it carries which one asked."""
         window = self.window(cfg.Config())
