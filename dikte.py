@@ -613,6 +613,17 @@ class Dikte:
                 "Settings → API and models before recording.",
                 service=target.service), self.overlay)
             return
+        # The minutes go to OpenRouter whatever cleans the transcript up,
+        # because summarising an hour is not a job for the small model that
+        # may be doing the cleaning. Which means a key is needed even by a
+        # setup that needs none for anything else, and finding that out at
+        # the end costs the whole recording's worth of waiting.
+        if not self.conf.openrouter_key():
+            self._report(t(
+                "Writing up a meeting is done by OpenRouter, and there is no "
+                "key for it. Add one under Settings → API and models before "
+                "recording."), self.overlay)
+            return
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)
         self.meeting_recorder.start(

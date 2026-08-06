@@ -1041,6 +1041,11 @@ class SettingsWindow(QDialog):
         self.meeting_model = QComboBox()
         self.meeting_model.setEditable(True)
         self.meeting_model.addItems(MEETING_MODELS)
+        self.meeting_model.setToolTip(t(
+            "An OpenRouter model, and its key, whatever cleans the transcript "
+            "up. Summarising an hour of talk is not a job for the small model "
+            "that may be doing the cleaning."
+        ))
         models_form.addRow(t("Model"), self.meeting_model)
         self.meeting_reasoning = QComboBox()
         for label, value in REASONING_LEVELS:

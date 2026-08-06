@@ -105,12 +105,13 @@ class MeetingsNeedTimes(unittest.TestCase):
     it is known the moment the meeting starts.
     """
 
-    def instance(self, provider):
+    def instance(self, provider, openrouter_key="sk-or-test"):
         app = dikte.Dikte.__new__(dikte.Dikte)
         app.meeting_state = dikte.M_IDLE
         app.conf = mock.Mock()
         app.conf.transcribe_target.return_value = api.Target(
             provider, "Google AI Studio", "a-key", "https://example", "m")
+        app.conf.openrouter_key.return_value = openrouter_key
         app.conf.__getitem__ = lambda _self, key: ""
         for name in ("meeting_recorder", "overlay", "meeting_elapsed",
                      "meeting_ticker"):
@@ -139,6 +140,19 @@ class MeetingsNeedTimes(unittest.TestCase):
         report = self.start(app)
         self.assertFalse(report.called)
         self.assertTrue(app.meeting_recorder.start.called)
+
+    def test_the_minutes_needing_a_key_is_said_before_the_hour_as_well(self):
+        """Writing them up goes to OpenRouter whatever the cleanup provider
+        is, deliberately: what cleans a transcript can be a small model on
+        this machine, and summarising an hour of talk is not that job. But
+        somebody with no key there recorded the meeting, waited through the
+        transcription, and only then was told - having had every reason to
+        think a local setup needed no keys at all."""
+        app = self.instance("groq", openrouter_key="")
+        report = self.start(app)
+        report.assert_called_once()
+        self.assertFalse(app.meeting_recorder.start.called)
+        self.assertIn("OpenRouter", report.call_args.args[0])
 
 
 class EchoSuppression(unittest.TestCase):
