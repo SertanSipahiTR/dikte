@@ -11,6 +11,8 @@ shortcut may still send.
 import getpass
 import json
 import os
+import shlex
+import subprocess
 import sys
 
 from PyQt6.QtNetwork import QLocalSocket
@@ -39,15 +41,62 @@ SERVER_NAME = (_server_name_windows() if sys.platform == "win32"
 CONNECT_MS = 800
 
 
+def frozen():
+    """Whether the interpreter running this is inside a build of it.
+
+    PyInstaller and the rest set the attribute, and what it changes here is
+    that sys.executable stops being something a script can be handed to and
+    becomes the application itself.
+    """
+    return bool(getattr(sys, "frozen", False))
+
+
 def script_path():
     return os.path.realpath(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "dikte.py")
     )
 
 
+def relaunch_command(*args):
+    """The argument list that starts this application again.
+
+    From a checkout there is an interpreter and a script to hand it. In a
+    build there is neither: handing the executable a path to a dikte.py that
+    is not there puts it in argv[1], which is where the verb is read from, so
+    the application would come up and do nothing it was asked.
+    """
+    if frozen():
+        return [sys.executable, *args]
+    return [sys.executable, script_path(), *args]
+
+
+def relaunch(*args):
+    """Replace this process with a fresh one. Does not come back.
+
+    execv on Windows joins the arguments into a single command line and
+    quotes none of them, so a path with a space in it arrives as two
+    arguments: measured, a script under "John Smith" is looked for as
+    "...\\John", and the call reports success while doing it. Quoting them
+    here rather than spawning keeps this a replacement, so there is never a
+    moment when two instances are both holding the socket.
+    """
+    command = relaunch_command(*args)
+    passed = ([subprocess.list2cmdline([part]) for part in command]
+              if sys.platform == "win32" else command)
+    os.execv(command[0], passed)
+
+
 def command_for(verb):
-    """The command line a KDE shortcut runs for one of the verbs."""
-    return f"{sys.executable} {script_path()} {verb}"
+    """The command line a desktop shortcut runs for one of the verbs.
+
+    One string rather than a list, because that is what `Exec=` is, so the
+    parts are quoted here: a home directory with a space in it would
+    otherwise arrive as two arguments.
+    """
+    parts = relaunch_command(verb)
+    if sys.platform == "win32":
+        return subprocess.list2cmdline(parts)
+    return shlex.join(parts)
 
 
 def send(cmd, wait=False, timeout=0, **args):

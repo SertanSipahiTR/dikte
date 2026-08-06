@@ -7,11 +7,13 @@ answers by saying nothing at all.
 
 import json
 import os
+import shlex
 import sys
 import unittest
 from unittest import mock
 
 import ipc
+from tests.support import linux_only, windows_only
 
 
 class FakeSocket:
@@ -64,6 +66,90 @@ class Paths(unittest.TestCase):
         command = ipc.command_for("toggle")
         self.assertTrue(command.startswith(sys.executable))
         self.assertTrue(command.endswith(" toggle"))
+
+
+class Relaunching(unittest.TestCase):
+    """The argument list that starts this application over again.
+
+    It is what a shortcut runs, what the command line falls back to when no
+    instance answers, and what Restart execs. Run from a checkout there is an
+    interpreter and a script to hand it. Built, there is neither: the
+    executable is the application, and a script path handed to it lands in
+    argv[1], which is where the application reads its verb from.
+    """
+
+    def frozen(self, yes):
+        return mock.patch.object(ipc, "frozen", return_value=yes)
+
+    def test_from_a_checkout_the_interpreter_is_given_the_script(self):
+        with self.frozen(False):
+            self.assertEqual(ipc.relaunch_command("toggle"),
+                             [sys.executable, ipc.script_path(), "toggle"])
+
+    def test_a_build_is_the_application_and_takes_the_verb_itself(self):
+        with self.frozen(True):
+            self.assertEqual(ipc.relaunch_command("toggle"),
+                             [sys.executable, "toggle"])
+
+    def test_no_verb_is_no_empty_argument(self):
+        """An empty string in the list is an argument, and the application
+        reads argv[1] as the verb it was asked for."""
+        for built in (False, True):
+            with self.subTest(frozen=built), self.frozen(built):
+                self.assertNotIn("", ipc.relaunch_command())
+
+    def test_the_verb_reaches_the_application_it_was_asked_of(self):
+        """The whole point of the list. dikte.main reads sys.argv[1:], drops
+        --gui and hands the rest on, and run_app takes the first of them as
+        the verb. An interpreter keeps the script path for argv[0], so it
+        never reaches that; a build has no script path to keep, and the old
+        form passed one anyway - it landed where the verb is read from, and
+        the application came up having been asked nothing.
+        """
+        for built in (False, True):
+            with self.subTest(frozen=built), self.frozen(built):
+                command = ipc.relaunch_command("toggle", "--gui")
+                # What sys.argv[1:] is in the process this starts.
+                passed = command[1:] if built else command[2:]
+                self.assertEqual([a for a in passed if a != "--gui"],
+                                 ["toggle"])
+
+    def relaunch_with(self, command):
+        with mock.patch.object(ipc, "relaunch_command", return_value=command), \
+                mock.patch.object(os, "execv") as execv:
+            ipc.relaunch("toggle")
+        return execv.call_args.args
+
+    @windows_only
+    def test_the_arguments_are_quoted_because_execv_will_not(self):
+        """Measured on this platform: execv joins the arguments into one
+        command line and quotes none of them, so a script under "John Smith"
+        is looked for as "...\\John" and nothing starts. It reports success
+        while doing it, so Restart and the fallback that opens the window
+        both fail silently for anyone whose account name has a space."""
+        spacey = "C:\\Users\\John Smith\\dikte.py"
+        program, passed = self.relaunch_with(["py.exe", spacey, "toggle"])
+        self.assertEqual(program, "py.exe")
+        self.assertEqual(passed[1], f'"{spacey}"')
+
+    @linux_only
+    def test_the_arguments_are_passed_as_they_are(self):
+        """execv there takes a list and hands it over untouched, so quoting
+        would arrive as part of the path."""
+        spacey = "/home/John Smith/dikte.py"
+        program, passed = self.relaunch_with(["python3", spacey, "toggle"])
+        self.assertEqual(program, "python3")
+        self.assertEqual(passed[1], spacey)
+
+    def test_the_shortcut_command_survives_a_space_in_the_path(self):
+        """`Exec=` is one string, so a home directory with a space in it
+        would otherwise arrive as two arguments and start nothing."""
+        spacey = "/home/John Smith/dikte.py"
+        with self.frozen(False), \
+                mock.patch.object(ipc, "script_path", return_value=spacey):
+            command = ipc.command_for("toggle")
+        self.assertIn(spacey, shlex.split(command)
+                      if os.name != "nt" else command)
 
     @unittest.skipUnless(hasattr(os, "getuid"),
                          "the socket is named after a user id, which Windows "

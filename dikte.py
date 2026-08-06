@@ -871,7 +871,7 @@ class Dikte:
             self.settings_window.close()
         self.shutdown()
         QLocalServer.removeServer(SERVER_NAME)
-        os.execv(sys.executable, [sys.executable, ipc.script_path(), "--gui"])
+        ipc.relaunch("--gui")
 
     def shutdown(self):
         self._quitting = True
