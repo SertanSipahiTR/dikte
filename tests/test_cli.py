@@ -448,6 +448,74 @@ class Doctor(DikteTest):
         self.assertIn("✓ cleaning up on qwen3-4b.gguf", chosen)
 
 
+class EveryProviderIsAsked(DikteTest):
+    """A provider added to the table joins --provider and test-key for free.
+
+    Being asked is not the same as being understood. Three of the four answer
+    OpenAI's /models; Google has an API of its own and OpenRouter reports
+    credit instead. Google was added to the table and taught to the settings
+    window, and the command line went on sending it a request it does not
+    speak - so `dikte test-key` called a working key broken, and the one test
+    that covered this only checked that argparse accepted the name.
+    """
+
+    def asked(self, run):
+        """The URLs one command reached for, and the headers it sent.
+
+        What comes back is not the point and is the wrong shape for one
+        endpoint or another whatever is handed over, so a reply that cannot
+        be read is allowed to fail: the question is which service was asked.
+        """
+        with fake_urlopen({"data": [{"id": "whisper-1"}]}) as calls, \
+                captured():
+            try:
+                run()
+            except Exception:      # noqa: BLE001 - the reply, not the request
+                pass
+        return [(call.full_url, dict(call.headers)) for call in calls]
+
+    def test_each_provider_is_asked_in_a_language_it_speaks(self):
+        for provider, who in cfg.TRANSCRIBERS.items():
+            with self.subTest(provider=provider):
+                self.write_config({who.key: "a-key"})
+                asked = self.asked(lambda: cli.cmd_models(
+                    Options(json=True, provider=provider, transcription=False)))
+                self.assertTrue(asked, f"{provider} asked nothing at all")
+                url, headers = asked[0]
+                expected = cfg.DEFAULTS[who.url].rstrip("/")
+                self.assertTrue(url.startswith(expected),
+                                f"{provider} was sent to {url}")
+                # Reaching the right host is not the same as speaking to it.
+                # Google's path and OpenAI's are different words entirely.
+                self.assertIn("/models", url)
+                if provider == "google":
+                    self.assertIn("x-goog-api-key",
+                                  {name.lower() for name in headers})
+
+    def test_a_key_is_tested_against_the_service_that_holds_it(self):
+        for provider, who in cfg.TRANSCRIBERS.items():
+            with self.subTest(provider=provider):
+                self.write_config({who.key: "a-key"})
+                asked = self.asked(lambda: cli.cmd_test_key(
+                    Options(json=True, which=provider)))
+                self.assertTrue(asked, f"{provider} was never checked")
+                url, _headers = asked[0]
+                expected = cfg.DEFAULTS[who.url].rstrip("/")
+                self.assertTrue(url.startswith(expected),
+                                f"{provider} was checked at {url}")
+
+    def test_google_is_asked_with_its_own_header(self):
+        """Its key goes in a header of its own name; sent as a bearer token
+        it is simply not a key, and the answer says the request was bad."""
+        self.write_config({"google_api_key": "AIza-test"})
+        asked = self.asked(lambda: cli.cmd_test_key(
+            Options(json=True, which="google")))
+        _url, headers = asked[0]
+        lowered = {name.lower(): value for name, value in headers.items()}
+        self.assertEqual(lowered.get("X-goog-api-key".lower()), "AIza-test")
+        self.assertNotIn("authorization", lowered)
+
+
 class Finding(DikteTest):
     def test_no_history_at_all(self):
         self.assertIsNone(cli._find_history("last"))

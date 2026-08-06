@@ -656,12 +656,9 @@ def cmd_models(opts):
     conf = cfg.Config()
     who = cfg.TRANSCRIBERS[opts.provider]
     try:
-        if opts.provider == "openrouter":
-            models = api.openrouter_models(conf.openrouter_key(),
-                                           transcription=opts.transcription)
-        else:
-            models = api.openai_models(conf.api_key(who.key), conf[who.url],
-                                       who.service)
+        models = api.models_for(opts.provider, conf.api_key(who.key),
+                                conf[who.url], who.service,
+                                transcription=opts.transcription)
     except api.ApiError as exc:
         return fail(opts, exc)
     return out(opts, {"ok": True, "provider": opts.provider, "models": models},
@@ -675,14 +672,8 @@ def cmd_test_key(opts):
         if opts.which not in (name, "all"):
             continue
         try:
-            if name == "openrouter":
-                # The one key that also pays for cleanup, so it reports credit
-                # rather than a model count.
-                message = api.openrouter_key_status(conf.openrouter_key())
-            else:
-                count = len(api.openai_models(conf.api_key(who.key), conf[who.url],
-                                              who.service))
-                message = f"connection works, {count} models visible"
+            message = api.key_status(name, conf.api_key(who.key),
+                                     conf[who.url], who.service)
             results[name] = {"ok": True, "message": message}
         except api.ApiError as exc:
             results[name] = {"ok": False, "message": str(exc)}

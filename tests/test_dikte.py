@@ -10,6 +10,7 @@ import signal
 import unittest
 from unittest import mock
 
+import api
 import dikte
 from tests.support import linux_only, windows_only
 
@@ -91,6 +92,53 @@ class PasteOverride(unittest.TestCase):
         app.paste_override[dikte.DICTATION] = True
         self.run_quietly("_cancel", app)
         self.assertEqual(app.paste_override, {dikte.DICTATION: True})
+
+
+class MeetingsNeedTimes(unittest.TestCase):
+    """A meeting is written up by who said what and when, so its transcription
+    asks for segment times. Google is a chat model told to transcribe: it
+    answers with the words and nothing else, and the request is refused.
+
+    That refusal arrived after the recording. Somebody could sit through an
+    hour and be told at the end that the provider they were on cannot do this,
+    in a message about subtitles. Nothing anywhere said so beforehand, though
+    it is known the moment the meeting starts.
+    """
+
+    def instance(self, provider):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.meeting_state = dikte.M_IDLE
+        app.conf = mock.Mock()
+        app.conf.transcribe_target.return_value = api.Target(
+            provider, "Google AI Studio", "a-key", "https://example", "m")
+        app.conf.__getitem__ = lambda _self, key: ""
+        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
+                     "meeting_ticker"):
+            setattr(app, name, mock.Mock())
+        app.meeting_recorder.active = True
+        return app
+
+    def start(self, app):
+        with mock.patch.object(dikte.Dikte, "_report") as report, \
+                mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
+                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"):
+            dikte.Dikte.start_meeting(app)
+        return report
+
+    def test_a_provider_with_no_times_is_turned_down_before_the_hour(self):
+        app = self.instance("google")
+        report = self.start(app)
+        report.assert_called_once()
+        self.assertFalse(app.meeting_recorder.start.called,
+                         "it recorded anyway")
+        said = report.call_args.args[0]
+        self.assertIn("Google AI Studio", said)
+
+    def test_a_provider_that_can_answer_records(self):
+        app = self.instance("groq")
+        report = self.start(app)
+        self.assertFalse(report.called)
+        self.assertTrue(app.meeting_recorder.start.called)
 
 
 class EchoSuppression(unittest.TestCase):

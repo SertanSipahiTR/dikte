@@ -47,6 +47,17 @@ LOCAL_TIMEOUT = 3600
 Target = collections.namedtuple("Target", "provider service api_key base_url model")
 
 
+def gives_timestamps(provider):
+    """Whether a provider can say when in the audio each phrase was said.
+
+    Everything that runs a whisper can. Google is a chat model instructed to
+    transcribe, so it answers with the words and nothing else - which leaves
+    out both the feature that turns a meeting into who-said-what and the one
+    that writes subtitles.
+    """
+    return provider != "google"
+
+
 def timestamp_model(provider, selected=""):
     """Which model answers with segment times.
 
@@ -423,11 +434,12 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     elif not target.api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=target.service))
+    if response_format != "json" and not gives_timestamps(target.provider):
+        raise ApiError(t(
+            "{service} returns the words without timestamps, so meetings and "
+            "subtitles need one of the other providers.",
+            service=target.service))
     if target.provider == "google":
-        if response_format != "json":
-            raise ApiError(t(
-                "Google returns the words without timestamps, so subtitles "
-                "need one of the other providers."))
         return _google_transcribe(target, audio_path, language, prompt,
                                   timeout, aborter)
     fields = [("model", target.model), ("response_format", response_format)]
@@ -759,3 +771,32 @@ def openai_models(api_key, base_url=OPENAI_URL, service="OpenAI"):
     ids = [m["id"] for m in data.get("data", []) if m.get("id")]
     audio = [i for i in ids if "transcribe" in i or "whisper" in i]
     return sorted(audio or ids)
+
+
+# --- asking a provider whatever it answers to -----------------------------
+#
+# Three of the four speak OpenAI's /models. Google has an API of its own and
+# takes its key in a header of its own name, and OpenRouter needs no key for a
+# list and reports credit rather than a model count. Which is which lives here
+# rather than in the settings window and the command line each: the command
+# line was never told about Google, so it sent a bearer token to an API that
+# does not take one and called a working key broken.
+
+def models_for(provider, api_key, base_url, service, transcription=False):
+    """Model ids a provider offers, asked for the way that provider expects."""
+    if provider == "openrouter":
+        return openrouter_models(api_key, transcription=transcription)
+    if provider == "google":
+        return google_models(api_key, base_url)
+    return openai_models(api_key, base_url, service)
+
+
+def key_status(provider, api_key, base_url, service):
+    """What is true about a key, in one line, per provider."""
+    if provider == "openrouter":
+        # The one key that also pays for cleanup, so it reports credit.
+        return openrouter_key_status(api_key)
+    if provider == "google":
+        return google_key_status(api_key, base_url)
+    count = len(openai_models(api_key, base_url, service))
+    return t("connection works, {count} models visible", count=count)

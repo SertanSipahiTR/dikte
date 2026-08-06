@@ -25,6 +25,7 @@ from PyQt6.QtGui import QAction, QIcon  # noqa: E402
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 
+import api  # noqa: E402
 import assistant  # noqa: E402
 import audio  # noqa: E402
 import cli  # noqa: E402
@@ -599,6 +600,18 @@ class Dikte:
 
     def start_meeting(self):
         if self.meeting_state != M_IDLE:
+            return
+        # Asked here rather than found out at the end. A meeting is written up
+        # by who said what and when, so a provider that answers without times
+        # cannot finish one - and the refusal used to arrive after the hour
+        # had already been sat through, in a message about subtitles.
+        target = self.conf.transcribe_target()
+        if not api.gives_timestamps(target.provider):
+            self._report(t(
+                "{service} returns the words without timestamps, and a meeting "
+                "needs them to tell who said what. Pick another provider under "
+                "Settings → API and models before recording.",
+                service=target.service), self.overlay)
             return
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)

@@ -1632,12 +1632,8 @@ class SettingsWindow(QDialog):
 
         def work():
             try:
-                if provider == "openrouter":
-                    models = api.openrouter_models(key, transcription=True)
-                elif provider == "google":
-                    models = api.google_models(key, base)
-                else:
-                    models = api.openai_models(key, base, service)
+                models = api.models_for(provider, key, base, service,
+                                        transcription=True)
                 self._transcribe_models_loaded.emit(models, "")
             except api.ApiError as exc:
                 self._transcribe_models_loaded.emit([], str(exc))
