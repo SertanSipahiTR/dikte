@@ -483,6 +483,9 @@ class SettingsWindow(QDialog):
         # global shortcuts. One dictionary is what lets install, remove and the
         # status line be written once instead of once per key.
         self._shortcut_rows = {}
+        # Empty where there is no register to install into, which is what
+        # keeps the two buttons off a window that has nothing for them to do.
+        self._install_buttons = {}
         # Each provider keeps its own transcription model, so switching the
         # provider back and forth never overwrites the other one's.
         self._models = dict.fromkeys(cfg.TRANSCRIBERS, "")
@@ -1258,13 +1261,14 @@ class SettingsWindow(QDialog):
             self.evdev_enabled.setEnabled(False)
         layout.addWidget(self.evdev_enabled)
 
-        note = QLabel(t(
-            "KWin only reads shortcut settings at startup. After 'Install' the "
-            "shortcut shows up under System Settings → Shortcuts, but it will not "
-            "fire until you log out and back in. Until then, use the built-in listener."
-        ))
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        if hotkey.installable():
+            note = QLabel(t(
+                "KWin only reads shortcut settings at startup. After 'Install' the "
+                "shortcut shows up under System Settings → Shortcuts, but it will not "
+                "fire until you log out and back in. Until then, use the built-in listener."
+            ))
+            note.setWordWrap(True)
+            layout.addWidget(note)
         layout.addStretch(1)
         return page
 
@@ -1369,11 +1373,20 @@ class SettingsWindow(QDialog):
         box = self._shortcut_box(placeholder or t("none"))
         if tooltip:
             box.setToolTip(tooltip)
-        install = QPushButton(t("Install as a KDE shortcut"))
-        install.clicked.connect(lambda: self._install_shortcut(which))
-        remove = QPushButton(t("Remove"))
-        remove.clicked.connect(lambda: self._remove_shortcut(which))
-        form.addRow(label, self._row(box, install, remove))
+        # Only where there is a register to install into. On Windows the
+        # shortcut is held by this process and goes away with it, so the
+        # buttons had nothing to do: one showed an empty message box and the
+        # other removed something that was never there.
+        if hotkey.installable():
+            install = QPushButton(t("Install as a {desktop} shortcut",
+                                    desktop=hotkey.desktop_name()))
+            install.clicked.connect(lambda: self._install_shortcut(which))
+            remove = QPushButton(t("Remove"))
+            remove.clicked.connect(lambda: self._remove_shortcut(which))
+            self._install_buttons[which] = (install, remove)
+            form.addRow(label, self._row(box, install, remove))
+        else:
+            form.addRow(label, box)
         status = QLabel("")
         status.setWordWrap(True)
         form.addRow(status)
@@ -1487,6 +1500,21 @@ class SettingsWindow(QDialog):
         self._load_minutes()
 
     def _save(self):
+        # Before anything is written down, so a combination that is turned
+        # away leaves the settings exactly as they were rather than half
+        # changed. Nothing checked at all before: a combination naming a key
+        # this platform has no code for saved, said it had saved, and then
+        # never fired.
+        for box, _status, _missing in self._shortcut_rows.values():
+            typed = box.currentText().strip()
+            if typed and not hotkey.parses(typed):
+                QMessageBox.warning(
+                    self, t("Dikte Settings"),
+                    t("{shortcut} is not a combination Dikte can listen for "
+                      "here, so nothing was saved.", shortcut=typed),
+                )
+                return
+
         conf = self.conf
         conf["ui_language"] = self.ui_language.currentData() or "auto"
         conf["mic_target"] = self.mic.currentData() or ""
@@ -1901,7 +1929,17 @@ class SettingsWindow(QDialog):
         self._refresh_shortcut_status(which)
 
     def _refresh_shortcut_status(self, which):
-        _box, status, missing = self._shortcut_rows[which]
+        box, status, missing = self._shortcut_rows[which]
+        if not hotkey.installable():
+            # There is nothing registered anywhere to report, and saying so
+            # read as a shortcut that was not working while it worked fine.
+            combination = box.currentText().strip()
+            status.setText(
+                t("Held by Dikte while it is running: {shortcut}",
+                  shortcut=combination) if combination
+                else t("Not set.")
+            )
+            return
         current = hotkey.shortcut_status(hotkey.SHORTCUTS[which].desktop_id)
         status.setText(
             t("Registered in {desktop}: {shortcut}",

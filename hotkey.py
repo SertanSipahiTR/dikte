@@ -538,6 +538,29 @@ def listener(parent=None):
             else EvdevHotkey(parent))
 
 
+def parses(text):
+    """Whether the thing that catches keys here can make sense of that.
+
+    Nothing used to ask. A combination naming a key this platform has no code
+    for saved, reported success, and then did nothing at all - which reads as
+    a shortcut that was set and is broken rather than one that was refused.
+    """
+    parser = parse_shortcut_windows if sys.platform == "win32" else parse_shortcut
+    _mods, key = parser(text)
+    return key is not None
+
+
+def installable():
+    """Whether there is a register to put a shortcut into.
+
+    A Linux desktop keeps one and what goes in outlives the application.
+    Windows has none: a shortcut is held by the running process through
+    RegisterHotKey and goes away with it, so there is nothing to install,
+    nothing to remove, and nothing that could be reported as registered.
+    """
+    return sys.platform != "win32"
+
+
 def listener_required():
     """Whether the built-in listener is the only thing that can catch a key.
 

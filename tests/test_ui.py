@@ -16,7 +16,12 @@ import config as cfg
 import hotkey
 import overlay as overlay_module
 import settings_ui
-from tests.support import DikteTest, only_these_tools
+from tests.support import (
+    DikteTest,
+    linux_only,
+    only_these_tools,
+    windows_only,
+)
 
 # One application for the whole run; Qt allows no second one.
 _app = QApplication.instance() or QApplication([])
@@ -247,6 +252,53 @@ class Settings(DikteTest):
         window = self.window(self.config())
         window.close()
         self.assertFalse(window.local_whisper._stop)
+
+    def test_every_offered_combination_works_on_this_platform(self):
+        """The box is editable and this is only a shortlist, but a suggestion
+        the listener here cannot register is a suggestion that does nothing."""
+        for combination in settings_ui.SHORTCUTS:
+            with self.subTest(combination=combination):
+                self.assertTrue(hotkey.parses(combination))
+
+    def test_a_combination_this_platform_cannot_hold_is_refused(self):
+        """Nothing checked what was typed. "Ctrl+;" saved, reported success,
+        and never fired: the setting looked right and the key did nothing."""
+        conf = self.config()
+        window = self.window(conf)
+        box, _status, _missing = window._shortcut_rows["toggle"]
+        box.setCurrentText("Ctrl+;")
+        with mock.patch.object(settings_ui.QMessageBox, "warning") as warned, \
+                mock.patch.object(settings_ui.QMessageBox, "information"):
+            window._save()
+        warned.assert_called_once()
+        self.assertIn("Ctrl+;", warned.call_args.args[2])
+        self.assertNotEqual(conf["shortcut"], "Ctrl+;")
+
+    @windows_only
+    def test_nothing_offers_to_install_where_there_is_no_register(self):
+        """A shortcut here is held by the running application and goes away
+        with it, so there is nothing to install into, nothing to remove, and
+        nothing that could be reported as registered. The buttons said "Install
+        as a KDE shortcut", the one that worked showed an empty message box,
+        and every row read "No global shortcut installed" while the shortcut
+        was working."""
+        window = self.window(self.config())
+        self.assertEqual(window._install_buttons, {})
+        for which in hotkey.SHORTCUTS:
+            with self.subTest(shortcut=which):
+                _box, status, _missing = window._shortcut_rows[which]
+                self.assertNotIn("installed", status.text().lower())
+
+    @linux_only
+    def test_a_desktop_register_still_gets_its_buttons(self):
+        window = self.window(self.config())
+        self.assertEqual(set(window._install_buttons), set(hotkey.SHORTCUTS))
+
+    def test_the_buttons_are_named_after_the_desktop_they_install_into(self):
+        window = self.window(self.config())
+        for which, (install, _remove) in window._install_buttons.items():
+            with self.subTest(shortcut=which):
+                self.assertIn(hotkey.desktop_name(), install.text())
 
     def test_every_global_shortcut_has_a_row_of_its_own(self):
         window = self.window(cfg.Config())
