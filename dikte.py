@@ -544,6 +544,9 @@ class Dikte:
         self.ticker.stop()
         self.recorder.cancel()
         self.recorder_owner = None
+        # Only the run that ended: the two go on side by side, so the answer a
+        # waiting one was given has to survive the other being thrown away.
+        self.paste_override.pop(ASK if asking else DICTATION, None)
         # What goes over the socket is read by a program as often as by a
         # person, so it stays in one language; only what a run itself said
         # travels through translated.
@@ -785,6 +788,7 @@ class Dikte:
     def _on_recorder_error(self, message):
         """The microphone itself could not run, so it belongs to whoever asked."""
         owner, self.recorder_owner = self.recorder_owner, None
+        self.paste_override.pop(owner, None)
         self.ticker.stop()
         (self._on_ask_error if owner == ASK else self._on_error)(message)
 

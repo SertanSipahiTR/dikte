@@ -5,6 +5,7 @@ here is the part decided before any of that exists and answered differently on
 each platform, which is exactly the part a port gets wrong quietly.
 """
 
+import contextlib
 import signal
 import unittest
 from unittest import mock
@@ -34,6 +35,62 @@ class ShutdownSignals(unittest.TestCase):
     def test_windows_has_no_sighup_to_hang_a_handler_on(self):
         self.assertEqual(dikte._shutdown_signals(),
                          (signal.SIGINT, signal.SIGTERM))
+
+
+class PasteOverride(unittest.TestCase):
+    """Whether the next run pastes, when a request said so.
+
+    `dikte record` always says so - the flag defaults to False rather than to
+    nothing - so the override is set on every one. It was taken back out in
+    the one place a run ends well, and a recording that was too short, or
+    errored, or was cancelled ends somewhere else. What was left behind then
+    answered for the next dictation started from the tray or the shortcut,
+    which copied the text and pasted nothing, with no way to tell why.
+    """
+
+    def instance(self, owner, asking=False):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.recorder_owner = owner
+        app.paste_override = {owner: False}
+        app.state = dikte.RECORDING if not asking else dikte.IDLE
+        app.ask_state = dikte.RECORDING if asking else dikte.IDLE
+        for name in ("ticker", "recorder", "overlay", "ask_overlay"):
+            setattr(app, name, mock.Mock())
+        return app
+
+    def quietly(self, *names):
+        return [mock.patch.object(dikte.Dikte, name) for name in names]
+
+    def run_quietly(self, method, app, *args):
+        patches = self.quietly("_on_error", "_on_ask_error", "_set_state",
+                               "_set_ask_state", "_settle")
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            getattr(dikte.Dikte, method)(app, *args)
+
+    def test_a_microphone_that_would_not_start_leaves_nothing_behind(self):
+        app = self.instance(dikte.DICTATION)
+        self.run_quietly("_on_recorder_error", app, "no microphone")
+        self.assertEqual(app.paste_override, {})
+
+    def test_a_cancelled_recording_leaves_nothing_behind(self):
+        app = self.instance(dikte.DICTATION)
+        self.run_quietly("_cancel", app)
+        self.assertEqual(app.paste_override, {})
+
+    def test_the_agent_side_is_cleared_too(self):
+        app = self.instance(dikte.ASK, asking=True)
+        self.run_quietly("_cancel", app)
+        self.assertEqual(app.paste_override, {})
+
+    def test_only_the_run_that_ended_is_cleared(self):
+        """The two run side by side, so an agent that failed must not take
+        the answer a waiting dictation was given with it."""
+        app = self.instance(dikte.ASK, asking=True)
+        app.paste_override[dikte.DICTATION] = True
+        self.run_quietly("_cancel", app)
+        self.assertEqual(app.paste_override, {dikte.DICTATION: True})
 
 
 class EchoSuppression(unittest.TestCase):
