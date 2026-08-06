@@ -1,0 +1,72 @@
+# PyInstaller spec. Built through build_windows.py, which draws the icon first.
+#
+# A folder rather than one file: onefile unpacks itself into a temporary
+# directory on every start, and this is a tray application that is started once
+# and left running. The folder also means the interpreter and Qt are read from
+# disk the way any other installed program's are.
+#
+# Windowed, with no console. That is what made the console windows every
+# subprocess used to open worth finding: from a terminal they are invisible,
+# because children inherit the console that is already there.
+
+import pathlib
+
+from PyInstaller.utils.hooks import collect_all
+
+HERE = pathlib.Path(SPECPATH)
+
+# soundcard reaches WASAPI through cffi and is imported inside a function, so
+# nothing static points at it; numpy is imported the same way, where the blocks
+# it converts are. Both are needed only to record a meeting, and both would
+# otherwise be left out of the build and fail there.
+hidden = ["soundcard", "numpy", "cffi", "_cffi_backend"]
+datas, binaries = [], []
+for package in ("soundcard",):
+    extra_datas, extra_binaries, extra_hidden = collect_all(package)
+    datas += extra_datas
+    binaries += extra_binaries
+    hidden += extra_hidden
+
+analysis = Analysis(
+    [str(HERE / "dikte.py")],
+    pathex=[str(HERE)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hidden,
+    hookspath=[],
+    excludes=[
+        # The tests, and what only they use. PyQt6 brings these along
+        # otherwise and they are tens of megabytes of nothing.
+        "tests", "pytest", "tkinter",
+        "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets",
+        "PyQt6.Qt3DCore", "PyQt6.QtCharts", "PyQt6.QtDataVisualization",
+        "PyQt6.QtQuick", "PyQt6.QtQml", "PyQt6.QtMultimedia",
+        "PyQt6.QtBluetooth", "PyQt6.QtPositioning", "PyQt6.QtSql",
+        "PyQt6.QtTest", "PyQt6.QtDesigner",
+    ],
+    noarchive=False,
+)
+
+pyz = PYZ(analysis.pure)
+
+executable = EXE(
+    pyz,
+    analysis.scripts,
+    [],
+    exclude_binaries=True,
+    name="Dikte",
+    debug=False,
+    strip=False,
+    upx=False,
+    console=False,          # the whole point; see the note at the top
+    icon=str(HERE / "build" / "dikte.ico"),
+)
+
+COLLECT(
+    executable,
+    analysis.binaries,
+    analysis.datas,
+    strip=False,
+    upx=False,
+    name="Dikte",
+)

@@ -2,3 +2,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+
+# What build_windows.py makes: the collected application, PyInstaller's
+# working directory, and the icon it draws on the way. All of it is derived
+# from what is here, and dist/ alone is over a hundred megabytes.
+build/
+dist/
