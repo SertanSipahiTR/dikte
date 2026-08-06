@@ -55,6 +55,47 @@ def declared_packages():
     return names
 
 
+class ContinuousIntegration(unittest.TestCase):
+    """Which machines the suite is actually run on.
+
+    Half of it skips itself on the other platform, so one runner covers one
+    half. Everything Windows-specific had only ever run on the machine it was
+    written on, and most of what a review then found were bugs a second runner
+    would have caught first.
+    """
+
+    WORKFLOW = SOURCE_DIR / ".github" / "workflows" / "tests.yml"
+
+    def workflow(self):
+        if not self.WORKFLOW.exists():
+            self.skipTest("no workflow in this checkout")
+        return self.WORKFLOW.read_text(encoding="utf-8")
+
+    def test_both_platforms_are_run_on(self):
+        text = self.workflow()
+        for runner in ("ubuntu-latest", "windows-latest"):
+            with self.subTest(runner=runner):
+                self.assertIn(runner, text)
+
+    def test_the_branch_this_is_on_is_covered(self):
+        """It ran on pushes to master only, so the port's own branch - the one
+        every Windows change lands on - was never built at all."""
+        import subprocess
+
+        try:
+            branch = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=SOURCE_DIR, capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            self.skipTest("not a git checkout")
+        if not branch or branch == "HEAD":
+            self.skipTest("no branch to speak of")
+        text = self.workflow()
+        self.assertTrue(branch in text or "pull_request" in text,
+                        f"nothing runs for {branch}")
+
+
 class Requirements(unittest.TestCase):
 
     def test_there_is_a_list_at_all(self):
