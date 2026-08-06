@@ -222,6 +222,31 @@ class ChunkSeconds(DikteTest):
     def test_a_file_with_no_length_is_left_whole(self):
         self.assertEqual(ft.chunk_seconds(self.file(ft.UPLOAD_LIMIT * 2), 0), 0.0)
 
+    def test_google_is_cut_smaller_because_of_how_it_is_sent(self):
+        """The other three take a form, and the bytes go in as bytes. Google
+        takes JSON with the audio base64 inside it, which is a third larger
+        than what it stands for: a full chunk at the shared limit arrives as
+        33 MB of request body, over a ceiling of 20."""
+        for provider in ("openai", "groq", "openrouter"):
+            with self.subTest(provider=provider):
+                self.assertEqual(api.upload_limit(provider), ft.UPLOAD_LIMIT)
+        google = api.upload_limit("google")
+        self.assertLess(google, ft.UPLOAD_LIMIT)
+        self.assertLess(google * 4 / 3, 20 * 1000 * 1000,
+                        "base64 of a full chunk still passes the ceiling")
+
+    def test_the_provider_decides_where_a_file_is_cut(self):
+        big = self.file(ft.UPLOAD_LIMIT * 2)
+        shared = ft.chunk_seconds(big, 3600)
+        google = ft.chunk_seconds(big, 3600, provider="google")
+        self.assertGreater(shared, 0.0)
+        self.assertGreater(google, 0.0)
+        self.assertLess(google, shared, "google was cut no smaller")
+
+    def test_a_file_google_can_hold_is_still_left_whole(self):
+        small = self.file(api.upload_limit("google") // 2)
+        self.assertEqual(ft.chunk_seconds(small, 600, provider="google"), 0.0)
+
 
 class Chunks(DikteTest):
     """What each provider is handed, and in how many pieces."""

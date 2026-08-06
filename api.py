@@ -47,6 +47,18 @@ LOCAL_TIMEOUT = 3600
 Target = collections.namedtuple("Target", "provider service api_key base_url model")
 
 
+MULTIPART_UPLOAD_LIMIT = 24 * 1024 * 1024   # the APIs take 25; leave the form room
+# Google's audio does not go in as bytes. It goes into the JSON as base64,
+# which is a third larger than what it stands for, against a body ceiling of
+# 20 MB - so a chunk at the shared limit would arrive as 33 MB of request.
+GOOGLE_UPLOAD_LIMIT = 14 * 1024 * 1024
+
+
+def upload_limit(provider):
+    """How many bytes of audio one request to that provider may carry."""
+    return GOOGLE_UPLOAD_LIMIT if provider == "google" else MULTIPART_UPLOAD_LIMIT
+
+
 def gives_timestamps(provider):
     """Whether a provider can say when in the audio each phrase was said.
 

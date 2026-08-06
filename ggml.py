@@ -262,10 +262,14 @@ def _wanted_assets_windows(program):
     beside it that end in the same three words, so whisper is matched on whole
     names rather than on a tail any of the three would answer to.
 
-    whisper.cpp has no Vulkan build for Windows, so a graphics card is not on
-    offer, but the one linked against OpenBLAS transcribes about half again as
-    fast on the same processor and asks nothing of the machine for it. Taken
-    where it is published, with the plain build behind it.
+    whisper.cpp has no Vulkan build for Windows. It does publish CUDA ones -
+    whisper-cublas-12.4.0-bin-x64.zip and an 11.8 beside it - so a graphics
+    card is on offer; they are simply not taken. Each is several hundred
+    megabytes, works only on one make of card, and wants a matching CUDA
+    runtime on the machine, none of which can be settled from an asset name.
+    What is taken is the OpenBLAS build, which transcribes about half again
+    as fast on the same processor and asks nothing of the machine for it,
+    with the plain one behind it.
     """
     arch = _arch()
     if program is LLAMA:

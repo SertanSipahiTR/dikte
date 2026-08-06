@@ -29,7 +29,7 @@ import ggml
 import spawn
 from i18n import t
 
-UPLOAD_LIMIT = 24 * 1024 * 1024  # the APIs take 25 MB; leave the form its room
+UPLOAD_LIMIT = api.MULTIPART_UPLOAD_LIMIT  # what a provider takes lives in api
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
@@ -165,7 +165,7 @@ class FileTranscriber(QObject):
             return [(wav_path, 0.0)]
 
         whole = _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
-        seconds = chunk_seconds(whole, wav_seconds(wav_path))
+        seconds = chunk_seconds(whole, wav_seconds(wav_path), target.provider)
         if not seconds:
             return [(whole, 0.0)]
 
@@ -306,16 +306,19 @@ def wav_seconds(wav_path):
         return src.getnframes() / (src.getframerate() or RATE)
 
 
-def chunk_seconds(path, duration):
+def chunk_seconds(path, duration, provider=""):
     """How many seconds of this audio fit in one request, or 0 when all of it does.
 
     Measured rather than worked out: what an encoder makes of an hour of speech
-    depends on the speech, and the file on disk is the only honest answer.
+    depends on the speech, and the file on disk is the only honest answer. How
+    much fits depends on who is being sent it, because one of them takes the
+    audio as text.
     """
+    limit = api.upload_limit(provider)
     size = os.path.getsize(path)
-    if size <= UPLOAD_LIMIT or duration <= 0:
+    if size <= limit or duration <= 0:
         return 0.0
-    return max(60.0, duration * UPLOAD_LIMIT / size * 0.95)
+    return max(60.0, duration * limit / size * 0.95)
 
 
 def split_wav(wav_path, workdir, seconds=WAV_CHUNK_SECONDS, overlap=OVERLAP_SECONDS):
