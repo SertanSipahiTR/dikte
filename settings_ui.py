@@ -1391,7 +1391,7 @@ class SettingsWindow(QDialog):
     def _load(self):
         conf = self.conf
         self._select_data(self.ui_language, conf["ui_language"])
-        self._select_data(self.mic, conf["mic_target"])
+        self._select_device(self.mic, conf["mic_target"])
         self._select_data(self.language, conf["language"])
         self.auto_paste.setChecked(conf["auto_paste"])
         self.paste_shortcut.setCurrentText(conf["paste_shortcut"])
@@ -1450,8 +1450,8 @@ class SettingsWindow(QDialog):
             conf["assistant_prompt"] or cfg.default_assistant_prompt()
         )
 
-        self._select_data(self.meeting_mic, conf["meeting_mic_target"])
-        self._select_data(self.meeting_system, conf["meeting_system_target"])
+        self._select_device(self.meeting_mic, conf["meeting_mic_target"])
+        self._select_device(self.meeting_system, conf["meeting_system_target"])
         self.meeting_self_name.setText(conf["meeting_self_name"])
         self.meeting_other_name.setText(conf["meeting_other_name"])
         self.meeting_participants.setPlainText(conf["meeting_participants"])
@@ -1601,6 +1601,25 @@ class SettingsWindow(QDialog):
     def _select_data(combo, value):
         index = combo.findData(value)
         combo.setCurrentIndex(index if index >= 0 else 0)
+
+    @staticmethod
+    def _select_device(combo, value):
+        """_select_data, for a box whose rows come from the machine.
+
+        What is plugged in when this window opens is a different question from
+        what somebody chose. A headset that is unplugged, a Bluetooth device
+        that has not woken up, or an ffmpeg that has fallen off the PATH - the
+        last of which empties the list outright - all leave the stored choice
+        with no row of its own, and Save reads the box. Falling back to the
+        first row therefore wrote "the default one" over the choice, silently,
+        as the price of opening Settings at the wrong moment.
+
+        So it keeps its place, marked for what it is. The box that offers
+        local models has done this since it was written, for the same reason.
+        """
+        if value and combo.findData(value) < 0:
+            combo.addItem(f"{value}  ({t('not connected')})", value)
+        SettingsWindow._select_data(combo, value)
 
     # ---- api helpers -----------------------------------------------------
 

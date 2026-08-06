@@ -183,6 +183,49 @@ class Settings(DikteTest):
         self.assertEqual(stored["speech_margin_db"], 15.0)
         self.assertEqual(stored["openrouter_base_url"], "http://localhost:1234/v1")
 
+    def test_a_device_that_is_not_there_now_is_not_taken_as_one_nobody_wants(self):
+        """These boxes are filled from the machine, and what is on the machine
+        at the moment Settings opens is not the same question as what somebody
+        chose. A headset that is unplugged, a Bluetooth device that has not
+        come up yet, or an ffmpeg that has fallen off the PATH - which empties
+        the list outright - all read the same way here.
+
+        Save reads the box, so falling back to the first row wrote "the
+        default one" over the choice, silently, for opening Settings at the
+        wrong moment. The box that offers local models has guarded against
+        exactly this since it was written; these three never did.
+        """
+        self.patch_attr(settings_ui.audio, "list_sources", lambda: [])
+        self.patch_attr(settings_ui.audio, "list_monitors", lambda: [])
+        chosen = {
+            "mic_target": "OpenAL Soft on Kulaklık (AirPods Pro)",
+            "meeting_mic_target": "OpenAL Soft on Mikrofon Dizisi",
+            "meeting_system_target": "Speakers (Realtek)",
+        }
+        conf = self.config(**chosen)
+        self.window(conf)._save()
+        for setting, value in chosen.items():
+            with self.subTest(setting=setting):
+                self.assertEqual(conf[setting], value)
+
+    def test_a_device_that_is_there_is_still_chosen_from_the_list(self):
+        self.patch_attr(settings_ui.audio, "list_sources",
+                        lambda: [("a-mic", "A Microphone")])
+        conf = self.config(mic_target="a-mic")
+        window = self.window(conf)
+        self.assertEqual(window.mic.currentText(), "A Microphone")
+        window._save()
+        self.assertEqual(conf["mic_target"], "a-mic")
+
+    def test_choosing_the_default_still_empties_the_setting(self):
+        """Keeping a missing device must not make "no choice" unreachable."""
+        self.patch_attr(settings_ui.audio, "list_sources", lambda: [])
+        conf = self.config(mic_target="OpenAL Soft on gone")
+        window = self.window(conf)
+        window.mic.setCurrentIndex(0)
+        window._save()
+        self.assertEqual(conf["mic_target"], "")
+
     def test_every_global_shortcut_has_a_row_of_its_own(self):
         window = self.window(cfg.Config())
         self.assertEqual(set(window._shortcut_rows), set(hotkey.SHORTCUTS))
