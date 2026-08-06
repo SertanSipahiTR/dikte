@@ -790,16 +790,28 @@ def cmd_doctor(opts):
                   "directory": assistant.working_dir(conf)},
         "running": ipc.send("status") is not None,
     }
+    program = cleanup.executable(cleaner)
+    if cleaner == "openrouter":
+        cleaning_up = (f"{'✓' if conf.openrouter_key() else '✗'} OpenRouter key, "
+                       f"cleaning up on {conf['cleanup_model']}")
+    elif program:
+        # A CLI needs no key, so what is checked is the program.
+        cleaning_up = (f"{'✓' if programs[program] else '✗'} {program}, "
+                       f"cleaning up on {cleanup.model(conf)}")
+    else:
+        # Neither: it runs here, so there is no key to hold and no program to
+        # look for on a PATH. What is left to answer for is the model, which
+        # is empty until one has been downloaded.
+        chosen = cleanup.model(conf)
+        cleaning_up = (f"✓ cleaning up on {chosen}" if chosen else
+                       "✗ cleaning up here, but no local model is chosen")
+
     lines = [f"{'✓' if path else '✗'} {name:14} {path or 'not on your PATH'}"
              for name, path in programs.items()]
     lines += [
         f"{'✓' if target.api_key else '✗'} {target.service} key, transcribing on "
         f"{target.model}",
-        # Cleanup on a CLI needs no key, so what is checked is the program.
-        (f"{'✓' if conf.openrouter_key() else '✗'} OpenRouter key, cleaning up on "
-         f"{conf['cleanup_model']}") if cleaner == "openrouter" else
-        (f"{'✓' if programs[cleanup.executable(cleaner)] else '✗'} "
-         f"{cleanup.executable(cleaner)}, cleaning up on {cleanup.model(conf)}"),
+        cleaning_up,
         f"{'✓' if checks['running'] else '·'} application "
         + ("running" if checks["running"] else "not running"),
     ]

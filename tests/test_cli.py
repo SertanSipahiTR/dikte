@@ -13,6 +13,7 @@ import sys
 import unittest
 from unittest import mock
 
+import cleanup
 import cli
 import config as cfg
 import hotkey
@@ -423,6 +424,28 @@ class Doctor(DikteTest):
         self.assertIn("codex, cleaning up on gpt-5.4",
                       self.run_doctor(as_json=False, cleanup_provider="codex",
                                       cleanup_codex_model="gpt-5.4"))
+
+    def test_every_provider_that_can_be_set_can_be_reported_on(self):
+        """The cleanup line looks a program up by name, and the one that runs
+        on this machine has none: it used to reach the table with an empty
+        name and raise, so `dikte doctor` answered a shipped setting with a
+        traceback."""
+        for provider in cleanup.PROVIDERS:
+            with self.subTest(provider=provider):
+                said = self.run_doctor(as_json=False,
+                                       cleanup_provider=provider)
+                self.assertIn("cleaning up", said)
+
+    def test_cleaning_up_here_with_no_model_is_a_cross_rather_than_a_blank(self):
+        """local_llm_model is empty until something has been downloaded, and
+        a line that trails off after "cleaning up on" is the one question
+        doctor exists to answer left unanswered."""
+        said = self.run_doctor(as_json=False, cleanup_provider="local",
+                               local_llm_model="")
+        self.assertIn("✗ cleaning up here, but no local model is chosen", said)
+        chosen = self.run_doctor(as_json=False, cleanup_provider="local",
+                                 local_llm_model="qwen3-4b.gguf")
+        self.assertIn("✓ cleaning up on qwen3-4b.gguf", chosen)
 
 
 class Finding(DikteTest):
