@@ -21,7 +21,7 @@ if os.environ.get("XDG_SESSION_TYPE") == "wayland" and os.environ.get("DISPLAY")
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
 from PyQt6.QtCore import QTimer, QElapsedTimer, QSocketNotifier  # noqa: E402
-from PyQt6.QtGui import QAction, QIcon  # noqa: E402
+from PyQt6.QtGui import QAction  # noqa: E402
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 
@@ -35,6 +35,7 @@ import hotkey  # noqa: E402
 import i18n  # noqa: E402
 import ipc  # noqa: E402
 import meeting  # noqa: E402
+import trayicon  # noqa: E402
 from i18n import t  # noqa: E402
 from meeting import MeetingPipeline  # noqa: E402
 from overlay import Overlay  # noqa: E402
@@ -215,10 +216,10 @@ class Dikte:
             self._toggle()
 
     def _set_icon(self, name):
-        icon = QIcon.fromTheme(name)
-        if icon.isNull():
-            icon = QIcon.fromTheme("audio-input-microphone")
-        self.tray.setIcon(icon)
+        # The desktop's own icon where there is one, and a drawn one where
+        # there is not. Both branches used to ask a theme, and a platform with
+        # no theme has no answer to either: the tray got a blank square.
+        self.tray.setIcon(trayicon.icon(name))
 
     # ---- state ----------------------------------------------------------
 
