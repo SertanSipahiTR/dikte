@@ -115,13 +115,16 @@ REASONING_LEVELS = [
 PASTE_SHORTCUTS = ["ctrl+v", "ctrl+shift+v", "shift+insert"]
 # Offered for every global shortcut, which keeps them one kind of field rather
 # than four. The boxes stay editable: this is a shortlist of combinations that
-# are usually free, not the set of ones that work.
-SHORTCUTS = [
+# are usually free, not the set of ones that work. The two the application
+# defaults to come from hotkey rather than being spelled again here, so that
+# the list cannot end up offering everything except what is actually set.
+SHORTCUTS = list(dict.fromkeys([
+    hotkey.DEFAULT_TOGGLE, hotkey.DEFAULT_CANCEL,
     "Ctrl+Space", "Ctrl+Alt+Space", "Ctrl+Shift+Space", "Meta+Space",
     "Ctrl+Alt+A", "Ctrl+Alt+D", "Ctrl+Alt+M", "Ctrl+Alt+Q",
     "Meta+A", "Meta+D", "Meta+M",
     "Ctrl+Alt+F1", "Ctrl+Alt+F2", "Ctrl+Alt+F3",
-]
+]))
 AUDIO_FILTER = ("*.mp3 *.wav *.m4a *.ogg *.opus *.flac *.aac *.wma "
                 "*.mp4 *.mkv *.webm *.mov *.avi")
 

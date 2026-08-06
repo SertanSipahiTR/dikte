@@ -90,14 +90,13 @@ class Table(unittest.TestCase):
     def test_the_default_does_not_take_a_key_applications_want(self):
         """RegisterHotKey swallows it, so whatever is bound here the focused
         window never sees. Ctrl+Space selects a column in Excel and completes
-        a word in most editors, and binding it takes all of that away for as
-        long as Dikte is running. Applications do not bind Windows-key
-        combinations at all, which is what makes one safe to take.
+        a word in most editors, all of it reached while typing and all of it
+        gone for as long as Dikte is running.
         """
-        self.assertEqual(hotkey.SHORTCUTS["toggle"].fallback, "Meta+J")
+        self.assertNotEqual(hotkey.SHORTCUTS["toggle"].fallback, "Ctrl+Space")
         mods, key = hotkey.parse_shortcut_windows(
             hotkey.SHORTCUTS["toggle"].fallback)
-        self.assertEqual(mods & hotkey.MOD_WIN, hotkey.MOD_WIN)
+        self.assertIsNotNone(key)
 
 
 class ModsMatch(unittest.TestCase):
@@ -667,17 +666,26 @@ class DefaultsInStep(DikteTest):
     @windows_only
     def test_no_default_asks_for_a_combination_this_platform_refuses(self):
         """A default that RegisterHotKey turns down is an error message on
-        every start, about a shortcut nobody chose."""
-        import ctypes
+        every start, about a shortcut nobody chose.
+
+        All of them at once, under their own ids, because that is how the
+        listener holds them: taking one at a time and handing it back says
+        nothing about two defaults that are the same combination.
+        """
         user32 = hotkey._user32()
-        for name, spec in hotkey.SHORTCUTS.items():
-            combination = cfg.DEFAULTS[spec.setting]
-            if not combination:
-                continue
-            with self.subTest(shortcut=name, combination=combination):
+        held, taken = [], []
+        try:
+            for ident, spec in enumerate(hotkey.SHORTCUTS.values(), start=4242):
+                combination = cfg.DEFAULTS[spec.setting]
+                if not combination:
+                    continue
                 mods, key = hotkey.parse_shortcut_windows(combination)
-                self.assertIsNotNone(key)
-                taken = not user32.RegisterHotKey(None, 4242, mods, key)
-                if not taken:
-                    user32.UnregisterHotKey(None, 4242)
-                self.assertFalse(taken, f"{combination} is already spoken for")
+                self.assertIsNotNone(key, f"{combination} does not parse")
+                if user32.RegisterHotKey(None, ident, mods, key):
+                    held.append(ident)
+                else:
+                    taken.append(combination)
+        finally:
+            for ident in held:
+                user32.UnregisterHotKey(None, ident)
+        self.assertEqual(taken, [], "already spoken for")

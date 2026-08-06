@@ -35,16 +35,19 @@ Shortcut = collections.namedtuple("Shortcut", "verb desktop_id name setting fall
 #
 # The evdev listener does not swallow a combination: the focused application
 # sees Ctrl+Space too, so sharing it with Excel or an editor costs neither of
-# them anything. RegisterHotKey does swallow it, and Ctrl+Space there is a
-# column in Excel and a completion in most editors, taken away for as long as
-# Dikte runs. A Windows-key combination is the one class applications do not
-# bind, which is what makes taking one safe.
-DEFAULT_TOGGLE = "Meta+J" if sys.platform == "win32" else "Ctrl+Space"
+# them anything. RegisterHotKey does swallow it, so whatever is chosen here is
+# taken away from every other program for as long as Dikte runs. That rules
+# out Ctrl+Space, which is a column in Excel and a completion in most editors,
+# both reached constantly while typing. Ctrl+J costs a download pane in a
+# browser and an alignment in a word processor: occasional, and both still on
+# a menu.
+DEFAULT_TOGGLE = "Ctrl+J" if sys.platform == "win32" else "Ctrl+Space"
 
-# The same argument for discarding one. Ctrl+Alt+Space is a combination other
-# programs on Windows do register, and a default that RegisterHotKey turns
-# down is an error message on every start about a shortcut nobody chose.
-DEFAULT_CANCEL = "Meta+Alt+J" if sys.platform == "win32" else "Ctrl+Alt+Space"
+# The same argument for discarding one, and next to the key that starts it.
+# Ctrl+Alt+Space is a combination other programs on Windows do register, and a
+# default that RegisterHotKey turns down is an error message on every start
+# about a shortcut nobody chose.
+DEFAULT_CANCEL = "Ctrl+Alt+J" if sys.platform == "win32" else "Ctrl+Alt+Space"
 
 # Every global shortcut in one place, because there are four of them and the
 # command line, the settings window and the installer each used to carry their

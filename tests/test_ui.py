@@ -187,6 +187,16 @@ class Settings(DikteTest):
         window = self.window(cfg.Config())
         self.assertEqual(set(window._shortcut_rows), set(hotkey.SHORTCUTS))
 
+    def test_the_box_offers_the_combination_it_defaults_to(self):
+        """A shortlist that leaves out the default is a settings window
+        showing one combination and an application listening for another."""
+        for spec in hotkey.SHORTCUTS.values():
+            default = cfg.DEFAULTS[spec.setting]
+            if not default:
+                continue
+            with self.subTest(shortcut=spec.verb, combination=default):
+                self.assertIn(default, settings_ui.SHORTCUTS)
+
     def test_emptying_a_shortcut_turns_it_off_but_not_the_toggle(self):
         """The application is unusable without the toggle, so that one box
         falls back. The rest stay empty, which is how they are switched off."""
