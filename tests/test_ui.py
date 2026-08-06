@@ -11,6 +11,7 @@ from unittest import mock
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+import assistant
 import cleanup
 import config as cfg
 import hotkey
@@ -45,10 +46,12 @@ CHANGED = {
     "openai_api_key": "sk-test-key",
     "groq_api_key": "gsk-test-key",
     "openrouter_api_key": "sk-or-test-key",
+    "google_api_key": "AIza-test-key",
     "transcribe_provider": "openrouter",
     "transcribe_model": "whisper-1",
     "groq_transcribe_model": "whisper-large-v3",
     "openrouter_transcribe_model": "openai/whisper-1",
+    "google_transcribe_model": "gemini-3.5-flash-lite",
     "cleanup_enabled": False,
     "cleanup_provider": "local",
     "cleanup_model": "some/other-model",
@@ -375,6 +378,43 @@ class Settings(DikteTest):
         offered = [window.cleanup_provider.itemData(i)
                    for i in range(window.cleanup_provider.count())]
         self.assertEqual(sorted(offered), sorted(cleanup.PROVIDERS))
+
+    def test_the_agent_box_offers_everyone_assistant_py_dispatches_to(self):
+        """The other two boxes have had this check since they were written.
+        This one did not, and a list typed out beside a list it has to agree
+        with is how this project has gone wrong five times now."""
+        window = self.window(cfg.Config())
+        offered = [window.assistant_provider.itemData(i)
+                   for i in range(window.assistant_provider.count())]
+        self.assertEqual(sorted(offered), sorted(assistant.PROVIDERS))
+
+    def test_every_thinking_level_offered_is_one_a_cli_understands(self):
+        """Each maps the words to what its own flag accepts, and a level with
+        no row in those tables falls to "" - which is the same answer as "the
+        model's own default", so choosing High would quietly mean nothing."""
+        for label, value in settings_ui.REASONING_LEVELS:
+            if not value:
+                continue
+            with self.subTest(level=label):
+                self.assertIn(value, assistant.CLAUDE_EFFORT)
+                self.assertIn(value, assistant.CODEX_EFFORT)
+
+    def test_every_provider_can_have_a_model_offered_for_it(self):
+        """The model box is filled by looking the provider up in a table of
+        its own. A provider added to the settings and not to that table took
+        the window down with a KeyError the moment it was chosen."""
+        for provider in cfg.TRANSCRIBERS:
+            with self.subTest(provider=provider):
+                self.assertIn(provider, settings_ui.TRANSCRIBE_MODELS)
+
+    def test_the_round_trip_covers_every_provider_key_and_model(self):
+        """CHANGED is what proves a setting survives being saved and read
+        back, and the newest provider had no row in it - so the one most
+        likely to be wired up wrongly was the one nothing checked."""
+        for who in cfg.TRANSCRIBERS.values():
+            with self.subTest(service=who.service):
+                self.assertIn(who.key, CHANGED)
+                self.assertIn(who.model, CHANGED)
 
     def test_the_answer_to_a_test_lands_under_the_key_it_was_asked_about(self):
         """One signal serves all three buttons, so it carries which one asked."""
