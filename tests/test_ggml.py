@@ -186,6 +186,25 @@ class Download(Local):
         self.assertFalse(target.exists())
         self.assertFalse(target.with_name("m.bin.part").exists())
 
+    def test_a_reporter_that_dies_leaves_nothing_behind_either(self):
+        """The settings window hands its own progress signal in here, and
+        closing that window deletes the object underneath it: the next emit
+        raises RuntimeError from inside this loop. It is not one of the three
+        kinds of failure that were tidied up after, so the partial file - a
+        model, so gigabytes of it - stayed on the disk forever.
+        """
+        data = b"q" * (ggml.DOWNLOAD_CHUNK * 3)
+        target = self.path("data", "models", "m.bin")
+
+        def deleted(done, total):
+            raise RuntimeError("wrapped C/C++ object has been deleted")
+
+        with fake_urlopen(body(data)):
+            with self.assertRaises(RuntimeError):
+                ggml.download(item("m.bin", data), target, on_progress=deleted)
+        self.assertFalse(target.exists())
+        self.assertFalse(target.with_name("m.bin.part").exists())
+
     def test_progress_is_reported_against_the_total(self):
         data = b"y" * (ggml.DOWNLOAD_CHUNK + 5)
         seen = []

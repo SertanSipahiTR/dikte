@@ -376,6 +376,11 @@ class LocalModelBox(QGroupBox):
     def _current_item(self):
         return self.model.currentData(Qt.ItemDataRole.UserRole + 1)
 
+    def cancel_download(self):
+        """Ask a running download to give up. Nothing, when none is."""
+        if self._downloading:
+            self._stop = True
+
     def _download(self):
         if self._downloading:
             self._stop = True
@@ -1596,6 +1601,21 @@ class SettingsWindow(QDialog):
         self._load_history()  # the trim may just have dropped rows from the list
         self.applied.emit()
         QMessageBox.information(self, t("Dikte Settings"), t("Saved successfully."))
+
+    def closeEvent(self, event):
+        """Call off the threads that are reporting back to this window.
+
+        A download and a file transcription each run on one, and each holds a
+        signal belonging to this object. The application drops its reference
+        when the window closes, which deletes what is underneath that signal,
+        so the next report raises from inside the worker. Telling them to stop
+        is both how the thread ends tidily and how the part file it was
+        filling gets thrown away rather than left there.
+        """
+        for box in (self.local_whisper, self.local_llm):
+            box.cancel_download()
+        self.transcriber.stop()
+        super().closeEvent(event)
 
     @staticmethod
     def _select_data(combo, value):

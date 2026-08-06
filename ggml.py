@@ -150,6 +150,13 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
     request = urllib.request.Request(item.url, headers={"User-Agent": hub.USER_AGENT})
     digest = hashlib.sha256()
     done = 0
+    # Every way out of here but one throws the part file away, so it is said
+    # once at the end rather than at each of them. The one that was missing is
+    # the caller's own progress reporter: the settings window hands its signal
+    # in, closing that window deletes the object underneath it, and the next
+    # report raises something that is not a download failure at all. Gigabytes
+    # stayed on the disk for it.
+    landed = False
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             total = int(response.headers.get("Content-Length") or item.size or 0)
@@ -173,43 +180,39 @@ def download(item, target, on_progress=None, should_stop=None, require_hash=True
                         break
                     if on_progress is not None:
                         on_progress(done, total)
-            # Both of these throw the part file away, and Windows refuses to
-            # unlink one that is still open, so neither can happen until the
-            # block above has closed it.
             if stopped:
-                part.unlink(missing_ok=True)
                 return False
             if overlong:
-                part.unlink(missing_ok=True)
                 raise LocalError(t("{name} is longer than it said it "
                                    "would be.", name=item.name))
         # A proxy notice or an error page that came back as 200 would otherwise
         # be renamed into place and only fail when something tries to read it.
         if total and done != total:
-            part.unlink(missing_ok=True)
             raise LocalError(t("The download stopped early ({done} of {total}).",
                                done=human_size(done), total=human_size(total)))
         if item.sha256 and digest.hexdigest() != item.sha256:
-            part.unlink(missing_ok=True)
             raise LocalError(t("{name} does not match its published checksum. "
                                "Nothing was installed.", name=item.name))
         part.replace(target)
+        landed = True
         return True
     except urllib.error.HTTPError as exc:
-        part.unlink(missing_ok=True)
         exc.close()   # it holds the response body open until it is collected
         raise LocalError(t("Could not download {name}: HTTP {code}",
                            name=item.name, code=exc.code)) from exc
     except urllib.error.URLError as exc:
-        part.unlink(missing_ok=True)
         raise LocalError(t("Could not download {name}: {error}",
                            name=item.name, error=exc.reason)) from exc
     except OSError as exc:
         # A connection cut mid-body arrives here too, and gigabytes in is
         # exactly where that happens.
-        part.unlink(missing_ok=True)
         raise LocalError(t("Could not write {name}: {error}",
                            name=item.name, error=exc)) from exc
+    finally:
+        # After the block that writes it has closed it, always: Windows
+        # refuses to unlink a file that is still open.
+        if not landed:
+            part.unlink(missing_ok=True)
 
 
 # --- the programs ---------------------------------------------------------

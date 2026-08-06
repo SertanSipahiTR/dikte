@@ -226,6 +226,28 @@ class Settings(DikteTest):
         window._save()
         self.assertEqual(conf["mic_target"], "")
 
+    def test_closing_the_window_calls_off_what_it_started(self):
+        """The download boxes and the file transcriber both run on threads of
+        their own, holding a signal that belongs to this window. Dikte drops
+        its reference when the window closes, which deletes the object those
+        threads are still reporting to. Nothing was ever told to stop, so a
+        download went on filling a part file for a window nobody could see."""
+        window = self.window(self.config())
+        window.local_whisper._downloading = True
+        window.local_llm._downloading = True
+        stopped = []
+        self.patch_attr(window.transcriber, "stop",
+                        lambda: stopped.append(True))
+        window.close()
+        self.assertTrue(window.local_whisper._stop, "whisper kept downloading")
+        self.assertTrue(window.local_llm._stop, "the model kept downloading")
+        self.assertEqual(stopped, [True])
+
+    def test_closing_it_while_nothing_runs_is_harmless(self):
+        window = self.window(self.config())
+        window.close()
+        self.assertFalse(window.local_whisper._stop)
+
     def test_every_global_shortcut_has_a_row_of_its_own(self):
         window = self.window(cfg.Config())
         self.assertEqual(set(window._shortcut_rows), set(hotkey.SHORTCUTS))
