@@ -564,6 +564,14 @@ class Servers(Local):
         self.addCleanup(ggml.stop_all)
         self.servers = []
 
+    def a_pid_that_is_gone(self):
+        """A number that was a process and is not one any more."""
+        import subprocess
+
+        done = subprocess.Popen([sys.executable, "-c", "pass"])
+        done.wait(timeout=10)
+        return done.pid
+
     def server(self, program=ggml.WHISPER, **settings):
         defaults = {"extra": []}
         defaults.update(settings)
@@ -689,6 +697,42 @@ class Servers(Local):
         server = self.server()
         server._remember(os.getpid())     # this test runner, not a server
         self.assertFalse(server.sweep())
+
+    @windows_only
+    def test_a_pid_with_nothing_behind_it_costs_no_powershell(self):
+        """The usual thing a leftover pid file points at: the number outlived
+        the process. Asking PowerShell for the command line of something that
+        is not there was measured at three to five seconds, on the thread that
+        has not drawn the tray icon yet, and the kernel says "no such process"
+        in a fifth of a millisecond."""
+        gone = self.a_pid_that_is_gone()
+        server = self.server()
+        server._remember(gone)
+        asked = []
+        self.patch_attr(ggml, "_command_line_windows",
+                        lambda pid: asked.append(pid) or "")
+        self.assertFalse(server.sweep())
+        self.assertEqual(asked, [], "it asked PowerShell anyway")
+
+    @windows_only
+    def test_a_live_process_that_is_not_ours_is_still_left_alone(self):
+        """The shortcut must not become a way of getting this wrong: a number
+        that has come round to something else is read properly rather than
+        guessed at from the program it happens to be running."""
+        server = self.server()
+        server._remember(os.getpid())     # this test runner, not a server
+        self.assertFalse(server.sweep())
+
+    @windows_only
+    def test_a_server_started_through_something_else_is_still_recognised(self):
+        """Its own program is not what the image path names then, so the
+        answer has to come from the command line - which is exactly the shape
+        the stand-in server here runs as."""
+        server = self.server()
+        server.serve()
+        proc, server._proc = server._proc, None
+        self.assertTrue(server.sweep())
+        proc.wait(timeout=10)
 
     def test_no_pid_file_is_nothing_to_sweep(self):
         self.assertFalse(self.server().sweep())

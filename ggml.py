@@ -350,6 +350,52 @@ def _command_line_windows(pid):
     return done.stdout.strip()
 
 
+ERROR_INVALID_PARAMETER = 87   # what OpenProcess says about a pid that is gone
+
+
+def _image_path_windows(pid):
+    """The program a pid is running.
+
+    A path, "" when the question cannot be answered, and None when there is no
+    such process. None is the useful one: it is what a pid file left behind by
+    a killed Dikte usually points at, and it settles the matter without asking
+    PowerShell for a command line, which was measured here at three to five
+    seconds on the thread that has not drawn the tray icon yet.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,
+                                  False, int(pid))
+    if not handle:
+        # Refused is not the same as absent: a process this account may not
+        # open is still a process, and is answered for with "cannot say".
+        gone = ctypes.get_last_error() == ERROR_INVALID_PARAMETER
+        return None if gone else ""
+    try:
+        size = wintypes.DWORD(32768)
+        name = ctypes.create_unicode_buffer(size.value)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, name,
+                                                   ctypes.byref(size)):
+            return ""
+        return name.value
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _image_path(pid):
+    """Where a process's program lives; None when there is no such process."""
+    if sys.platform != "win32":
+        # /proc/<pid>/cmdline is already cheap, so there is nothing to save.
+        return ""
+    try:
+        return _image_path_windows(pid)
+    except (OSError, ValueError):
+        return ""
+
+
 def _command_line(pid):
     """How a running process was started, or "" when it cannot be read.
 
@@ -801,6 +847,21 @@ class Server:
         could be somebody else's copy; the name together with Dikte's own data
         directory on the command line could not.
         """
+        image = _image_path(pid)
+        if image is None:
+            # Nothing is running under that number, which is what a pid file a
+            # killed Dikte left behind usually points at. Settled, and without
+            # the seconds the command line costs.
+            return False
+        if image and self.program.binary in image and str(DATA_DIR) in image:
+            # A server this installed runs from a program inside its own data
+            # directory, so where it is running from already carries both of
+            # the facts being checked for.
+            return True
+        # Anything else still has to be read properly. A copy found on the
+        # PATH runs from outside that directory, and a server started through
+        # an interpreter is not named by its program at all; in both the
+        # command line is where the model, and so the directory, appears.
         line = _command_line(pid)
         return bool(line) and self.program.binary in line and str(DATA_DIR) in line
 
