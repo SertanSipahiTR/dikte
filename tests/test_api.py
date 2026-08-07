@@ -33,6 +33,8 @@ OPENAI = api.Target("openai", "OpenAI", "sk-test", api.OPENAI_URL, "gpt-4o-trans
 GROQ = api.Target("groq", "Groq", "gsk-test", api.GROQ_URL, "whisper-large-v3-turbo")
 OPENROUTER = api.Target("openrouter", "OpenRouter", "sk-or-test",
                         api.OPENROUTER_URL, "openai/gpt-4o-transcribe")
+SCRIBE = api.Target("elevenlabs", "ElevenLabs", "sk-eleven",
+                    api.ELEVENLABS_URL, "scribe_v2")
 
 
 class TimestampModel(unittest.TestCase):
@@ -53,6 +55,27 @@ class TimestampModel(unittest.TestCase):
     def test_the_others_ignore_what_was_chosen(self):
         self.assertEqual(api.timestamp_model("openai", "gpt-4o-transcribe"),
                          "whisper-1")
+
+    def test_elevenlabs_keeps_its_own(self):
+        """Both Scribe models time every word, and "whisper-1" is not a name
+        ElevenLabs answers to at all - a meeting sent one would fail on the
+        first chunk, for a model nobody chose."""
+        self.assertEqual(api.timestamp_model("elevenlabs", "scribe_v1"),
+                         "scribe_v1")
+        self.assertIn(api.timestamp_model("elevenlabs"), api.ELEVENLABS_MODELS)
+
+    def test_every_provider_is_left_with_a_model_it_knows(self):
+        """This is a second per-provider table beside TRANSCRIBERS, and one
+        that goes wrong quietly: the wrong id here is a request refused at the
+        far end rather than anything visible from here."""
+        known = {"openai": ("whisper", "gpt-"), "groq": ("whisper",),
+                 "openrouter": ("openai/",), "local": ("whisper",),
+                 "elevenlabs": ("scribe_",)}
+        for provider, prefixes in known.items():
+            with self.subTest(provider=provider):
+                chosen = api.timestamp_model(provider)
+                self.assertTrue(any(part in chosen for part in prefixes),
+                                f"{provider} would be sent {chosen}")
 
 
 class Explain(DikteTest):
@@ -173,6 +196,73 @@ class Headers(unittest.TestCase):
         self.assertEqual(headers["Content-Type"], "application/json")
 
 
+def scribe_words(*rows):
+    """A Scribe reply from (text, start, end) triples, spaced the way it does.
+
+    It answers with one entry per word and one per gap between them, so the
+    spacing carries the join rather than the words carrying a leading space
+    the way whisper's do.
+    """
+    words = []
+    for index, (text, start, end) in enumerate(rows):
+        if index:
+            words.append({"text": " ", "start": start, "end": start,
+                          "type": "spacing"})
+        words.append({"text": text, "start": start, "end": end,
+                      "type": "word", "speaker_id": "speaker_0"})
+    return {"language_code": "tr", "text": "".join(w["text"] for w in words),
+            "words": words}
+
+
+class ScribeSegments(unittest.TestCase):
+    """Grouping Scribe's words into the segments the rest of the code reads.
+
+    It has no segment-level output - the choice is none, word or character -
+    so what a meeting splits on and what a subtitle cue is made of has to be
+    decided here rather than taken from the answer.
+    """
+
+    def grouped(self, reply):
+        return [(round(s, 2), round(e, 2), text)
+                for s, e, text in api._scribe_segments(reply)]
+
+    def test_a_sentence_stays_one_segment(self):
+        reply = scribe_words(("Bugün", 0.0, 0.4), ("hava", 0.45, 0.8),
+                             ("güzel.", 0.85, 1.2))
+        self.assertEqual(self.grouped(reply),
+                         [(0.0, 1.2, "Bugün hava güzel.")])
+
+    def test_a_full_stop_starts_the_next_one(self):
+        reply = scribe_words(("Tamam.", 0.0, 0.5), ("Gidelim.", 0.55, 1.1))
+        self.assertEqual(self.grouped(reply),
+                         [(0.0, 0.5, "Tamam."), (0.55, 1.1, "Gidelim.")])
+
+    def test_a_pause_starts_one_too(self):
+        """Somebody stopping for a second is a boundary whatever the
+        punctuation says, and dictation often carries none at all."""
+        reply = scribe_words(("bir", 0.0, 0.3), ("iki", 3.0, 3.3))
+        self.assertEqual(self.grouped(reply),
+                         [(0.0, 0.3, "bir"), (3.0, 3.3, "iki")])
+
+    def test_a_long_run_without_either_is_still_broken_up(self):
+        """A subtitle cue nobody can read is not a cue, and one segment for a
+        minute of speech is what a monologue would otherwise become."""
+        rows = [(f"kelime{n}", n * 0.4, n * 0.4 + 0.35) for n in range(60)]
+        grouped = self.grouped(scribe_words(*rows))
+        self.assertGreater(len(grouped), 1)
+        self.assertTrue(all(end - start <= api.SCRIBE_MAX_SEGMENT + 0.5
+                            for start, end, _ in grouped))
+
+    def test_what_is_not_a_word_is_left_out(self):
+        reply = scribe_words(("merhaba", 0.0, 0.5))
+        reply["words"].append({"text": "(gülüşme)", "start": 0.6, "end": 0.9,
+                               "type": "audio_event"})
+        self.assertEqual(self.grouped(reply), [(0.0, 0.5, "merhaba")])
+
+    def test_nothing_said_is_no_segments_rather_than_an_empty_one(self):
+        self.assertEqual(api._scribe_segments({"words": []}), [])
+
+
 class Transcribe(DikteTest):
     def setUp(self):
         super().setUp()
@@ -267,6 +357,71 @@ class Transcribe(DikteTest):
                 self.assertRaises(api.ApiError) as caught:
             api.transcribe(OPENAI, self.wav)
         self.assertIn("parse", str(caught.exception))
+
+
+class Scribe(DikteTest):
+    """ElevenLabs, which is neither OpenAI-shaped nor Google-shaped."""
+
+    def setUp(self):
+        super().setUp()
+        self.wav = str(self.path("clip.wav"))
+        os.makedirs(self.root, exist_ok=True)
+        with open(self.wav, "wb") as fh:
+            fh.write(b"RIFFfake")
+
+    def test_it_goes_to_its_own_endpoint_with_its_own_header(self):
+        """A bearer token is not a key here, and /audio/transcriptions is not
+        an address it answers."""
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE, self.wav)
+        self.assertEqual(calls[0].full_url,
+                         "https://api.elevenlabs.io/v1/speech-to-text")
+        headers = {name.lower(): value for name, value in calls[0].headers.items()}
+        self.assertEqual(headers["xi-api-key"], "sk-eleven")
+        self.assertNotIn("authorization", headers)
+
+    def test_the_model_goes_in_as_the_field_it_calls_it(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE, self.wav)
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["model_id"], "scribe_v2")
+        # Off, or a dictation ends up with "(laughter)" typed into it.
+        self.assertEqual(fields["tag_audio_events"], "false")
+
+    def test_a_chosen_language_goes_in_under_its_own_name(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE, self.wav, language="tr")
+        self.assertEqual(multipart_fields(calls[0])["language_code"], "tr")
+
+    def test_automatic_leaves_the_language_out(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE, self.wav, language="auto")
+        self.assertNotIn("language_code", multipart_fields(calls[0]))
+
+    def test_the_transcript_comes_back_as_text(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5),
+                                       ("dünya", 0.6, 1.0))):
+            self.assertEqual(api.transcribe(SCRIBE, self.wav), "merhaba dünya")
+
+    def test_it_can_answer_with_times_where_google_cannot(self):
+        """This is the reason for adding it: the best Turkish of the four and
+        a meeting can still be written up from it."""
+        self.assertTrue(api.gives_timestamps("elevenlabs"))
+        with fake_urlopen(scribe_words(("bir", 0.0, 0.4),
+                                       ("iki.", 0.45, 0.9))) as calls:
+            segments = api.transcribe_segments(SCRIBE, self.wav)
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["timestamps_granularity"], "word")
+        # And still its own model: the id swapped in for timestamps elsewhere
+        # is one ElevenLabs has never heard of.
+        self.assertEqual(fields["model_id"], "scribe_v2")
+        self.assertEqual(segments, [(0.0, 0.9, "bir iki.")])
+
+    def test_a_key_it_refuses_is_named_as_its_own(self):
+        with fake_urlopen(http_error(401, '{"detail":"nope"}')):
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(SCRIBE, self.wav)
+        self.assertIn("ElevenLabs", str(caught.exception))
 
 
 class TranscribeSegments(DikteTest):

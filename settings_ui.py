@@ -53,6 +53,9 @@ TRANSCRIBE_MODELS = {
         "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash",
         "gemini-2.5-flash", "gemini-2.5-flash-lite",
     ],
+    # The whole list: everything else ElevenLabs publishes makes speech
+    # rather than reading it.
+    "elevenlabs": list(api.ELEVENLABS_MODELS),
 }
 CLEANUP_MODELS = [
     "google/gemini-3.5-flash-lite", "google/gemini-3.1-flash-lite",
@@ -632,6 +635,10 @@ class SettingsWindow(QDialog):
         self.google_key = self._key_row(
             keys_form, "google", t("AIza… (falls back to GOOGLE_API_KEY)"),
             self._test_google)
+        self.elevenlabs_key = self._key_row(
+            keys_form, "elevenlabs",
+            t("sk_… (falls back to ELEVENLABS_API_KEY)"),
+            self._test_elevenlabs)
         outer.addWidget(keys)
 
         stt = QGroupBox(t("Speech to text"))
@@ -1769,6 +1776,11 @@ class SettingsWindow(QDialog):
     def _test_google(self):
         key, base = self._typed_key("google")
         self._test_key("google", lambda: api.google_key_status(key, base))
+
+    def _test_elevenlabs(self):
+        key, base = self._typed_key("elevenlabs")
+        self._test_key("elevenlabs",
+                       lambda: api.elevenlabs_key_status(key, base))
 
     def _typed_key(self, provider):
         """(key, base URL) for a provider, preferring what is in the field now."""

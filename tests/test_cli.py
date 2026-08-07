@@ -474,14 +474,32 @@ class EveryProviderIsAsked(DikteTest):
                 pass
         return [(call.full_url, dict(call.headers)) for call in calls]
 
-    def test_each_provider_is_asked_in_a_language_it_speaks(self):
+    def test_each_provider_answers_with_models_of_its_own(self):
+        """What matters is that the command line understands the provider,
+        not that it goes to the network for it: one of them publishes two
+        transcription models and nothing else, so its list is simply known.
+        Where a request is made, it has to be one that provider answers."""
         for provider, who in cfg.TRANSCRIBERS.items():
             with self.subTest(provider=provider):
                 self.write_config({who.key: "a-key"})
-                asked = self.asked(lambda: cli.cmd_models(
-                    Options(json=True, provider=provider, transcription=False)))
-                self.assertTrue(asked, f"{provider} asked nothing at all")
-                url, headers = asked[0]
+                # One reply carrying every shape asked for, so the loop can
+                # stay one loop: OpenAI's data list and Google's models list
+                # are different words for the same question.
+                reply = {
+                    "data": [{"id": "whisper-1"}],
+                    "models": [{"name": "models/gemini-3.5-flash",
+                                "supportedGenerationMethods": ["generateContent"]}],
+                }
+                with fake_urlopen(reply) as calls, captured() as (out, _err):
+                    cli.cmd_models(Options(json=True, provider=provider,
+                                           transcription=False))
+                answered = json.loads(out.getvalue())
+                self.assertTrue(answered["models"],
+                                f"{provider} offered nothing")
+                if not calls:
+                    continue
+                url = calls[0].full_url
+                headers = {n.lower() for n in calls[0].headers}
                 expected = cfg.DEFAULTS[who.url].rstrip("/")
                 self.assertTrue(url.startswith(expected),
                                 f"{provider} was sent to {url}")
@@ -489,8 +507,7 @@ class EveryProviderIsAsked(DikteTest):
                 # Google's path and OpenAI's are different words entirely.
                 self.assertIn("/models", url)
                 if provider == "google":
-                    self.assertIn("x-goog-api-key",
-                                  {name.lower() for name in headers})
+                    self.assertIn("x-goog-api-key", headers)
 
     def test_a_key_is_tested_against_the_service_that_holds_it(self):
         for provider, who in cfg.TRANSCRIBERS.items():

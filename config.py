@@ -427,6 +427,9 @@ DEFAULTS = {
     # this is a chat model asked to write down what it hears. Whichever one is
     # typed in Settings is the one asked.
     "google_transcribe_model": "gemini-3.5-flash",
+    "elevenlabs_api_key": "",
+    "elevenlabs_base_url": api.ELEVENLABS_URL,
+    "elevenlabs_transcribe_model": "scribe_v2",
     "language": "tr",
     "transcribe_prompt": "",
 
@@ -559,6 +562,13 @@ TRANSCRIBERS = {
     # line is the same for it as for them.
     "google": Transcriber("Google AI Studio", "google_api_key",
                           "google_base_url", "google_transcribe_model"),
+    # Nor is this one, differently: its own endpoint and its own header, and
+    # an answer of one entry per word rather than per phrase. What it is here
+    # for is Turkish - the lowest measured error of the four - with timestamps
+    # still in the answer, which is what Google cannot do.
+    "elevenlabs": Transcriber("ElevenLabs", "elevenlabs_api_key",
+                              "elevenlabs_base_url",
+                              "elevenlabs_transcribe_model"),
 }
 
 # Corners used to be stored with Turkish names.

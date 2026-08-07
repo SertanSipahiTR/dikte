@@ -52,6 +52,8 @@ CHANGED = {
     "groq_transcribe_model": "whisper-large-v3",
     "openrouter_transcribe_model": "openai/whisper-1",
     "google_transcribe_model": "gemini-3.5-flash-lite",
+    "elevenlabs_api_key": "sk_eleven-test-key",
+    "elevenlabs_transcribe_model": "scribe_v1",
     "cleanup_enabled": False,
     "cleanup_provider": "local",
     "cleanup_model": "some/other-model",

@@ -34,6 +34,9 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 # Google's own API rather than the OpenAI-shaped layer beside it, which
 # answers /chat/completions and has no /audio/transcriptions at all.
 GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta"
+# ElevenLabs answers /speech-to-text rather than /audio/transcriptions, and
+# takes its key in a header of its own name.
+ELEVENLABS_URL = "https://api.elevenlabs.io/v1"
 
 # The floor for a local request. The timeouts elsewhere are sized for a hosted
 # API, where a slow answer is a bill running; here the only thing being spent is
@@ -62,10 +65,11 @@ def upload_limit(provider):
 def gives_timestamps(provider):
     """Whether a provider can say when in the audio each phrase was said.
 
-    Everything that runs a whisper can. Google is a chat model instructed to
-    transcribe, so it answers with the words and nothing else - which leaves
-    out both the feature that turns a meeting into who-said-what and the one
-    that writes subtitles.
+    Everything that runs a whisper can, and so does Scribe - by the word
+    rather than the phrase, which is more than is asked for. Google is a chat
+    model instructed to transcribe, so it answers with the words and nothing
+    else, which leaves out both the feature that turns a meeting into
+    who-said-what and the one that writes subtitles.
     """
     return provider != "google"
 
@@ -79,6 +83,11 @@ def timestamp_model(provider, selected=""):
     local server runs, whatever the file is called, and there asking for another
     model would name one it has never heard of.
     """
+    if provider == "elevenlabs":
+        # Both Scribe models time every word, and "whisper-1" is not a name
+        # ElevenLabs answers to at all: swapping one in would fail a meeting
+        # on its first chunk, for a model nobody chose.
+        return selected or ELEVENLABS_MODELS[0]
     if provider in ("groq", "local"):
         return selected or "whisper-large-v3-turbo"
     return "openai/whisper-1" if provider == "openrouter" else "whisper-1"
@@ -330,6 +339,14 @@ def _multipart(fields, file_field, file_path):
 
 def _headers(provider, api_key, content_type=None):
     headers = {"User-Agent": USER_AGENT}
+    if provider == "elevenlabs":
+        # Its own header, like Google's. A bearer token here is not a key at
+        # all, and sending one as well would put it somewhere never asked for.
+        if api_key:
+            headers["xi-api-key"] = api_key
+        if content_type:
+            headers["Content-Type"] = content_type
+        return headers
     if provider == "google":
         # Google reads a header of its own and not a bearer token, and sending
         # one as well would put the key somewhere it was never asked for.
@@ -436,6 +453,70 @@ def _google_text(data):
     return "".join(part.get("text") or "" for part in parts)
 
 
+# Scribe answers with one entry per word and no phrases, so where one segment
+# ends and the next begins is decided here. A boundary is a sentence ending, a
+# pause long enough to be one, or a run that has gone on too long to be a
+# subtitle cue anybody can read.
+SCRIBE_PAUSE = 0.8
+SCRIBE_MAX_SEGMENT = 8.0
+SENTENCE_ENDINGS = (".", "!", "?", "…", ":")
+
+
+def _scribe_segments(data):
+    """[(start, end, text)] from Scribe's word list."""
+    segments = []
+    words = [word for word in (data.get("words") or [])
+             if word.get("type") in ("word", "spacing")]
+    start = end = None
+    said = []
+    for word in words:
+        if word.get("type") == "spacing":
+            if said:
+                said.append(word.get("text") or " ")
+            continue
+        began = float(word.get("start") or 0.0)
+        # What is behind, not the last thing appended: the spacing between two
+        # words is an entry of its own, so the full stop that ended the last
+        # one is never what said[-1] holds.
+        behind = "".join(said).rstrip()
+        if start is not None and (began - end >= SCRIBE_PAUSE
+                                  or began - start >= SCRIBE_MAX_SEGMENT
+                                  or behind.endswith(SENTENCE_ENDINGS)):
+            segments.append((start, end, "".join(said).strip()))
+            said, start = [], None
+        if start is None:
+            start, said = began, []
+        said.append(word.get("text") or "")
+        end = float(word.get("end") or began)
+    if said:
+        segments.append((start, end, "".join(said).strip()))
+    return [row for row in segments if row[2]]
+
+
+def _scribe_transcribe(target, audio_path, language, response_format,
+                       timeout, aborter):
+    """Ask /speech-to-text, and hand back the shape the rest of this reads."""
+    fields = [("model_id", target.model),
+              # Its own default is to write "(laughter)" into the transcript,
+              # which is not something to type into somebody's document.
+              ("tag_audio_events", "false"),
+              ("timestamps_granularity",
+               "word" if response_format != "json" else "none")]
+    if language and language != "auto":
+        fields.append(("language_code", language))
+    body, ctype = _multipart(fields, "file", audio_path)
+    data = _request(
+        f"{target.base_url.rstrip('/')}/speech-to-text", body,
+        _headers(target.provider, target.api_key, ctype), timeout=timeout,
+        aborter=aborter,
+    )
+    if response_format == "json":
+        return {"text": data.get("text") or ""}
+    return {"text": data.get("text") or "",
+            "segments": [{"start": start, "end": end, "text": text}
+                         for start, end, text in _scribe_segments(data)]}
+
+
 def _transcribe_request(target, audio_path, language, prompt, response_format,
                         granularity=None, timeout=300, aborter=None):
     if target.provider == "local":
@@ -454,6 +535,12 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
     if target.provider == "google":
         return _google_transcribe(target, audio_path, language, prompt,
                                   timeout, aborter)
+    if target.provider == "elevenlabs":
+        try:
+            return _scribe_transcribe(target, audio_path, language,
+                                      response_format, timeout, aborter)
+        except ApiError as exc:
+            raise explain(exc, target.service) from None
     fields = [("model", target.model), ("response_format", response_format)]
     if language and language != "auto":
         fields.append(("language", language))
@@ -742,6 +829,32 @@ def google_models(api_key, base_url=GOOGLE_URL):
     return sorted(names)
 
 
+# The two Scribe models, newest first. Asked for rather than fetched: the
+# /models endpoint there lists the voices and the text-to-speech models, and
+# none of them transcribes anything.
+ELEVENLABS_MODELS = ("scribe_v2", "scribe_v1")
+
+
+def elevenlabs_models(api_key="", base_url=ELEVENLABS_URL):
+    """What can transcribe. The key is not needed to say so."""
+    return list(ELEVENLABS_MODELS)
+
+
+def elevenlabs_key_status(api_key, base_url=ELEVENLABS_URL):
+    """Check the key by asking whose subscription it belongs to."""
+    if not api_key:
+        raise ApiError(t("{service} API key is empty. Add it in Settings.",
+                         service="ElevenLabs"))
+    try:
+        data = _get_json(f"{base_url.rstrip('/')}/user",
+                         _headers("elevenlabs", api_key))
+    except ApiError as exc:
+        raise explain(exc, "ElevenLabs") from None
+    tier = ((data.get("subscription") or {}).get("tier")
+            or t("no plan named"))
+    return t("connection works, on the {tier} plan", tier=tier)
+
+
 def openrouter_models(api_key="", transcription=False):
     """Model ids available on OpenRouter (no key required).
 
@@ -800,6 +913,8 @@ def models_for(provider, api_key, base_url, service, transcription=False):
         return openrouter_models(api_key, transcription=transcription)
     if provider == "google":
         return google_models(api_key, base_url)
+    if provider == "elevenlabs":
+        return elevenlabs_models(api_key, base_url)
     return openai_models(api_key, base_url, service)
 
 
@@ -810,5 +925,7 @@ def key_status(provider, api_key, base_url, service):
         return openrouter_key_status(api_key)
     if provider == "google":
         return google_key_status(api_key, base_url)
+    if provider == "elevenlabs":
+        return elevenlabs_key_status(api_key, base_url)
     count = len(openai_models(api_key, base_url, service))
     return t("connection works, {count} models visible", count=count)
