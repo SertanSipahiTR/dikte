@@ -417,6 +417,44 @@ class Scribe(DikteTest):
         self.assertEqual(fields["model_id"], "scribe_v2")
         self.assertEqual(segments, [(0.0, 0.9, "bir iki.")])
 
+    def test_the_key_is_checked_against_what_it_is_for(self):
+        """An ElevenLabs key carries a scope per endpoint, and one made for
+        transcription need not be allowed to read the account behind it.
+        Measured against a real key: /v1/user answered 401 "missing the
+        permission" while speech-to-text worked perfectly. Asking the wrong
+        endpoint calls a working key broken.
+        """
+        with fake_urlopen({"text": "", "words": []}) as calls:
+            api.elevenlabs_key_status("sk-eleven", api.ELEVENLABS_URL)
+        self.assertEqual(calls[0].full_url,
+                         "https://api.elevenlabs.io/v1/speech-to-text")
+
+    def test_the_check_sends_the_least_audio_it_will_take(self):
+        """It is billed by the hour, so the probe is a tenth of a second -
+        their stated minimum, and about six millionths of a dollar."""
+        with fake_urlopen({"text": "", "words": []}) as calls:
+            api.elevenlabs_key_status("sk-eleven", api.ELEVENLABS_URL)
+        self.assertLess(len(calls[0].data), 20_000)
+
+    def test_an_empty_answer_is_still_a_working_key(self):
+        """Silence transcribes to nothing, which is the expected reply and
+        not a failure: what is being asked is whether the key was taken."""
+        with fake_urlopen({"text": "", "words": []}):
+            said = api.elevenlabs_key_status("sk-eleven", api.ELEVENLABS_URL)
+        self.assertIn("works", said.lower())
+
+    def test_a_key_the_check_is_refused_for_says_so(self):
+        with fake_urlopen(http_error(401, '{"detail":{"message":"nope"}}')):
+            with self.assertRaises(api.ApiError) as caught:
+                api.elevenlabs_key_status("sk-eleven", api.ELEVENLABS_URL)
+        self.assertIn("ElevenLabs", str(caught.exception))
+
+    def test_no_key_is_said_before_anything_is_sent(self):
+        with fake_urlopen({}) as calls:
+            with self.assertRaises(api.ApiError):
+                api.elevenlabs_key_status("", api.ELEVENLABS_URL)
+        self.assertEqual(calls, [])
+
     def test_a_key_it_refuses_is_named_as_its_own(self):
         with fake_urlopen(http_error(401, '{"detail":"nope"}')):
             with self.assertRaises(api.ApiError) as caught:

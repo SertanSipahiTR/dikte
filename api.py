@@ -14,6 +14,7 @@ import base64
 import collections
 import contextlib
 import http.client
+import io
 import json
 import os
 import secrets
@@ -22,6 +23,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import wave
 
 import ggml
 from i18n import t
@@ -313,6 +315,14 @@ AUDIO_TYPES = {".wav": "audio/x-wav", ".mp3": "audio/mpeg"}
 
 def _multipart(fields, file_field, file_path):
     """Build a multipart/form-data body; returns (body, content-type)."""
+    with open(file_path, "rb") as fh:
+        payload = fh.read()
+    return _multipart_bytes(fields, file_field,
+                            os.path.basename(file_path), payload)
+
+
+def _multipart_bytes(fields, file_field, filename, payload):
+    """The same, for audio that was never on the disk to begin with."""
     boundary = "----dikte" + secrets.token_hex(16)
     out = bytearray()
     for name, value in fields:
@@ -322,11 +332,8 @@ def _multipart(fields, file_field, file_path):
         out += f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
         out += str(value).encode("utf-8") + b"\r\n"
 
-    filename = os.path.basename(file_path)
     ctype = AUDIO_TYPES.get(os.path.splitext(filename)[1].lower(),
                             "application/octet-stream")
-    with open(file_path, "rb") as fh:
-        payload = fh.read()
     out += f"--{boundary}\r\n".encode()
     out += (
         f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
@@ -840,19 +847,50 @@ def elevenlabs_models(api_key="", base_url=ELEVENLABS_URL):
     return list(ELEVENLABS_MODELS)
 
 
+# A tenth of a second of silence: their stated minimum, and what the key check
+# sends. Sixteen-bit mono at 16 kHz, which is what everything else here records.
+SCRIBE_PROBE_SECONDS = 0.1
+
+
+def _silence(seconds=SCRIBE_PROBE_SECONDS, rate=16000):
+    """A WAV of nothing, as bytes, for asking whether a key is taken."""
+    frames = b"\0\0" * int(rate * seconds)
+    body = io.BytesIO()
+    with contextlib.closing(wave.open(body, "wb")) as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(frames)
+    return body.getvalue()
+
+
 def elevenlabs_key_status(api_key, base_url=ELEVENLABS_URL):
-    """Check the key by asking whose subscription it belongs to."""
+    """Check the key by transcribing with it.
+
+    Not by reading the account behind it, which is what this used to do. A key
+    there carries a scope per endpoint, and one made for transcription need not
+    be allowed to read anything else: measured against a real one, /v1/user
+    answered 401 "the API key you used is missing the permission" while
+    speech-to-text worked perfectly. Asking the wrong endpoint calls a working
+    key broken, which is worse than not checking at all.
+
+    It is billed by the hour, so what is sent is a tenth of a second - about
+    six millionths of a dollar. Silence comes back as an empty transcript,
+    which is the expected answer and not a failure: the question is whether
+    the key was taken.
+    """
     if not api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="ElevenLabs"))
+    fields = [("model_id", ELEVENLABS_MODELS[0]),
+              ("timestamps_granularity", "none")]
+    body, ctype = _multipart_bytes(fields, "file", "probe.wav", _silence())
     try:
-        data = _get_json(f"{base_url.rstrip('/')}/user",
-                         _headers("elevenlabs", api_key))
+        _request(f"{base_url.rstrip('/')}/speech-to-text", body,
+                 _headers("elevenlabs", api_key, ctype), timeout=60)
     except ApiError as exc:
         raise explain(exc, "ElevenLabs") from None
-    tier = ((data.get("subscription") or {}).get("tier")
-            or t("no plan named"))
-    return t("connection works, on the {tier} plan", tier=tier)
+    return t("connection works, and the key may transcribe")
 
 
 def openrouter_models(api_key="", transcription=False):

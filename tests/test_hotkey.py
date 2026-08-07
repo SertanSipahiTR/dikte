@@ -691,6 +691,15 @@ class DefaultsInStep(DikteTest):
         listener holds them: taking one at a time and handing it back says
         nothing about two defaults that are the same combination.
         """
+        # Not while one is running: it is holding these itself, and asking
+        # Windows then answers "spoken for" about the very application asking.
+        # Which is true, and says nothing about whether the default is a good
+        # one - the question here.
+        import ipc
+
+        if ipc.send("status") is not None:
+            self.skipTest("a Dikte is running and holding its own shortcuts")
+
         user32 = hotkey._user32()
         held, taken = [], []
         try:
