@@ -1012,6 +1012,10 @@ def run_app(args):
     app = QApplication(sys.argv)
     app.setApplicationName("Dikte")
     app.setDesktopFileName("dikte")
+    # What every window and message box starts with. On Linux the desktop
+    # file above is what a window manager looks up; Windows reads none of
+    # that and shows its stock icon until something says otherwise.
+    app.setWindowIcon(trayicon.application())
     app.setQuitOnLastWindowClosed(False)
     # Before Dikte is built, because building it is what may start a server, and
     # a signal arriving in the middle of that would otherwise take the default

@@ -23,6 +23,7 @@ import ggml
 import hotkey
 import ipc
 import meeting
+import trayicon
 from filetranscribe import FileTranscriber
 from i18n import t
 
@@ -497,6 +498,12 @@ class SettingsWindow(QDialog):
         self._shown_provider = ""
         self.transcriber = FileTranscriber(conf, self)
         self.setWindowTitle(t("Dikte Settings"))
+        # On the window itself rather than only on the application, so it is
+        # right whoever opened it. Nothing set either, so the title bar and
+        # the taskbar button both showed the stock icon Windows gives a
+        # program that never said - the icon on the executable is a different
+        # thing and never reaches a running window.
+        self.setWindowIcon(trayicon.application())
         self.resize(680, 640)
 
         tabs = self.tabs = QTabWidget(self)

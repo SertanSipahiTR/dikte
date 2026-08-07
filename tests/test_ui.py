@@ -146,6 +146,14 @@ class Settings(DikteTest):
             with self.subTest(provider=name):
                 self.assertTrue(settings_ui.TRANSCRIBE_MODELS.get(name))
 
+    def test_the_window_carries_the_application_icon(self):
+        """The one in the corner of the title bar and on the taskbar button.
+        Nothing set it, so both showed the stock one Windows gives a program
+        that never said - and the icon on the executable is a different thing
+        that does not reach a running window."""
+        window = self.window(self.config())
+        self.assertFalse(window.windowIcon().isNull())
+
     def test_the_window_opens_with_every_tab_on_it(self):
         window = self.window(cfg.Config())
         tabs = window.findChildren(settings_ui.QTabWidget)[0]
