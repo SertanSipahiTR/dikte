@@ -68,6 +68,73 @@ class Paths(unittest.TestCase):
         self.assertTrue(command.endswith(" toggle"))
 
 
+class OnlyOne(unittest.TestCase):
+    """What stops a second Dikte becoming a second Dikte.
+
+    The rule is one per user, and what enforces it is asking the socket
+    whether anybody answers. That question and the answer to it are a second
+    apart in real life - a launch that finds nobody then spends about that
+    long building a tray and reading settings before it listens - and two
+    launches inside that gap both find nobody.
+
+    On Linux the second bind then fails and is caught. On Windows it does not:
+    measured, two QLocalServers hold the same name, both saying they are
+    listening, with no error between them. Two applications, two tray icons,
+    and the second one's shortcut refused by the first.
+    """
+
+    def name(self):
+        """One name per test. A claim is held until it is let go, so a name
+        two of these share is one test standing on another's answer."""
+        return f"dikte-test-{os.getpid()}-{self.id().rsplit('.', 1)[-1]}"
+
+    def test_the_first_one_gets_it(self):
+        claim = ipc.claim_single_instance(self.name())
+        self.addCleanup(ipc.release_single_instance, claim)
+        self.assertTrue(claim.held)
+
+    @windows_only
+    def test_the_second_one_does_not(self):
+        name = self.name()
+        first = ipc.claim_single_instance(name)
+        self.addCleanup(ipc.release_single_instance, first)
+        second = ipc.claim_single_instance(name)
+        self.addCleanup(ipc.release_single_instance, second)
+        self.assertTrue(first.held)
+        self.assertFalse(second.held, "two of them were allowed to run")
+
+    @windows_only
+    def test_letting_go_lets_the_next_one_have_it(self):
+        """Restart replaces the process, and a claim nobody released would
+        stop the new one from ever starting."""
+        name = self.name()
+        first = ipc.claim_single_instance(name)
+        ipc.release_single_instance(first)
+        second = ipc.claim_single_instance(name)
+        self.addCleanup(ipc.release_single_instance, second)
+        self.assertTrue(second.held)
+
+    @windows_only
+    def test_replacing_this_process_hands_the_claim_over(self):
+        """Restart execs a new one, and on Windows that starts before this one
+        has finished going. A claim still held then would turn the new
+        instance away at the door, and Restart would quietly quit instead."""
+        claim = ipc.claim_single_instance(self.name())
+        self.assertTrue(claim.held)
+        with mock.patch.object(os, "execv"):
+            ipc.relaunch("--gui")
+        again = ipc.claim_single_instance(self.name())
+        self.addCleanup(ipc.release_single_instance, again)
+        self.assertTrue(again.held, "the replacement was locked out")
+
+    @linux_only
+    def test_the_socket_is_what_settles_it_there(self):
+        """A second bind fails on its own, so there is nothing to add."""
+        claim = ipc.claim_single_instance(self.name())
+        self.addCleanup(ipc.release_single_instance, claim)
+        self.assertTrue(claim.held)
+
+
 class Relaunching(unittest.TestCase):
     """The argument list that starts this application over again.
 

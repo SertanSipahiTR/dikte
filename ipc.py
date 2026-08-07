@@ -8,6 +8,7 @@ understood, because that is what earlier versions sent and what a stale KDE
 shortcut may still send.
 """
 
+import collections
 import getpass
 import json
 import os
@@ -39,6 +40,70 @@ SERVER_NAME = (_server_name_windows() if sys.platform == "win32"
 # Long enough for a process that is already running to answer, short enough that
 # "nothing is running" is not a noticeable pause in front of a key press.
 CONNECT_MS = 800
+
+
+# One instance per user is enforced by asking the socket whether anybody
+# answers. That question and the listen that answers it next time are about a
+# second apart - a launch that finds nobody spends that long building a tray
+# and reading settings first - and two launches inside that gap both find
+# nobody. On Linux the second bind then fails on its own, because the socket
+# file is already there. On Windows it does not: measured, two QLocalServers
+# hold the same name, both reporting that they are listening, with no error
+# between them. So there the question is asked of something that cannot answer
+# twice.
+ERROR_ALREADY_EXISTS = 183
+
+Claim = collections.namedtuple("Claim", "held handle")
+
+# What this process holds, so that replacing it can hand it over without the
+# caller having to carry the claim around to do it.
+_CLAIM = None
+
+
+def claim_single_instance(name=None):
+    """Claim the right to be the one Dikte. `held` is False when somebody has.
+
+    Nothing to claim where the socket settles it, so there the answer is
+    always yes and the socket does the work it already did.
+    """
+    if sys.platform != "win32":
+        return Claim(True, None)
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL,
+                                      wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    # Local\ rather than Global\: one per session, which is what one per user
+    # means on a machine two people are signed into at once.
+    handle = kernel32.CreateMutexW(None, False, f"Local\\{name or SERVER_NAME}")
+    if not handle:
+        # Nothing to go on, so the socket has the last word as it always did.
+        return Claim(True, None)
+    claim = Claim(ctypes.get_last_error() != ERROR_ALREADY_EXISTS, handle)
+    global _CLAIM
+    if claim.held:
+        _CLAIM = claim
+    return claim
+
+
+def release_single_instance(claim=None):
+    """Let go, so that the next one - a restart, usually - can have it.
+
+    With nothing named, whatever this process is holding.
+    """
+    global _CLAIM
+    if claim is None:
+        claim, _CLAIM = _CLAIM, None
+    elif claim is _CLAIM:
+        _CLAIM = None
+    if claim is None or claim.handle is None:
+        return
+    import ctypes
+
+    ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(claim.handle)
 
 
 def frozen():
@@ -80,6 +145,10 @@ def relaunch(*args):
     here rather than spawning keeps this a replacement, so there is never a
     moment when two instances are both holding the socket.
     """
+    # Handed over first. execv on Windows starts the replacement before this
+    # one has finished going, so a claim still held here would turn the new
+    # instance away at the door and Restart would quietly quit instead.
+    release_single_instance()
     command = relaunch_command(*args)
     passed = ([subprocess.list2cmdline([part]) for part in command]
               if sys.platform == "win32" else command)

@@ -996,6 +996,19 @@ def install_signal_handlers(app):
 def run_app(args):
     command = args[0] if args else ""
 
+    # Asked before anything is built. The socket is what normally settles this,
+    # by being answered - but a launch that finds nobody spends a second
+    # building all of the below before it listens, and a second launch inside
+    # that gap finds nobody too. The bind that would catch that on Linux
+    # succeeds on Windows for both of them, so the question is put to something
+    # that can only be answered once.
+    claim = ipc.claim_single_instance()
+    if not claim.held:
+        # Whoever holds it is up by now, so the verb goes to them instead of
+        # being lost - which is what a second click of the shortcut meant.
+        ipc.send(command or "settings")
+        return 0
+
     app = QApplication(sys.argv)
     app.setApplicationName("Dikte")
     app.setDesktopFileName("dikte")
