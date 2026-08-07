@@ -179,13 +179,19 @@ class MeetingPipeline(QObject):
                 # would cost money to be told so, and can invent a sentence.
                 if self._silent(chunk_path):
                     continue
+                # Only the parts of it anybody spoke in, and where they came
+                # from, so the answer can be put back on the recording's clock
+                # before anything else uses the times.
+                sent, kept = self._trimmed(chunk_path, chunk_dir, index)
+                heard_here = filetranscribe.restore_times(
+                    api.transcribe_segments(target, sent, language=language,
+                                            prompt=hint),
+                    kept)
                 # The chunks overlap, so what the cut fell in the middle of is
                 # in two of them; stitch keeps the one that heard it whole.
                 heard = filetranscribe.stitch(heard, [
                     (start + offset, end + offset, text)
-                    for start, end, text in api.transcribe_segments(
-                        target, chunk_path, language=language, prompt=hint
-                    )
+                    for start, end, text in heard_here
                 ])
             segments.extend((start, end, text, speaker) for start, end, text in heard)
         if not segments:
@@ -202,6 +208,33 @@ class MeetingPipeline(QObject):
                             conf["speech_margin_db"])
         return vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
                              conf["min_voiced_seconds"])
+
+    def _trimmed(self, chunk_path, workdir, index):
+        """(what to send, where its pieces came from) for one chunk.
+
+        Both channels of a meeting run its whole length and each is quiet for
+        as long as the other side is talking, so sending them whole is paying
+        twice the meeting however little was said. Cutting the quiet out first
+        pays for the speech instead. Joining pieces end to end is what every
+        voice-activity filter in front of a whisper does; what it costs is
+        that the answer comes back on a clock of its own, which is what the
+        pieces are for.
+
+        The channel itself when there is nothing to gain by cutting, or when
+        the switch is off. A channel of pure silence is left alone too: the
+        check above this one is what says so, and it runs first.
+        """
+        if not self.conf["skip_silent"]:
+            return chunk_path, []
+        conf = self.conf
+        spans = vad.voiced_spans(rms_series(chunk_path),
+                                 LEVEL_FRAMES / wav_rate(chunk_path),
+                                 conf["speech_margin_db"], conf["silence_db"])
+        if not spans:
+            return chunk_path, []
+        out = os.path.join(workdir, f"voiced-{index}.wav")
+        kept = filetranscribe.trim_silence(chunk_path, out, spans)
+        return (out, kept) if kept else (chunk_path, [])
 
     def _cleanup(self, transcript):
         conf = self.conf

@@ -12,6 +12,7 @@ the file is cut as rarely as the limit allows, what is cut overlaps, and
 stitch() drops the half that was heard twice.
 """
 
+import collections
 import contextlib
 import os
 import re
@@ -319,6 +320,68 @@ def chunk_seconds(path, duration, provider=""):
     if size <= limit or duration <= 0:
         return 0.0
     return max(60.0, duration * limit / size * 0.95)
+
+
+# What trim_silence hands back: one entry per piece it kept, saying where the
+# piece begins in the trimmed file and where it began in the recording.
+Kept = collections.namedtuple("Kept", "trimmed original seconds")
+
+
+def trim_silence(wav_path, out_path, spans):
+    """Write only `spans` of `wav_path` to `out_path`; say what was kept.
+
+    A meeting is two channels of the same length, each quiet for as long as
+    the other side is talking, so an hour of it is two hours to be charged
+    for however little was said. Cutting the quiet out before anything is
+    uploaded is what that costs instead of what it lasted.
+
+    The pieces are joined end to end, so what comes back is on a clock of its
+    own. restore_times is what puts it back on the recording's.
+    """
+    if not spans:
+        return []
+    with contextlib.closing(wave.open(wav_path, "rb")) as src:
+        rate = src.getframerate()
+        width = src.getsampwidth()
+        channels = src.getnchannels()
+        total = src.getnframes()
+        kept, at = [], 0.0
+        with contextlib.closing(wave.open(out_path, "wb")) as out:
+            out.setnchannels(channels)
+            out.setsampwidth(width)
+            out.setframerate(rate)
+            for start, end in spans:
+                first = max(0, int(start * rate))
+                last = min(total, int(end * rate))
+                if last <= first:
+                    continue
+                src.setpos(first)
+                out.writeframes(src.readframes(last - first))
+                seconds = (last - first) / rate
+                kept.append(Kept(at, first / rate, seconds))
+                at += seconds
+    return kept
+
+
+def restore_time(when, kept):
+    """A time in the trimmed audio, as a time in what was recorded."""
+    if not kept:
+        return when
+    for piece in kept:
+        if when < piece.trimmed + piece.seconds:
+            # Before the first piece cannot happen, but a time inside one is
+            # that far into the stretch it was cut from.
+            return piece.original + max(0.0, when - piece.trimmed)
+    # Past everything that was kept: a model may answer a hair beyond what it
+    # was given, and that must not throw the rest of the document off.
+    last = kept[-1]
+    return last.original + last.seconds
+
+
+def restore_times(segments, kept):
+    """[(start, end, text)] moved back onto the recording's own clock."""
+    return [(restore_time(start, kept), restore_time(end, kept), text)
+            for start, end, text in segments]
 
 
 def split_wav(wav_path, workdir, seconds=WAV_CHUNK_SECONDS, overlap=OVERLAP_SECONDS):

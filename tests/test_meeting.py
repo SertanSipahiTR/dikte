@@ -13,6 +13,7 @@ from unittest import mock
 
 import api
 import config as cfg
+import filetranscribe as ft
 import meeting
 from tests.support import DikteTest, make_wav, silence, speech, stereo, tone
 
@@ -213,6 +214,67 @@ class Entry(unittest.TestCase):
         self.assertEqual(entry["ts"], "2026-08-01 14:30")
         self.assertEqual(entry["duration"], 125.4)
         self.assertEqual(entry["status"], "recorded")
+
+
+class TrimmingBeforeUpload(DikteTest):
+    """What is actually sent for a channel, and on whose clock it comes back.
+
+    Both channels of a meeting run its whole length, and each is quiet for as
+    long as the other side is talking. Sending them whole is paying twice the
+    meeting however little was said.
+    """
+
+    def worker(self, **settings):
+        return meeting.MeetingPipeline(self.config(**settings))
+
+    def channel(self, *parts, name="side.wav"):
+        return str(make_wav(self.path(name), b"".join(parts)))
+
+    def test_the_quiet_part_is_not_uploaded(self):
+        # Two seconds of speech at either end of six seconds of nothing.
+        path = self.channel(speech(2.0), silence(6.0), speech(2.0))
+        sent, kept = self.worker()._trimmed(path, str(self.root), 1)
+        self.assertNotEqual(sent, path, "the whole channel was sent")
+        self.assertTrue(kept)
+        self.assertLess(ft.wav_seconds(sent), ft.wav_seconds(path) * 0.75)
+
+    def test_what_comes_back_is_on_the_recording_clock(self):
+        """The pieces are joined end to end, so the model answers on a clock
+        of its own. Left there, every time in the document is wrong."""
+        path = self.channel(speech(2.0), silence(6.0), speech(2.0))
+        _sent, kept = self.worker()._trimmed(path, str(self.root), 1)
+        # The last thing said begins eight seconds in, whatever the trimmed
+        # file calls it.
+        last = kept[-1]
+        self.assertGreater(last.original, 6.0)
+        self.assertAlmostEqual(ft.restore_time(last.trimmed, kept),
+                               last.original, places=2)
+
+    def test_somebody_talking_without_stopping_loses_almost_nothing(self):
+        """The gaps between words are not what this is for. Four half-second
+        phrases a tenth of a second apart come back whole - cutting there
+        would clip the words and save nothing worth having."""
+        path = self.channel(*([tone(0.4), silence(0.1)] * 4))
+        sent, kept = self.worker()._trimmed(path, str(self.root), 1)
+        self.assertGreater(ft.wav_seconds(sent), ft.wav_seconds(path) * 0.9)
+        self.assertEqual(len(kept), 1, "it was cut into pieces")
+
+    def test_turning_it_off_sends_the_channel_as_it_is(self):
+        """The same switch that decides whether a silent chunk is skipped:
+        one question, not two."""
+        path = self.channel(speech(2.0), silence(6.0), speech(2.0))
+        sent, kept = self.worker(skip_silent=False)._trimmed(
+            path, str(self.root), 1)
+        self.assertEqual(sent, path)
+        self.assertEqual(kept, [])
+
+    def test_a_channel_of_nothing_is_left_for_the_silence_check(self):
+        """Trimming it would make an empty file; saying so is the other
+        check's job and it runs first."""
+        path = self.channel(silence(4.0))
+        sent, kept = self.worker()._trimmed(path, str(self.root), 1)
+        self.assertEqual(sent, path)
+        self.assertEqual(kept, [])
 
 
 class Pipeline(DikteTest):

@@ -65,6 +65,57 @@ def analyse(rms_values, chunk_seconds, margin_db=10.0):
     }
 
 
+# A word begins quietly, so a span keeps a little of what came before it;
+# cutting on the first loud frame takes the consonant off the front. And a
+# breath between two sentences is not a gap worth cutting: the join costs more
+# than the fifth of a second it saves.
+SPAN_PAD = 0.30
+SPAN_MIN_GAP = 0.70
+
+
+def voiced_spans(rms_values, chunk_seconds, margin_db=10.0,
+                 silence_db=-55.0, pad=SPAN_PAD, min_gap=SPAN_MIN_GAP):
+    """[(start, end)] in seconds, where somebody is speaking.
+
+    is_silent answers for a whole recording, which is enough to skip one
+    outright. This says which parts of one are worth sending: a meeting is
+    two channels of equal length, each quiet for as long as the other side
+    is talking, so what is paid for is twice the meeting however little was
+    actually said.
+
+    The gate is the relative one used everywhere here - so far above this
+    recording's own floor - because an absolute threshold does not travel
+    between microphones. But a recording whose level never moves has no
+    floor to speak of: somebody talking without pause reads as flat as a
+    silent room does, and a relative gate on it finds nothing at all. There
+    the absolute one decides, the same way is_silent does it.
+    """
+    if not rms_values:
+        return []
+    ordered = sorted(rms_values)
+    noise_db = to_db(_percentile(ordered, 0.10))
+    speech_db = to_db(_percentile(ordered, 0.90))
+    if speech_db - noise_db < margin_db:
+        loud = (list(range(len(rms_values))) if speech_db >= silence_db else [])
+    else:
+        gate_db = noise_db + margin_db
+        loud = [index for index, value in enumerate(rms_values)
+                if to_db(value) >= gate_db]
+    if not loud:
+        return []
+
+    duration = len(rms_values) * chunk_seconds
+    spans = []
+    for index in loud:
+        start = max(0.0, index * chunk_seconds - pad)
+        end = min(duration, (index + 1) * chunk_seconds + pad)
+        if spans and start - spans[-1][1] <= min_gap:
+            spans[-1][1] = end
+        else:
+            spans.append([start, end])
+    return [(start, end) for start, end in spans]
+
+
 def is_silent(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
     """True when the recording holds no speech worth sending to the API.
 

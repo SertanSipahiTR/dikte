@@ -124,6 +124,76 @@ class SplitText(unittest.TestCase):
         self.assertEqual(ft.split_text(text, True), [text])
 
 
+class TrimSilence(DikteTest):
+    """Cutting the quiet parts out before anything is uploaded.
+
+    A meeting is two channels of the same length, each quiet for as long as
+    the other side is talking, so an hour of meeting is two hours to pay for
+    however little was said. What comes back has to be put back on the
+    original clock, or every timestamp in the document is wrong.
+    """
+
+    def wav(self, *parts, name="in.wav"):
+        joined = b"".join(parts)
+        return make_wav(self.path(name), joined)
+
+    def test_the_quiet_middle_is_gone_from_the_file(self):
+        path = self.wav(tone(1.0), silence(4.0), tone(1.0))
+        out = str(self.path("trimmed.wav"))
+        kept = ft.trim_silence(path, out, [(0.0, 1.0), (5.0, 6.0)])
+        self.assertTrue(kept)
+        self.assertAlmostEqual(ft.wav_seconds(out), 2.0, places=1)
+
+    def test_what_was_kept_says_where_it_came_from(self):
+        path = self.wav(tone(1.0), silence(4.0), tone(1.0))
+        out = str(self.path("trimmed.wav"))
+        kept = ft.trim_silence(path, out, [(0.0, 1.0), (5.0, 6.0)])
+        # A moment a tenth of a second into the second kept piece is 5.1
+        # seconds into what was recorded.
+        self.assertAlmostEqual(ft.restore_time(1.1, kept), 5.1, places=2)
+
+    def test_the_first_piece_needs_no_shifting(self):
+        path = self.wav(tone(1.0), silence(4.0), tone(1.0))
+        out = str(self.path("trimmed.wav"))
+        kept = ft.trim_silence(path, out, [(0.0, 1.0), (5.0, 6.0)])
+        self.assertAlmostEqual(ft.restore_time(0.4, kept), 0.4, places=2)
+
+    def test_a_time_past_the_end_lands_on_the_end(self):
+        """A model may hand back a time a hair past what it was given, and
+        that must not throw the whole document off."""
+        path = self.wav(tone(1.0), silence(4.0), tone(1.0))
+        out = str(self.path("trimmed.wav"))
+        kept = ft.trim_silence(path, out, [(0.0, 1.0), (5.0, 6.0)])
+        self.assertAlmostEqual(ft.restore_time(99.0, kept), 6.0, places=1)
+
+    def test_nothing_worth_keeping_is_said_so_rather_than_an_empty_file(self):
+        path = self.wav(silence(2.0))
+        out = str(self.path("trimmed.wav"))
+        self.assertEqual(ft.trim_silence(path, out, []), [])
+
+    def test_segments_come_back_on_the_original_clock(self):
+        path = self.wav(tone(1.0), silence(4.0), tone(1.0))
+        out = str(self.path("trimmed.wav"))
+        kept = ft.trim_silence(path, out, [(0.0, 1.0), (5.0, 6.0)])
+        moved = ft.restore_times([(0.0, 0.8, "bir"), (1.0, 1.9, "iki")], kept)
+        self.assertAlmostEqual(moved[0][0], 0.0, places=2)
+        self.assertAlmostEqual(moved[0][1], 0.8, places=2)
+        self.assertAlmostEqual(moved[1][0], 5.0, places=2)
+        self.assertAlmostEqual(moved[1][1], 5.9, places=2)
+        self.assertEqual([text for _, _, text in moved], ["bir", "iki"])
+
+    def test_the_audio_that_survives_is_the_loud_part(self):
+        """Not only the right length - the right seconds."""
+        path = self.wav(silence(1.0), tone(1.0), silence(1.0))
+        out = str(self.path("trimmed.wav"))
+        ft.trim_silence(path, out, [(1.0, 2.0)])
+        with contextlib.closing(wave.open(out, "rb")) as kept:
+            frames = kept.readframes(kept.getnframes())
+        loudest = max(abs(int.from_bytes(frames[i:i + 2], "little", signed=True))
+                      for i in range(0, len(frames) - 1, 2))
+        self.assertGreater(loudest, 1000, "the silence was kept instead")
+
+
 class SplitWav(DikteTest):
     def wav(self, seconds, name="in.wav"):
         return make_wav(self.path(name), silence(seconds))

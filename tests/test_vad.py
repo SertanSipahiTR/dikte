@@ -25,6 +25,65 @@ class ToDb(unittest.TestCase):
         self.assertAlmostEqual(vad.to_db(0.5), -6.02, places=2)
 
 
+class VoicedSpans(unittest.TestCase):
+    """Where in a recording somebody is speaking.
+
+    is_silent answers for a whole file, which is only enough to skip one
+    outright. A meeting is two channels of the same length, and each is
+    quiet for as long as the other side is talking - so what is paid for is
+    twice the meeting however little was said. This is what says which parts
+    are worth sending.
+    """
+
+    def spans(self, values, **kwargs):
+        return [(round(start, 3), round(end, 3))
+                for start, end in vad.voiced_spans(values, CHUNK, **kwargs)]
+
+    def test_a_recording_with_nothing_in_it_has_no_spans(self):
+        self.assertEqual(self.spans([0.0005] * 60), [])
+
+    def test_speech_all_the_way_through_is_one_span(self):
+        found = self.spans([0.2] * 60)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][0], 0.0)
+        self.assertAlmostEqual(found[0][1], 60 * CHUNK, places=2)
+
+    def test_two_turns_with_a_long_pause_are_two_spans(self):
+        # Speech, four seconds of nothing, speech.
+        values = [0.2] * 20 + [0.0005] * 63 + [0.2] * 20
+        self.assertEqual(len(self.spans(values)), 2)
+
+    def test_a_breath_between_sentences_does_not_split_them(self):
+        """Cutting there would hand the model a word with its start missing
+        and gain a fifth of a second. The quiet run at the front is what
+        gives the gate a floor to measure against, so this goes through the
+        relative test rather than the flat-level one."""
+        values = [0.0005] * 30 + [0.2] * 20 + [0.0005] * 4 + [0.2] * 20
+        self.assertEqual(len(self.spans(values)), 1)
+
+    def test_speech_with_no_pause_in_it_is_not_mistaken_for_a_silent_room(self):
+        """Both read as a level that never moves; only how loud it is tells
+        them apart, which is what the absolute floor is for."""
+        self.assertEqual(len(self.spans([0.2] * 60)), 1)
+        self.assertEqual(self.spans([0.0005] * 60), [])
+
+    def test_a_span_keeps_a_little_of_what_came_before_it(self):
+        """A word begins quietly. Cutting on the first loud frame clips the
+        consonant off the front of it."""
+        values = [0.0005] * 40 + [0.2] * 20
+        start, _end = self.spans(values)[0]
+        self.assertLess(start, 40 * CHUNK)
+
+    def test_the_padding_does_not_run_off_either_end(self):
+        values = [0.2] * 20
+        start, end = self.spans(values)[0]
+        self.assertGreaterEqual(start, 0.0)
+        self.assertLessEqual(end, 20 * CHUNK + 0.001)
+
+    def test_nothing_at_all_is_no_spans_rather_than_a_crash(self):
+        self.assertEqual(vad.voiced_spans([], CHUNK), [])
+
+
 class Percentile(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(vad._percentile([], 0.5), 0.0)
