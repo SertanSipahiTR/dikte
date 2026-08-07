@@ -17,6 +17,7 @@ from PyQt6.QtGui import (
     QColor,
     QGuiApplication,
     QIcon,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -117,3 +118,52 @@ def icon(name):
     """The desktop's icon for `name`, or the one drawn here when it has none."""
     from_theme = QIcon.fromTheme(name)
     return from_theme if not from_theme.isNull() else drawn(name)
+
+
+# --- the application's own icon -------------------------------------------
+#
+# A different job from the tray's. That one is a symbol on somebody else's
+# taskbar and has to read at 16 pixels in whichever shade it finds itself
+# against. This one sits in the Start Menu and the taskbar at 48 and up,
+# beside other applications, and is meant to be picked out of them - so it
+# brings its own background rather than floating on nothing.
+
+TILE_TOP = QColor(0x3B, 0x82, 0xF6)
+TILE_BOTTOM = QColor(0x1D, 0x4E, 0xD8)
+# Every size Windows asks for: the taskbar, the Start Menu, Explorer's large
+# view, and the tray if it ever reaches for this one.
+APPLICATION_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
+def _tile(painter, edge):
+    """A rounded square in the application's colour, filling the icon."""
+    gradient = QLinearGradient(0.0, 0.0, 0.0, edge)
+    gradient.setColorAt(0.0, TILE_TOP)
+    gradient.setColorAt(1.0, TILE_BOTTOM)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(gradient)
+    painter.drawRoundedRect(QRectF(0.0, 0.0, edge, edge),
+                            edge * 0.22, edge * 0.22)
+
+    # The same shape as the tray's, in white on the tile and a little heavier:
+    # what carries at 16 pixels on a taskbar is thicker than what looks right
+    # at 256.
+    white = QColor(0xFF, 0xFF, 0xFF)
+    painter.setPen(QPen(white, edge * 0.085, cap=Qt.PenCapStyle.RoundCap))
+    painter.setBrush(white)
+    painter.drawRoundedRect(
+        QRectF(edge * 0.395, edge * 0.22, edge * 0.21, edge * 0.34),
+        edge * 0.105, edge * 0.105)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawArc(QRectF(edge * 0.31, edge * 0.36, edge * 0.38, edge * 0.34),
+                    180 * 16, 180 * 16)
+    painter.drawLine(QPointF(edge * 0.5, edge * 0.70),
+                     QPointF(edge * 0.5, edge * 0.79))
+
+
+def application():
+    """The icon for the application itself, at every size Windows asks for."""
+    icon = QIcon()
+    for edge in APPLICATION_SIZES:
+        icon.addPixmap(_pixmap(_tile, edge))
+    return icon

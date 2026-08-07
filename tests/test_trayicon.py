@@ -74,6 +74,44 @@ class Icons(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_the_application_icon_is_not_the_tray_glyph(self):
+        """Two jobs. The tray wants a monochrome symbol that reads at 16
+        pixels against a taskbar; the Start Menu and the taskbar want
+        something recognisable at 48 and up, and a thin outline on nothing
+        is not that."""
+        glyph = trayicon.drawn("audio-input-microphone").pixmap(QSize(64, 64))
+        application = trayicon.application().pixmap(QSize(64, 64))
+        self.assertNotEqual(glyph.toImage().constBits().asstring(64 * 64 * 4),
+                            application.toImage().constBits().asstring(64 * 64 * 4))
+
+    def test_the_application_icon_fills_its_square(self):
+        """A tile rather than a shape floating on transparency: that is what
+        every other icon beside it in the Start Menu looks like."""
+        image = trayicon.application().pixmap(QSize(64, 64)).toImage()
+        middle = image.pixelColor(32, 32)
+        corner_inset = image.pixelColor(32, 6)
+        self.assertEqual(middle.alpha(), 255)
+        self.assertEqual(corner_inset.alpha(), 255, "the tile has a hole in it")
+
+    def test_the_application_icon_does_not_follow_the_taskbar(self):
+        """It sits on its own background, so the desktop's light or dark has
+        nothing to say about it - unlike the glyph, which sits on theirs."""
+        from PyQt6.QtCore import Qt
+
+        def pixels(scheme):
+            self.patch_scheme(scheme)
+            return (trayicon.application().pixmap(QSize(48, 48)).toImage()
+                    .constBits().asstring(48 * 48 * 4))
+
+        self.assertEqual(pixels(Qt.ColorScheme.Light),
+                         pixels(Qt.ColorScheme.Dark))
+
+    def test_it_is_drawn_at_every_size_windows_asks_for(self):
+        for size in (16, 32, 48, 256):
+            with self.subTest(size=size):
+                pixmap = trayicon.application().pixmap(QSize(size, size))
+                self.assertEqual(pixmap.width(), size)
+
     def test_the_three_states_do_not_look_alike(self):
         """They are how somebody tells at a glance whether it is listening."""
         drawn = {name: trayicon.icon(name).pixmap(QSize(32, 32))

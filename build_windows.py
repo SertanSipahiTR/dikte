@@ -43,12 +43,11 @@ def draw_icon(path):
 
     app = QApplication.instance() or QApplication([])   # noqa: F841
     path.parent.mkdir(parents=True, exist_ok=True)
-    # An icon file holds several sizes; Windows picks the one it wants rather
-    # than resampling a single large picture into mush.
-    combined = QIcon()
-    for edge in ICON_SIZES:
-        combined.addPixmap(trayicon.drawn("audio-input-microphone")
-                           .pixmap(QSize(edge, edge)))
+    # The application's own icon, not the tray's glyph: this one goes on the
+    # Start Menu and the taskbar beside other applications, so it brings its
+    # own background. An icon file holds several sizes and Windows picks the
+    # one it wants rather than resampling a large picture into mush.
+    combined = trayicon.application()
     if not combined.pixmap(QSize(256, 256)).save(str(path), "ICO"):
         raise SystemExit(f"could not write {path}")
     return path
