@@ -591,8 +591,10 @@ class Config:
                 self.data.update({k: v for k, v in stored.items() if k in DEFAULTS})
         except FileNotFoundError:
             pass
-        except (json.JSONDecodeError, OSError) as exc:
-            print(f"dikte: could not read settings ({exc}), using defaults")
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+            print(f"dikte: could not read settings ({exc}), using defaults",
+                  file=sys.stderr)
+            self._move_the_broken_file_aside()
         self.data["overlay_corner"] = _CORNER_MIGRATION.get(
             self.data["overlay_corner"], self.data["overlay_corner"]
         )
@@ -601,8 +603,36 @@ class Config:
             self.data["cleanup_prompt"] = ""
         i18n.set_language(self.data["ui_language"])
 
+    def _move_the_broken_file_aside(self):
+        """Keep the settings that could not be read, rather than let the save
+        that follows a load like this write the defaults over them: they hold
+        every choice the user made and both API keys, and unreadable is not
+        the same as worthless."""
+        try:
+            os.replace(CONFIG_FILE, CONFIG_FILE.with_suffix(".json.corrupt"))
+        except OSError as exc:
+            print(f"dikte: could not keep the broken settings ({exc})",
+                  file=sys.stderr)
+
+    def _back_up_the_previous_file(self):
+        """One generation of the settings, read before the replace that ends
+        the save lands on them. The same empty-then-restricted-then-filled
+        write the new file gets, for the same reason: what goes into it is an
+        API key."""
+        try:
+            old = CONFIG_FILE.read_bytes()
+        except OSError:
+            return
+        bak = CONFIG_FILE.with_suffix(".json.bak")
+        tmp = bak.with_name(bak.name + ".tmp")
+        tmp.touch()
+        restrict_to_owner(tmp)
+        tmp.write_bytes(old)
+        tmp.replace(bak)
+
     def save(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        self._back_up_the_previous_file()
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
         # Restricted while it is still empty. What goes into it is an API key,
         # and a file created here starts out with the list its parent hands

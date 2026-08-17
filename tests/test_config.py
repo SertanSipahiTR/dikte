@@ -60,6 +60,27 @@ class Loading(DikteTest):
         cfg.CONFIG_FILE.write_text("[1, 2]", encoding="utf-8")
         self.assertEqual(cfg.Config()["cleanup_model"], cfg.DEFAULTS["cleanup_model"])
 
+    def test_a_broken_config_is_moved_aside_rather_than_lost(self):
+        """Falling back to the defaults was only half of it: the save that
+        followed wrote those defaults over the file, and every setting and
+        both API keys went with it. The unreadable file is moved aside for
+        the user to fish the keys back out of, and stays put through that
+        save. Bytes that are not even UTF-8 land here too, not in a crash."""
+        for garbage in (b"{not json", b"\x00\xffnot json either"):
+            with self.subTest(garbage=garbage):
+                cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+                cfg.CONFIG_FILE.write_bytes(garbage)
+                with mock.patch("builtins.print"):
+                    conf = cfg.Config()
+                self.assertEqual(conf["cleanup_model"],
+                                 cfg.DEFAULTS["cleanup_model"])
+                self.assertFalse(cfg.CONFIG_FILE.exists())
+                aside = cfg.CONFIG_DIR / "config.json.corrupt"
+                self.assertEqual(aside.read_bytes(), garbage)
+                conf.save()
+                self.assertEqual(self.read_config_file(), conf.data)
+                self.assertEqual(aside.read_bytes(), garbage)
+
     def test_a_corner_stored_under_its_old_turkish_name(self):
         self.write_config({"overlay_corner": "sağ-üst"})
         self.assertEqual(cfg.Config()["overlay_corner"], "top-right")
@@ -118,6 +139,31 @@ class Saving(DikteTest):
         """
         cfg.Config().save()
         entries = acl_entries(cfg.CONFIG_FILE)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the keys cannot read them")
+
+    @linux_only
+    def test_the_backup_is_readable_by_nobody_else(self):
+        """It holds the same two API keys, one save back."""
+        conf = cfg.Config()
+        conf.save()
+        conf.save()
+        self.assertEqual(
+            (cfg.CONFIG_DIR / "config.json.bak").stat().st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_the_backup_is_readable_by_nobody_else_on_windows(self):
+        """The backup is written the same restricted way as the file it
+        stands in for, or it would be the one copy of the keys sitting under
+        whatever list its parent handed down."""
+        conf = cfg.Config()
+        conf.save()
+        conf.save()
+        entries = acl_entries(cfg.CONFIG_DIR / "config.json.bak")
         self.assertTrue(entries)
         self.assertEqual([e for e in entries if "(I)" in e], [],
                          "an inherited entry can reach past this account")
@@ -184,6 +230,19 @@ class Saving(DikteTest):
         for _ in range(3):
             cfg.append_history({"ts": "now", "text": "again"})
         self.assertEqual(len(restricted), 1)
+
+    def test_a_save_keeps_the_previous_settings_as_a_backup(self):
+        """The file holds the only copy of the keys; a save that goes wrong
+        over the top of it would take them. One generation back is kept
+        beside it."""
+        conf = self.config(cleanup_model="some/model")
+        conf.save()
+        conf["cleanup_model"] = "other/model"
+        conf.save()
+        self.assertEqual(self.read_config_file()["cleanup_model"], "other/model")
+        backup = json.loads((cfg.CONFIG_DIR / "config.json.bak")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(backup["cleanup_model"], "some/model")
 
     def test_nothing_is_left_behind_half_written(self):
         cfg.Config().save()
