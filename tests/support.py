@@ -79,9 +79,10 @@ class DikteTest(unittest.TestCase):
             MEETINGS_DIR=data_dir / "meetings",
             MEETINGS_FILE=data_dir / "meetings.jsonl",
         )
-        # Resolved from cfg.DATA_DIR when assistant was imported, so it needs
-        # moving on its own.
+        # Resolved from cfg.DATA_DIR when assistant was imported, so they need
+        # moving on their own.
         self.patch_attr(assistant, "SESSION_FILE", data_dir / "assistant.json")
+        self.patch_attr(assistant, "AUDIT_FILE", data_dir / "audit.jsonl")
 
         i18n.set_language("en")
         self.addCleanup(i18n.set_language, "en")

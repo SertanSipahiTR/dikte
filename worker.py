@@ -130,6 +130,7 @@ class Pipeline(QObject):
                     question, conf,
                     on_stage=self.stage.emit,
                     should_stop=self._stop.is_set,
+                    spoken=True,
                 )
                 warning = "\n".join(x for x in (warning, denied) if x)
 
