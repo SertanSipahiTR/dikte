@@ -179,6 +179,11 @@ class Dikte:
         self.meeting_cancel_action.triggered.connect(self.cancel_meeting)
         self.meeting_cancel_action.setEnabled(False)
         self.menu.addAction(self.meeting_cancel_action)
+
+        self.meeting_work_cancel_action = QAction(t("Stop the minutes"), self.menu)
+        self.meeting_work_cancel_action.triggered.connect(self.cancel_meeting_work)
+        self.meeting_work_cancel_action.setEnabled(False)
+        self.menu.addAction(self.meeting_work_cancel_action)
         self.menu.addSeparator()
 
         self.settings_action = QAction(t("Settings…"), self.menu)
@@ -296,6 +301,9 @@ class Dikte:
         self.meeting_action.setText(t(meeting_labels[self.meeting_state]))
         self.meeting_action.setEnabled(self.meeting_state != M_WORKING)
         self.meeting_cancel_action.setEnabled(self.meeting_state == M_RECORDING)
+        # The one part of a meeting that can still be called off once it is
+        # recorded: the minutes are minutes of waiting with nothing to show.
+        self.meeting_work_cancel_action.setEnabled(self.meeting_state == M_WORKING)
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
         # so it would otherwise own the icon for most of the day.
@@ -387,6 +395,7 @@ class Dikte:
                 "ask-cancel": self.cancel_ask,
                 "ask-reset": self.reset_conversation,
                 "meeting-cancel": self.cancel_meeting,
+                "meeting-work-cancel": self.cancel_meeting_work,
                 "settings": self.open_settings,
                 "reload": self.reload_settings,
                 "restart": self.restart,
@@ -662,6 +671,17 @@ class Dikte:
         self.meeting_recorder.cancel()
         if self.overlay.state == "meeting":
             self.overlay.dismiss()
+        self._set_meeting_state(M_IDLE)
+        self._settle(MEETING, {"ok": False, "cancelled": True, "error": "cancelled"})
+
+    def cancel_meeting_work(self):
+        """Stop the minutes being written; the transcript is kept for a retry."""
+        # Stopped is not failed, so the run ends without a signal and the state
+        # is settled here rather than waited on. The pipeline is told first and
+        # whatever the state: a run started from Settings is the same pipeline.
+        self.meetings.stop()
+        if self.meeting_state != M_WORKING:
+            return
         self._set_meeting_state(M_IDLE)
         self._settle(MEETING, {"ok": False, "cancelled": True, "error": "cancelled"})
 

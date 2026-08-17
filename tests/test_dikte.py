@@ -155,6 +155,46 @@ class MeetingsNeedTimes(unittest.TestCase):
         self.assertIn("OpenRouter", report.call_args.args[0])
 
 
+class StoppingTheMinutes(unittest.TestCase):
+    """Writing the minutes up is the one job long enough to be called off.
+
+    The abort plumbing has to reach the request the worker thread is blocked
+    inside: an hour of transcript is minutes of a model thinking, and a stop
+    that waits for the next step between calls is a stop that does nothing
+    until the work it was meant to stop is already done.
+    """
+
+    def instance(self, state):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.app = mock.Mock()
+        app.meetings = mock.Mock()
+        app.meeting_state = state
+        app.meeting_message = ""
+        app._waiters = {}
+        return app
+
+    def test_the_socket_verb_stops_the_pipeline(self):
+        app = self.instance(dikte.M_IDLE)
+        replies = []
+        dikte.Dikte.handle(app, {"cmd": "meeting-work-cancel"}, replies.append)
+        app.meetings.stop.assert_called_once_with()
+        self.assertEqual(replies, [{"ok": True}])
+
+    def test_stopping_ends_the_working_state(self):
+        """A stopped run emits neither finished nor failed, so the state is
+        settled by the stop itself rather than waited on."""
+        app = self.instance(dikte.M_WORKING)
+        waiter = mock.Mock()
+        app._waiters[dikte.MEETING] = [waiter]
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            dikte.Dikte.handle(app, {"cmd": "meeting-work-cancel"},
+                               lambda *_: None)
+        app.meetings.stop.assert_called_once_with()
+        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        waiter.assert_called_once_with(
+            {"ok": False, "cancelled": True, "error": "cancelled"})
+
+
 class EchoSuppression(unittest.TestCase):
     """What a verb off the socket means when the listener just saw the key.
 

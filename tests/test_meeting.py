@@ -425,5 +425,66 @@ class Pipeline(DikteTest):
         self.assertFalse(worker.run({"base": self.base}))
 
 
+class StoppingTheMinutes(DikteTest):
+    """A run called off while the model is writing the minutes.
+
+    The Stop has to reach into the request itself: an hour of transcript is
+    minutes of a model thinking, and a flag read between calls is a Stop that
+    does nothing until the work it was meant to stop is already done.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # The transcript cleanup is another api.cleanup call; off, so the one
+        # the fake sees is the minutes.
+        self.conf = self.config(openrouter_api_key="sk-or-test",
+                                meeting_cleanup=False)
+        self.base = "20260801-100000"
+        self.doc, self.wav = cfg.meeting_paths(self.base)
+        self.wav.parent.mkdir(parents=True, exist_ok=True)
+        make_wav(self.wav, stereo(speech(2.0), speech(2.0, freq=220.0)),
+                 channels=2)
+        cfg.save_meeting(meeting.new_entry(self.base, 1.0))
+
+    def run_stopped_mid_minutes(self):
+        """_work with stop() landing while the minutes call is in flight."""
+        worker = meeting.MeetingPipeline(self.conf)
+        done, failures, seen = [], [], {}
+
+        def cleanup(text, *args, **kwargs):
+            seen["aborter"] = kwargs.get("aborter")
+            seen["fresh"] = (seen["aborter"].aborted
+                             if seen["aborter"] is not None else None)
+            worker.stop()
+            if seen["aborter"] is not None:
+                # What a cut-off request does: it never comes back.
+                seen["aborter"].check()
+            return "# Kickoff\n\nAgreed."
+
+        worker.finished.connect(lambda *args: done.append(args))
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(api, "cleanup", side_effect=cleanup):
+            worker._work(cfg.read_meetings()[0])
+        return done, failures, seen
+
+    def test_the_minutes_call_holds_an_aborter_the_stop_reaches(self):
+        _done, _failures, seen = self.run_stopped_mid_minutes()
+        self.assertIsNotNone(seen["aborter"])
+        self.assertFalse(seen["fresh"], "it arrived already spent")
+        self.assertTrue(seen["aborter"].aborted)
+
+    def test_a_stop_during_the_minutes_is_stopped_not_failed(self):
+        done, failures, _seen = self.run_stopped_mid_minutes()
+        row = cfg.read_meetings()[0]
+        self.assertEqual(row["status"], "transcribed")
+        self.assertEqual(row["error"], "Stopped.")
+        self.assertEqual((done, failures), ([], []))
+        # The audio is the only copy of the meeting; a retry starts from the
+        # transcript, and a re-record starts from here.
+        self.assertTrue(self.wav.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

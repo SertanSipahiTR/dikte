@@ -525,6 +525,7 @@ TR = {
     "End the meeting and write it up": "Toplantıyı bitir ve tutanağı çıkar",
     "Writing the meeting up…": "Tutanak çıkarılıyor…",
     "Discard the meeting": "Toplantıyı iptal et",
+    "Stop the minutes": "Tutanak yazımını durdur",
     "Ending the meeting…": "Toplantı bitiriliyor…",
     "Dikte: in a meeting": "Dikte: toplantıda",
     "Dikte: in a meeting ({time})": "Dikte: toplantıda ({time})",

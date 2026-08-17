@@ -64,6 +64,7 @@ class MeetingPipeline(QObject):
         self.conf = conf
         self._thread = None
         self._stop = threading.Event()
+        self._abort = api.Aborter()
         self._base = ""
 
     @property
@@ -79,6 +80,7 @@ class MeetingPipeline(QObject):
         if self.busy:
             return False
         self._stop.clear()
+        self._abort = api.Aborter()      # the last one is spent
         self._base = entry.get("base", "")
         self._thread = threading.Thread(target=self._work, args=(dict(entry),),
                                         daemon=True)
@@ -87,6 +89,9 @@ class MeetingPipeline(QObject):
 
     def stop(self):
         self._stop.set()
+        # The minutes are minutes of one request the thread is blocked inside;
+        # the event is only read once that request has already been answered.
+        self._abort.abort()
 
     def _check(self):
         if self._stop.is_set():
@@ -127,6 +132,7 @@ class MeetingPipeline(QObject):
                 reasoning=self.conf["meeting_reasoning"],
                 base_url=self.conf["openrouter_base_url"],
                 timeout=600,
+                aborter=self._abort,
             )
             title = self._write(doc_path, minutes, transcript, entry)
             cfg.update_meeting(base, status="done", error="", title=title,
@@ -185,7 +191,7 @@ class MeetingPipeline(QObject):
                 sent, kept = self._trimmed(chunk_path, chunk_dir, index)
                 heard_here = filetranscribe.restore_times(
                     api.transcribe_segments(target, sent, language=language,
-                                            prompt=hint),
+                                            prompt=hint, aborter=self._abort),
                     kept)
                 # The chunks overlap, so what the cut fell in the middle of is
                 # in two of them; stitch keeps the one that heard it whole.
