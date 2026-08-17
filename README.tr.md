@@ -43,11 +43,13 @@ son sürümü çeker ve bunları senin seçtiğin tuşlarla yerine koyar;
 diktelerine dokunmaz.
 
 Sesi yazıya çevirme ve temizleme, ayarlar penceresinde ayrı ayrı sağlayıcı
-seçer; ikisi de varsayılan olarak burada, kendi modellerinle çalışır. Bulutu
-seçersen sesi yazıya çevirme **OpenAI**, **Groq** ya da **OpenRouter**'da
-(varsayılan `gpt-4o-transcribe`), temizleme OpenRouter'da
-(`google/gemini-3.5-flash-lite`) ya da kuruluysa Claude Code veya Codex'te
-çalışır. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
+seçer. Sesi yazıya çevirme varsayılan olarak burada, kendi modelinle çalışır;
+temizleme varsayılan olarak OpenRouter'dadır (`google/gemini-3.5-flash-lite`):
+anahtar girilmişse transkript metni makineden çıkıp OpenRouter'a gider, onu
+makinede tutan seçenek burada llama.cpp'dir. Sesi yazıya çevirmeyi istersen
+**OpenAI**, **Groq** ya da **OpenRouter**'da (`gpt-4o-transcribe`)
+çalıştırabilirsin; temizleme de kuruluysa Claude Code veya Codex'te
+çalıştırılabilir. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
 `OPENROUTER_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
 içinde, izinler 600. Temizlemeyi tamamen kapatabilirsin, o zaman ham transkript
 yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebilirsin.
@@ -80,12 +82,15 @@ olmasını ister.
 
 ## Neler yapıyor
 
-- **Her şey varsayılan olarak bu makinede çalışır.** Sesi yazıya çevirme
-  whisper.cpp, temizleme llama.cpp üzerinde; ikisini de önceden kurman gerekmez:
-  ayarlar penceresi programı ve modeli indirir, sha256'sını doğrular,
-  checksum'suz yayınlanmış bir indirmeyi reddeder, sen dikte ettikçe sunucuyu
-  ayakta tutar. Derleme destekliyorsa ekran kartına CUDA, ROCm ya da Vulkan
-  üzerinden ulaşılır. Anahtar yok, hesap yok, makineden çıkan bir şey yok.
+- **Sesi yazıya çevirme varsayılan olarak bu makinede çalışır.** whisper.cpp
+  üzerinde; önceden kurman gerekmez: ayarlar penceresi programı ve modeli
+  indirir, sha256'sını doğrular, checksum'suz yayınlanmış bir indirmeyi
+  reddeder, sen dikte ettikçe sunucuyu ayakta tutar. Derleme destekliyorsa
+  ekran kartına CUDA, ROCm ya da Vulkan üzerinden ulaşılır. Temizleme ise
+  varsayılan olarak OpenRouter'dadır: anahtar girilmişse transkript metni
+  makineden çıkar. Temizlemeyi llama.cpp üzerinde çalıştırmak, işi makinede
+  tutan seçenektir; indirme ve doğrulama aynı şekilde çalışır, anahtar yok,
+  hesap yok, makineden çıkan bir şey yok.
 - **Sessizlik API'ye gitmez.** Sessize yakın bir ses verildiğinde model boş dize
   döndürmez, bir cümle uydurur ("Altyazı M.K.", "Thanks for watching"). *O
   kaydın kendi* gürültü tabanının 10 dB üstüne en az 0,3 saniye çıkan bir şey

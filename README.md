@@ -42,11 +42,13 @@ two global shortcuts, whose keys are its two arguments. `./update.sh` pulls and
 puts all of that back, keeping the keys you chose; `./uninstall.sh` takes it away
 again and leaves your settings and dictations alone unless you pass `--purge`.
 
-Speech to text and cleanup each pick a provider in the settings window, and both
-run here by default, on models of your own. The cloud is the other option:
-speech to text on **OpenAI**, **Groq** or **OpenRouter** (`gpt-4o-transcribe`),
-cleanup on OpenRouter (`google/gemini-3.5-flash-lite`) or, when either is
-installed, on Claude Code or Codex. The keys fall back to `OPENAI_API_KEY`,
+Speech to text and cleanup each pick a provider in the settings window. Speech
+to text runs here by default, on a model of your own; cleanup defaults to
+OpenRouter (`google/gemini-3.5-flash-lite`), so the transcript text leaves the
+machine whenever an OpenRouter key is set, and llama.cpp here is the option
+that keeps it in. Speech to text can instead run on **OpenAI**, **Groq** or
+**OpenRouter** (`gpt-4o-transcribe`), and cleanup on Claude Code or Codex when
+either is installed. The keys fall back to `OPENAI_API_KEY`,
 `GROQ_API_KEY` and `OPENROUTER_API_KEY`, and are stored in
 `~/.config/dikte/config.json`, mode 600. Cleanup can be switched off, in which
 case the raw transcript is pasted, and a thinking model's effort can be set next
@@ -80,12 +82,14 @@ running.
 
 ## What it does
 
-- **It all runs on this machine by default.** Speech to text on whisper.cpp and
-  cleanup on llama.cpp, neither installed beforehand: the settings window fetches
-  the program and the model, verifies the sha256 and refuses a download published
-  without one, then keeps a server alive while you dictate. The graphics card is
-  reached through CUDA, ROCm or Vulkan where the build allows. No key, no
-  account, nothing leaving the machine.
+- **Speech to text runs on this machine by default.** On whisper.cpp, nothing
+  installed beforehand: the settings window fetches the program and the model,
+  verifies the sha256 and refuses a download published without one, then keeps
+  a server alive while you dictate. The graphics card is reached through CUDA,
+  ROCm or Vulkan where the build allows. Cleanup, though, defaults to
+  OpenRouter: the transcript text leaves the machine when its key is set. On
+  llama.cpp here, fetched and verified the same way, there is no key, no
+  account and nothing leaving the machine.
 - **Silence never reaches the API.** Handed near-silence, a transcription model
   invents a sentence instead of returning nothing ("Thanks for watching", or in
   Turkish "Altyazı M.K."). A recording is dropped when nothing rose 10 dB above
