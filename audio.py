@@ -23,6 +23,7 @@ import wave
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+import config as cfg
 import spawn
 from i18n import t
 
@@ -581,6 +582,7 @@ class MeetingRecorder(QObject):
         self._wav = None
         self._log = None
         self._path = ""
+        self._tmp = ""
         self._frames = 0
         self._cancelled = False
         self._stopping = False
@@ -623,8 +625,18 @@ class MeetingRecorder(QObject):
         ]
 
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            self._wav = wave.open(path, "wb")
+            cfg.make_private_dir(os.path.dirname(path))
+            # Written under a temporary name and moved onto the real one only
+            # once it has been closed: the length in a WAV header is final
+            # when close() writes it, so a crash used to leave behind a file
+            # that claimed one it never had.
+            self._tmp = path + ".tmp"
+            self._wav = wave.open(self._tmp, "wb")
+            # The whole meeting is about to be in this file, so it is kept to
+            # the account like everything else in the data directory -
+            # restricted while the only thing in it is still a header, which
+            # on Windows costs one icacls per meeting rather than per file.
+            cfg.restrict_to_owner(self._tmp)
             self._wav.setnchannels(2)
             self._wav.setsampwidth(SAMPLE_WIDTH)
             self._wav.setframerate(RATE)
@@ -643,7 +655,7 @@ class MeetingRecorder(QObject):
             self._close_file()
             self._drop_log()
             try:
-                os.unlink(path)   # an empty header nobody will ever read
+                os.unlink(self._tmp)   # an empty header nobody will ever read
             except OSError:
                 pass
             self.failed.emit(t("Could not start recording: {error}", error=exc))
@@ -732,7 +744,7 @@ class MeetingRecorder(QObject):
         self._finish_process()
         self._drop_log()
         try:
-            os.unlink(self._path)
+            os.unlink(self._tmp)
         except OSError:
             pass
 
@@ -753,7 +765,7 @@ class MeetingRecorder(QObject):
             tail = self._error_tail()
             self._drop_log()
             try:
-                os.unlink(self._path)
+                os.unlink(self._tmp)
             except OSError:
                 pass
             self.failed.emit(
@@ -762,6 +774,10 @@ class MeetingRecorder(QObject):
             )
             return
         self._drop_log()
+        # _finish_process above is what closed the file, which is what wrote
+        # the true length into its header: only now is it a recording rather
+        # than a claim about one, so only now does it take the real name.
+        os.replace(self._tmp, self._path)
         self.stopped.emit(self._path, frames / RATE)
 
     def _drop_log(self):

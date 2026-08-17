@@ -7,11 +7,13 @@ speakers, and neither list may go missing when pactl is absent.
 
 import array
 import contextlib
+import getpass
 import io
 import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import unittest
 import wave
@@ -29,6 +31,7 @@ from tests.support import (
     tone,
     windows_only,
 )
+from tests.test_config import acl_entries
 
 # What ffmpeg prints when asked to list DirectShow devices, copied from a
 # machine rather than invented: the names are localised, they arrive on stderr,
@@ -1055,3 +1058,82 @@ class LoopbackCapture(DikteTest):
         cap.terminate()
         self.assertEqual(cap.wait(timeout=5), 0)
         self.assertIsNotNone(cap.poll())
+
+
+class MeetingToWav(DikteTest):
+    """The stereo file a meeting lands in.
+
+    Written under a temporary name and moved into place only once it has been
+    closed: the length in a WAV header is final when close() writes it, so a
+    recording left behind by a crash used to claim one it never had. The file
+    is the whole meeting, so it is closed to the rest of the machine like
+    everything else in the data directory.
+    """
+
+    def capture_patches(self, proc):
+        """Whatever this platform's meeting recorder drives, replaced by one
+        process that hands over a fixed buffer and then ends."""
+        stack = contextlib.ExitStack()
+        if sys.platform == "win32":
+            stack.enter_context(mock.patch.object(
+                audio, "_open_capture_windows", return_value=proc))
+        else:
+            stack.enter_context(only_these_tools("ffmpeg"))
+            stack.enter_context(mock.patch.object(
+                subprocess, "Popen", return_value=proc))
+        return stack
+
+    def record(self, data, cancel=False):
+        recorder = audio.MeetingRecorder()
+        stopped, failures = [], []
+        recorder.stopped.connect(lambda *args: stopped.append(args))
+        recorder.failed.connect(failures.append)
+        path = str(self.path("meetings", "meeting.wav"))
+        with self.capture_patches(FakeProcess(data)):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            recorder.cancel() if cancel else recorder.stop()
+        return recorder, stopped, failures, path
+
+    def test_a_stopped_meeting_leaves_a_wav_and_nothing_else(self):
+        _, stopped, failures, path = self.record(stereo(tone(1.0), tone(1.0)))
+        self.assertEqual(failures, [])
+        self.assertAlmostEqual(stopped[0][1], 1.0, places=2)
+        with contextlib.closing(wave.open(path, "rb")) as wav:
+            self.assertEqual(wav.getnchannels(), 2)
+            self.assertEqual(wav.getnframes(), audio.RATE)
+        self.assertEqual([name for name in os.listdir(os.path.dirname(path))],
+                         ["meeting.wav"])
+
+    def test_the_recording_only_lands_once_it_is_closed(self):
+        recorder = audio.MeetingRecorder()
+        path = str(self.path("meetings", "meeting.wav"))
+        with self.capture_patches(FakeProcess(b"")):
+            recorder.start(path, "a microphone", "some speakers")
+            self.assertFalse(os.path.exists(path),
+                             "the meeting was already at its final name")
+            self.assertTrue(os.path.exists(path + ".tmp"))
+            recorder.cancel()
+
+    def test_a_cancelled_meeting_leaves_nothing_behind(self):
+        _, stopped, failures, path = self.record(
+            stereo(tone(1.0), tone(1.0)), cancel=True)
+        self.assertEqual(stopped, [])
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(os.listdir(os.path.dirname(path)), [])
+
+    @linux_only
+    def test_the_recording_is_readable_by_nobody_else(self):
+        _, stopped, _, path = self.record(stereo(tone(1.0), tone(1.0)))
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_the_recording_is_readable_by_nobody_else_on_windows(self):
+        _, stopped, _, path = self.record(stereo(tone(1.0), tone(1.0)))
+        entries = acl_entries(path)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the meeting cannot read it")

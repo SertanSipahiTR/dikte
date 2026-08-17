@@ -6,6 +6,7 @@ CLIs are faked at subprocess.Popen: what the tests read is the argument list and
 what the stream of JSON events is turned into.
 """
 
+import getpass
 import io
 import json
 import os
@@ -15,7 +16,22 @@ import unittest
 from unittest import mock
 
 import assistant
-from tests.support import DikteTest, fake_urlopen, only_these_tools
+import config as cfg
+from tests.support import (
+    DikteTest,
+    fake_urlopen,
+    linux_only,
+    only_these_tools,
+    windows_only,
+)
+from tests.test_config import acl_entries
+
+
+def not_restricting():
+    """Drop the session file's ACL work where subprocess.Popen is replaced
+    wholesale: the icacls call would land on the same fake and be recorded
+    as a second command line, or break against its missing edges."""
+    return mock.patch.object(cfg, "restrict_to_owner", lambda path: None)
 
 
 class FakeCli:
@@ -95,6 +111,7 @@ class TheErrorStream(DikteTest):
         TheErrorStream.line_reached = None
 
         with only_these_tools("claude"), \
+                not_restricting(), \
                 mock.patch.object(subprocess, "Popen", return_value=proc):
             assistant._ask_claude("book it", self.config(), "", [].append, None)
 
@@ -214,6 +231,28 @@ class Session(DikteTest):
         self.assertEqual(assistant.read_session("claude", 1800), "")
         self.assertEqual(assistant.stored_provider(), "")
         self.assertIsNone(assistant.session_age())
+
+    @linux_only
+    def test_the_conversation_is_readable_by_nobody_else(self):
+        """It holds everything that was said to the agent, and back."""
+        assistant.write_session("claude", "abc-123")
+        self.assertEqual(assistant.SESSION_FILE.stat().st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_the_conversation_is_readable_by_nobody_else_on_windows(self):
+        assistant.write_session("claude", "abc-123")
+        entries = acl_entries(assistant.SESSION_FILE)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the conversation cannot read it")
+
+    def test_nothing_is_left_behind_half_written(self):
+        assistant.write_session("claude", "abc-123")
+        self.assertEqual([p.name for p in assistant.SESSION_FILE.parent.iterdir()],
+                         ["assistant.json"])
 
 
 class WorkingDir(DikteTest):
@@ -364,6 +403,7 @@ class AskClaude(DikteTest):
         ], code=code, stderr=stderr, noise=noise)
         stages = []
         with only_these_tools("claude", "codex"), \
+                not_restricting(), \
                 mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
             result = assistant._ask_claude(
                 "book it", conf, session, stages.append, None)
@@ -381,6 +421,7 @@ class AskClaude(DikteTest):
         proc = FakeCli([{"type": "result", "session_id": "a", "result": "done"}])
         with mock.patch("shutil.which",
                         side_effect=lambda tool: f"C:\\node\\{tool}.CMD"), \
+                not_restricting(), \
                 mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
             assistant._ask_claude("book it", self.config(), "", [].append, None)
         self.assertEqual(popen.call_args.args[0][0], "C:\\node\\claude.CMD")
@@ -470,6 +511,7 @@ class AskCodex(DikteTest):
         ])
         stages = []
         with only_these_tools("codex"), \
+                not_restricting(), \
                 mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
             result = assistant._ask_codex("book it", conf, session,
                                           stages.append, None)

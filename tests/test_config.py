@@ -562,6 +562,33 @@ class Meetings(DikteTest):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "done")
 
+    @linux_only
+    def test_the_index_is_readable_by_nobody_else(self):
+        """It names every meeting and points at its recording."""
+        cfg.save_meeting(self.entry("a"))
+        cfg.update_meeting("a", status="done")
+        self.assertEqual(cfg.MEETINGS_FILE.stat().st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_the_index_is_readable_by_nobody_else_on_windows(self):
+        """The same guard as the keys get, for a file that says who met whom
+        and where an hour of their conversation is sitting."""
+        cfg.save_meeting(self.entry("a"))
+        cfg.update_meeting("a", status="done")
+        entries = acl_entries(cfg.MEETINGS_FILE)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the meetings cannot read them")
+
+    @linux_only
+    def test_the_data_directory_is_kept_to_the_account(self):
+        """The meetings, the recordings and the history all land in here."""
+        cfg.save_meeting(self.entry("a"))
+        self.assertEqual(cfg.DATA_DIR.stat().st_mode & 0o777, 0o700)
+
     def test_a_row_with_no_base_is_ignored(self):
         cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
         cfg.MEETINGS_FILE.write_text(

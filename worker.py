@@ -188,8 +188,12 @@ class Pipeline(QObject):
             return
         if self.conf["keep_audio"]:
             try:
-                cfg.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
-                shutil.move(wav_path, cfg.RECORDINGS_DIR / (time.strftime("%Y%m%d-%H%M%S") + ".wav"))
+                cfg.make_private_dir(cfg.RECORDINGS_DIR)
+                kept = cfg.RECORDINGS_DIR / (time.strftime("%Y%m%d-%H%M%S") + ".wav")
+                shutil.move(wav_path, kept)
+                # The recording is a conversation somebody had; kept means
+                # kept for the account, not for the whole machine.
+                cfg.restrict_to_owner(kept)
                 return
             except OSError:
                 pass

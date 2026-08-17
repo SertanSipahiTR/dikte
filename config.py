@@ -63,6 +63,19 @@ def restrict_to_owner(path):
             else _restrict_posix(path))
 
 
+def make_private_dir(path):
+    """The directories the history, the meetings and the recordings land in.
+
+    Closed to the rest of the machine on the POSIX side, where a mode is all
+    a directory has. Windows needs nothing done: these live under the user
+    profile, whose own list already stops at the account.
+    """
+    path = pathlib.Path(path)
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path, 0o700)
+
+
 CONFIG_DIR = _xdg("XDG_CONFIG_HOME", "~/.config") / "dikte"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 DATA_DIR = _xdg("XDG_DATA_HOME", "~/.local/share") / "dikte"
@@ -807,7 +820,7 @@ def default_assistant_prompt():
 
 
 def append_history(entry):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    make_private_dir(DATA_DIR)
     # Every sentence ever dictated ends up in here, so it is kept to the
     # account like the keys are, rather than to whatever list the directory
     # hands down. Only when the file is made: restricting costs a process on
@@ -839,7 +852,7 @@ def read_history(limit=None):
 
 def _write_history(lines):
     """Replace the file in one go, so a crash cannot leave it half written."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    make_private_dir(DATA_DIR)
     tmp = HISTORY_FILE.with_suffix(".jsonl.tmp")
     # The replacement carries its own permissions across, so the file that
     # trimming or deleting leaves behind has to be restricted like the one it
@@ -914,8 +927,12 @@ def read_meetings():
 
 
 def _write_meetings(rows):
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    make_private_dir(DATA_DIR)
     tmp = MEETINGS_FILE.with_suffix(".jsonl.tmp")
+    # Restricted while still empty, as the history and the config are: the
+    # rows say who met whom and where the recording of it is sitting.
+    tmp.touch()
+    restrict_to_owner(tmp)
     with open(tmp, "w", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")

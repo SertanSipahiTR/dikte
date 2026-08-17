@@ -7,6 +7,7 @@ after the transcription and must not pay for it twice.
 """
 
 import contextlib
+import getpass
 import unittest
 import wave
 from unittest import mock
@@ -15,7 +16,17 @@ import api
 import config as cfg
 import filetranscribe as ft
 import meeting
-from tests.support import DikteTest, make_wav, silence, speech, stereo, tone
+from tests.support import (
+    DikteTest,
+    linux_only,
+    make_wav,
+    silence,
+    speech,
+    stereo,
+    tone,
+    windows_only,
+)
+from tests.test_config import acl_entries
 
 
 def seg(start, end, text, speaker):
@@ -379,6 +390,34 @@ class Pipeline(DikteTest):
     def test_minutes_with_no_heading_fall_back_to_a_title(self):
         self.run_pipeline(minutes="We agreed to ship.")
         self.assertEqual(cfg.read_meetings()[0]["title"], "Meeting")
+
+    def write_document(self):
+        """The lowest level of the chain: the .md landing on disk."""
+        meeting.MeetingPipeline(self.config())._write(
+            self.doc, "# Kickoff\n\nAgreed.", "[00:00] Me: hello",
+            cfg.read_meetings()[0])
+
+    @linux_only
+    def test_the_document_is_readable_by_nobody_else(self):
+        """It is the meeting: the minutes and the whole transcript."""
+        self.write_document()
+        self.assertEqual(self.doc.stat().st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_the_document_is_readable_by_nobody_else_on_windows(self):
+        self.write_document()
+        entries = acl_entries(self.doc)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the minutes cannot read them")
+
+    @linux_only
+    def test_the_meetings_directory_is_kept_to_the_account(self):
+        self.write_document()
+        self.assertEqual(cfg.MEETINGS_DIR.stat().st_mode & 0o777, 0o700)
 
     def test_a_second_run_while_one_is_going_is_refused(self):
         worker = meeting.MeetingPipeline(self.conf)

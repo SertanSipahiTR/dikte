@@ -6,6 +6,7 @@ afterwards. A pull request that reorders any of it shows up here.
 """
 
 import contextlib
+import getpass
 import io
 import os
 import unittest
@@ -16,7 +17,14 @@ import assistant
 import config as cfg
 import paste
 import worker
-from tests.support import DikteTest, make_wav, speech
+from tests.support import (
+    DikteTest,
+    linux_only,
+    make_wav,
+    speech,
+    windows_only,
+)
+from tests.test_config import acl_entries
 
 
 class Chain(DikteTest):
@@ -264,6 +272,34 @@ class Chain(DikteTest):
     def test_the_recording_goes_even_when_the_run_failed(self):
         self.run_chain(rms=[0.00001] * 60)
         self.assertFalse(os.path.exists(self.wav))
+
+    def kept_recording(self):
+        """A run that keeps its audio, and the file it landed in."""
+        self.conf["keep_audio"] = True
+        self.run_chain()
+        return next(cfg.RECORDINGS_DIR.iterdir())
+
+    @linux_only
+    def test_a_kept_recording_is_readable_by_nobody_else(self):
+        """A whole conversation's worth of audio, on a machine other people
+        can log into."""
+        self.assertEqual(self.kept_recording().stat().st_mode & 0o777, 0o600)
+
+    @windows_only
+    def test_a_kept_recording_is_readable_by_nobody_else_on_windows(self):
+        kept = self.kept_recording()
+        entries = acl_entries(kept)
+        self.assertTrue(entries)
+        self.assertEqual([e for e in entries if "(I)" in e], [],
+                         "an inherited entry can reach past this account")
+        self.assertTrue([e for e in entries
+                         if getpass.getuser().lower() in e.lower()],
+                        "the account that owns the recording cannot read it")
+
+    @linux_only
+    def test_the_recordings_directory_is_kept_to_the_account(self):
+        self.kept_recording()
+        self.assertEqual(cfg.RECORDINGS_DIR.stat().st_mode & 0o777, 0o700)
 
 
 class Busy(DikteTest):

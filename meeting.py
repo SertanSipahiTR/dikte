@@ -256,8 +256,14 @@ class MeetingPipeline(QObject):
         text = build_document(
             title, entry.get("ts", ""), entry.get("duration", 0.0), body, transcript
         )
-        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg.make_private_dir(doc_path.parent)
         tmp = doc_path.with_suffix(".md.tmp")
+        # Restricted while it is still empty, like every other file the
+        # meeting ends up in: the document is the minutes and the whole
+        # transcript, which is more of the conversation than either channel
+        # of the recording holds on its own.
+        tmp.touch()
+        cfg.restrict_to_owner(tmp)
         tmp.write_text(text, encoding="utf-8")
         tmp.replace(doc_path)
         return title

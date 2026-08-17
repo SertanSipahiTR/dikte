@@ -144,9 +144,16 @@ def write_session(name, session="", messages=None):
     if messages is not None:
         row["messages"] = messages[-MAX_HISTORY:]
     try:
-        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        with open(SESSION_FILE, "w", encoding="utf-8") as fh:
+        cfg.make_private_dir(cfg.DATA_DIR)
+        tmp = SESSION_FILE.with_suffix(".json.tmp")
+        # The same write the config gets: restricted while it is still
+        # empty - the file holds both sides of everything said to the
+        # agent - and replaced into place in one go.
+        tmp.touch()
+        cfg.restrict_to_owner(tmp)
+        with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(row, fh, ensure_ascii=False)
+        tmp.replace(SESSION_FILE)
     except OSError:
         pass
 
