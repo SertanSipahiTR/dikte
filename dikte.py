@@ -993,6 +993,31 @@ def install_signal_handlers(app):
     return reader, writer, notifier
 
 
+def make_reader(conn, dispatch):
+    """The readyRead slot for one connection: whole lines, one request each.
+
+    A connection delivers itself in pieces - readyRead fires per arrival,
+    not per request - so the lines in it are collected whole before any of
+    them is handed on: half a JSON object parsed where it stood failed and
+    went through as a bare verb, and an empty arrival went through as "",
+    which handle() reads as "settings". A peer that never ends a line is
+    dropped rather than listened to without end.
+    """
+    reader = ipc.LineReader()
+
+    def read():
+        try:
+            lines = reader.feed(conn.readAll())
+        except ValueError:
+            conn.disconnectFromServer()
+            return
+        for line in lines:
+            request = ipc.parse_request(line.decode("utf-8", "replace"))
+            if request is not None:
+                dispatch(request)
+    return read
+
+
 def run_app(args):
     command = args[0] if args else ""
 
@@ -1054,17 +1079,8 @@ def run_app(args):
             conn.flush()
             conn.disconnectFromServer()
 
-        def read():
-            payload = bytes(conn.readAll()).decode("utf-8", "replace").strip()
-            try:
-                request = json.loads(payload)
-                if not isinstance(request, dict):
-                    raise ValueError
-            except (json.JSONDecodeError, ValueError):
-                request = {"cmd": payload}   # a bare verb, as older versions sent
-            dikte.handle(request, reply)
-
-        conn.readyRead.connect(read)
+        conn.readyRead.connect(
+            make_reader(conn, lambda request: dikte.handle(request, reply)))
 
     server.newConnection.connect(on_connection)
     app.aboutToQuit.connect(dikte.shutdown)

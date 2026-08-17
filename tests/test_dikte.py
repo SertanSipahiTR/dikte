@@ -204,3 +204,62 @@ class EchoSuppression(unittest.TestCase):
                 self.instance(since_the_press=dikte.ECHO_MS + 1))
         self.assertFalse(retired)
         self.assertTrue(acted)
+
+
+class ReadingTheSocket(unittest.TestCase):
+    """What the running instance does with what arrives on its socket.
+
+    A connection delivers itself in pieces - readyRead fires per arrival,
+    not per request - so the lines in it are collected whole before any of
+    them is obeyed. Half a JSON object parsed where it stood used to fail
+    and go through as a bare verb, and an empty arrival went through as "",
+    which handle() reads as "settings": the window opened by itself.
+    """
+
+    class Conn:
+        """QLocalSocket, as much of it as the reader of it touches."""
+
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+            self.disconnected = False
+
+        def readAll(self):
+            return self.chunks.pop(0) if self.chunks else b""
+
+        def disconnectFromServer(self):
+            self.disconnected = True
+
+    def deliver(self, chunks):
+        """Hand a connection over as Qt would: one arrival at a time."""
+        conn = self.Conn(chunks)
+        requests = []
+        read = dikte.make_reader(conn, requests.append)
+        while conn.chunks:
+            read()
+        return conn, requests
+
+    def test_a_request_arriving_in_pieces_is_obeyed_once(self):
+        conn, requests = self.deliver(
+            [b'{"cmd": "ask", ', b'"text": "hi"}\n'])
+        self.assertEqual(requests, [{"cmd": "ask", "text": "hi"}])
+        self.assertFalse(conn.disconnected)
+
+    def test_an_empty_line_opens_nothing(self):
+        """The settings window bug: a line that said nothing became the
+        command "", which is what handle() reads as "settings"."""
+        conn, requests = self.deliver([b"\n", b"   \n"])
+        self.assertEqual(requests, [])
+        self.assertFalse(conn.disconnected)
+
+    def test_a_bare_verb_is_still_obeyed(self):
+        conn, requests = self.deliver([b"toggle\n"])
+        self.assertEqual(requests, [{"cmd": "toggle"}])
+
+    def test_words_that_are_not_json_go_as_the_command(self):
+        conn, requests = self.deliver([b"nonsense\n"])
+        self.assertEqual(requests, [{"cmd": "nonsense"}])
+
+    def test_a_peer_that_never_ends_a_line_is_dropped(self):
+        conn, requests = self.deliver([b"x" * ((1 << 20) + 1)])
+        self.assertTrue(conn.disconnected)
+        self.assertEqual(requests, [])

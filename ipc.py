@@ -215,3 +215,55 @@ def send(cmd, wait=False, timeout=0, **args):
     except json.JSONDecodeError:
         return {"ok": True, "legacy": True}
     return reply if isinstance(reply, dict) else {"ok": True, "legacy": True}
+
+
+# ---- what the server reads ----------------------------------------------
+#
+# The client above waits for a whole line before parsing its reply; the server
+# has to do the same on its side, because what arrives is what Qt handed over
+# rather than what was sent.
+
+
+def parse_request(line):
+    """One line off the socket, as a request or as nothing at all.
+
+    A JSON object is the request. Anything else is a bare verb - what earlier
+    versions sent and what a stale KDE shortcut may still send - wrapped the
+    way it always was, so an unknown one is answered rather than acted on. A
+    line that says nothing is no request: it used to become a command of "",
+    which the handler reads as "settings", and the settings window opened by
+    itself whenever a connection said nothing.
+    """
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        request = json.loads(line)
+        if not isinstance(request, dict):
+            raise ValueError
+    except (json.JSONDecodeError, ValueError):
+        request = {"cmd": line}
+    return request
+
+
+class LineReader:
+    """Turns arrivals into the lines they were sent as.
+
+    A line ends at a newline and only there, so a request split across two
+    arrivals is held until it is whole. One that never ends is a peer that
+    cannot be reasoned with, and it is refused rather than allowed to hold
+    the machine's memory while it does it.
+    """
+
+    def __init__(self, limit=1 << 20):
+        self.limit = limit
+        self._held = b""
+
+    def feed(self, data):
+        """Take one arrival; the whole lines it completed, oldest first."""
+        self._held += bytes(data)
+        lines = self._held.split(b"\n")
+        self._held = lines.pop()
+        if len(self._held) > self.limit:
+            raise ValueError(f"no line within {self.limit} bytes")
+        return lines

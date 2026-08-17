@@ -317,5 +317,79 @@ class Send(unittest.TestCase):
         self.assertTrue(sock.disconnected)
 
 
+class ParsingALine(unittest.TestCase):
+    """One line off the socket, as the instance reading it has to see it.
+
+    A request is a JSON object or a bare verb, and which of the two it is
+    gets decided per whole line. A line that says nothing is not a request
+    at all: it used to become a command of "", which the handler reads as
+    "settings", and the settings window opened by itself whenever a
+    connection said nothing.
+    """
+
+    def test_a_json_object_is_the_request_itself(self):
+        self.assertEqual(ipc.parse_request('{"cmd": "ask", "text": "hi"}'),
+                         {"cmd": "ask", "text": "hi"})
+
+    def test_a_bare_verb_is_taken_as_the_command(self):
+        """What earlier versions sent, and what a stale KDE shortcut may
+        still send."""
+        self.assertEqual(ipc.parse_request("toggle"), {"cmd": "toggle"})
+
+    def test_the_ends_of_the_line_are_not_part_of_the_verb(self):
+        self.assertEqual(ipc.parse_request(" toggle\r\n"), {"cmd": "toggle"})
+
+    def test_an_empty_line_is_no_request_at_all(self):
+        for line in ("", " ", "\r\n", "\t"):
+            with self.subTest(line=line):
+                self.assertIsNone(ipc.parse_request(line))
+
+    def test_json_that_is_not_an_object_is_a_bare_verb(self):
+        """Exactly the fallback the reader always had: the line becomes the
+        command, and an unknown one is answered rather than acted on."""
+        self.assertEqual(ipc.parse_request("[1,2]"), {"cmd": "[1,2]"})
+        self.assertEqual(ipc.parse_request("42"), {"cmd": "42"})
+
+    def test_words_that_are_not_json_are_a_bare_verb(self):
+        self.assertEqual(ipc.parse_request("toggle --paste"),
+                         {"cmd": "toggle --paste"})
+
+
+class ReadingLines(unittest.TestCase):
+    """Turning arrivals into the lines they were sent as.
+
+    Qt hands over whatever has arrived, not whatever was sent: a request can
+    come in halves and several can come at once. The reader holds the part
+    that is not a line yet, and refuses to hold it without end.
+    """
+
+    def test_a_line_split_across_arrivals_is_one_line(self):
+        reader = ipc.LineReader()
+        self.assertEqual(reader.feed(b'{"cmd": "ask", '), [])
+        self.assertEqual(reader.feed(b'"text": "hi"}\n'),
+                         [b'{"cmd": "ask", "text": "hi"}'])
+
+    def test_several_lines_in_one_arrival_are_several_lines(self):
+        reader = ipc.LineReader()
+        self.assertEqual(reader.feed(b"toggle\ncancel\n"),
+                         [b"toggle", b"cancel"])
+
+    def test_the_unterminated_tail_is_held_for_the_next_arrival(self):
+        reader = ipc.LineReader()
+        reader.feed(b"toggle\ncanc")
+        self.assertEqual(reader.feed(b"el\n"), [b"cancel"])
+
+    def test_a_line_that_never_ends_is_refused(self):
+        """A peer that never sends a newline cannot be allowed to hold the
+        machine's memory while it does it."""
+        reader = ipc.LineReader(limit=16)
+        with self.assertRaises(ValueError):
+            reader.feed(b"x" * 17)
+
+    def test_a_tail_exactly_at_the_limit_is_still_held(self):
+        reader = ipc.LineReader(limit=16)
+        self.assertEqual(reader.feed(b"x" * 16), [])
+
+
 if __name__ == "__main__":
     unittest.main()
