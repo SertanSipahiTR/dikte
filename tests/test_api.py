@@ -16,6 +16,7 @@ import os
 import threading
 import time
 import unittest
+from unittest import mock
 
 import api
 import ggml
@@ -1095,3 +1096,166 @@ class GoogleModels(DikteTest):
             api.google_models("AIza-test")
         headers = {k.lower(): v for k, v in calls[0].header_items()}
         self.assertEqual(headers["x-goog-api-key"], "AIza-test")
+
+    def test_only_the_gemini_models_are_offered(self):
+        """The same list carries models that answer a different question -
+        a chat box or a cleanup offered one of those offers a failure."""
+        reply = {"models": [
+            {"name": "models/gemma-3-27b-it",
+             "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.5-flash",
+             "supportedGenerationMethods": ["generateContent"]},
+        ]}
+        with fake_urlopen(reply):
+            self.assertEqual(api.google_models("AIza-test"),
+                             ["gemini-3.5-flash"])
+
+    def test_a_list_that_cannot_be_read_falls_back(self):
+        """A box with nothing in it is not a choice; the two known models
+        stand in until the list can be read again."""
+        with fake_urlopen(http_error(500)):
+            self.assertEqual(api.google_models("AIza-test"),
+                             list(api.GEMINI_MODELS))
+
+    def test_an_empty_list_falls_back_too(self):
+        with fake_urlopen({"models": []}):
+            self.assertEqual(api.google_models("AIza-test"),
+                             list(api.GEMINI_MODELS))
+
+
+class GoogleCleanup(DikteTest):
+    """The Gemini text path: the same generateContent the speech side speaks,
+    asked to rewrite a transcript rather than to write one down."""
+
+    def call(self, replies, **kwargs):
+        with fake_urlopen(replies) as calls:
+            result = api.cleanup("uh, hello", "AIza-test", "gemini-3.5-flash",
+                                 "you clean up text", provider="google",
+                                 service="Google AI Studio", **kwargs)
+        return result, calls
+
+    def test_it_goes_to_generate_content_for_the_chosen_model(self):
+        _, calls = self.call(google_reply("Hello."))
+        self.assertEqual(
+            calls[0].full_url,
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-3.5-flash:generateContent")
+
+    def test_the_key_travels_in_googles_own_header(self):
+        _, calls = self.call(google_reply("Hello."))
+        headers = {k.lower(): v for k, v in calls[0].header_items()}
+        self.assertEqual(headers["x-goog-api-key"], "AIza-test")
+        self.assertNotIn("authorization", headers)
+
+    def test_the_prompt_and_the_transcript_are_kept_apart(self):
+        _, calls = self.call(google_reply("Hello."))
+        payload = google_body(calls[0])
+        self.assertEqual(payload["system_instruction"]["parts"][0]["text"],
+                         "you clean up text")
+
+    def test_the_fence_is_the_one_the_other_providers_get(self):
+        """The transcript rides inside the same <transcript> fence the
+        OpenRouter request wraps it in, whatever reads it afterwards."""
+        _, calls = self.call(google_reply("Hello."))
+        said = google_body(calls[0])["contents"][0]["parts"][0]["text"]
+        self.assertEqual(said, "<transcript>\nuh, hello\n</transcript>")
+
+    def test_the_temperature_is_pinned(self):
+        _, calls = self.call(google_reply("Hello."))
+        self.assertEqual(google_body(calls[0])["generationConfig"],
+                         {"temperature": 0})
+
+    def test_no_thinking_knob_is_invented(self):
+        """v1 has no stable public switch for thinking, so the setting is
+        ignored rather than translated into a guess."""
+        _, calls = self.call(google_reply("Hello."), reasoning="high")
+        payload = google_body(calls[0])
+        self.assertNotIn("reasoning", payload)
+        self.assertNotIn("thinkingConfig", payload)
+
+    def test_the_cleaned_text_comes_back(self):
+        result, _ = self.call(google_reply("  Hello.  "))
+        self.assertEqual(result, "Hello.")
+
+    def test_several_parts_are_joined(self):
+        reply = {"candidates": [{"content": {"parts": [{"text": "Hello "},
+                                                       {"text": "there."}]}}]}
+        result, _ = self.call(reply)
+        self.assertEqual(result, "Hello there.")
+
+    def test_an_empty_answer(self):
+        with fake_urlopen(google_reply("   ")), self.assertRaises(api.ApiError):
+            api.cleanup("hello", "k", "m", "p", provider="google")
+
+    def test_an_answer_with_no_candidate_names_the_service(self):
+        """A refusal comes back with a 200 and nothing in it, which must not
+        read as a model that cleaned the transcript up to nothing."""
+        with fake_urlopen({"promptFeedback": {"blockReason": "SAFETY"}}), \
+                self.assertRaises(api.ApiError) as caught:
+            api.cleanup("hello", "k", "m", "p", provider="google",
+                        service="Google AI Studio")
+        self.assertIn("Google AI Studio", str(caught.exception))
+        self.assertIn("SAFETY", str(caught.exception))
+
+    def test_no_key(self):
+        with fake_urlopen({}) as calls, \
+                self.assertRaises(api.ApiError) as caught:
+            api.cleanup("hello", "", "m", "p", provider="google",
+                        service="Google AI Studio")
+        self.assertEqual(calls, [])
+        self.assertIn("Google AI Studio", str(caught.exception))
+
+    def test_a_rejected_key_is_explained_in_the_service_s_name(self):
+        with fake_urlopen(http_error(401)), \
+                self.assertRaises(api.ApiError) as caught:
+            api.cleanup("hello", "AIza-bad", "m", "p", provider="google",
+                        service="Google AI Studio")
+        self.assertIn("Google AI Studio", str(caught.exception))
+        self.assertEqual(caught.exception.status, 401)
+
+
+class StoppingGoogleCleanup(unittest.TestCase):
+    """The Stop button reaches the Gemini request the way it reaches every
+    other one: through the tracked opener, cut off where it stands."""
+
+    def setUp(self):
+        answering = threading.Event()
+
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                answering.set()
+                time.sleep(30)          # the model, thinking
+
+            def log_message(self, *args):
+                pass
+
+        self.answering = answering
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def test_a_request_waiting_on_a_reply_is_cut_off(self):
+        aborter, out = api.Aborter(), []
+
+        def post():
+            try:
+                api.cleanup("hello", "AIza-test", "gemini-3.5-flash", "rules",
+                            provider="google", timeout=30, aborter=aborter)
+                out.append("answered")
+            except BaseException as exc:  # noqa: BLE001 - the type is the result
+                out.append(type(exc).__name__)
+
+        with mock.patch.object(api, "GOOGLE_URL", self.base_url()):
+            thread = threading.Thread(target=post)
+            thread.start()
+            self.assertTrue(self.answering.wait(10))
+            aborter.abort()
+            thread.join(timeout=10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(out, ["Aborted"])
+
+    def base_url(self):
+        host, port = self.server.server_address
+        return f"http://{host}:{port}"

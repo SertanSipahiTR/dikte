@@ -679,10 +679,46 @@ def local_ceiling(text):
     the length of the transcript is a model that has lost the thread rather than
     one doing the job. A small one will happily repeat the transcript until the
     context is full, and every one of those tokens is a second of somebody
-    waiting. A hosted model is left alone: there the same runaway is rare, and a
-    ceiling would cut the minutes short instead.
+    waiting. A hosted model is left alone: there the same runaway is rare, and
+    a ceiling would cut the minutes short instead.
     """
     return max(512, len(text))
+
+
+def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
+                    service):
+    """generateContent, asked to rewrite a transcript rather than to write
+    one down: the same request the speech side makes, in its text shape."""
+    body = json.dumps({
+        "system_instruction": {"parts": [{"text": system_prompt}]},
+        "contents": [{"role": "user", "parts": [
+            {"text": f"<transcript>\n{text}\n</transcript>"},
+        ]}],
+        # Not a job that wants invention, wherever it runs.
+        "generationConfig": {"temperature": 0},
+    }).encode("utf-8")
+    # Read at call time rather than bound at def time, so a test can point
+    # the request somewhere else.
+    url = f"{GOOGLE_URL.rstrip('/')}/models/{model}:generateContent"
+    try:
+        data = _request(url, body,
+                        _headers("google", api_key, "application/json"),
+                        timeout=timeout, aborter=aborter)
+    except ApiError as exc:
+        raise explain(exc, service) from None
+    try:
+        content = _google_text(data).strip()
+    except ApiError:
+        # No candidate at all: a refusal with a 200 on the front of it,
+        # which read as an empty answer would look like a model that
+        # cleaned the transcript up to nothing.
+        reason = ((data.get("promptFeedback") or {}).get("blockReason")
+                  or t("no reason given"))
+        raise ApiError(t("{service} answered with nothing ({reason}).",
+                         service=service, reason=reason)) from None
+    if not content:
+        raise ApiError(t("The cleanup model returned an empty reply."))
+    return content
 
 
 def cleanup(text, api_key, model, system_prompt, reasoning="",
@@ -691,6 +727,13 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
     if not api_key and provider != "local-llm":
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=service))
+    if provider == "google":
+        # The Gemini API is not OpenAI-shaped, so the base_url this function
+        # defaults to is not the one it means. `reasoning` is dropped here:
+        # v1 has no stable public knob for thinking, and guessing at a
+        # parameter name would send the setting nowhere.
+        return _google_cleanup(text, api_key, model, system_prompt, timeout,
+                               aborter, service)
     payload = {
         "model": model,
         "temperature": 0,
@@ -811,12 +854,20 @@ def google_key_status(api_key, base_url=GOOGLE_URL):
              count=len(data.get("models") or []))
 
 
+# What the model box falls back to when Google's list cannot be read: the
+# two a Google key can always clean a transcript up with, smallest first.
+GEMINI_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash")
+
+
 def google_models(api_key, base_url=GOOGLE_URL):
     """Model ids that can answer a prompt, without the "models/" Google
     prefixes them with: what goes in the box is what goes in the URL.
 
-    An embedding model is on the same list and cannot transcribe anything, so
-    offering one would only be offering a failure.
+    Only the gemini models are kept, because they are the ones that take
+    text and answer it; the same list carries models doing other jobs, and
+    one of those in the box is a failure waiting to be picked. When the list
+    cannot be read, or comes back with nothing on it, GEMINI_MODELS stands
+    in rather than an empty box nobody can choose from.
     """
     if not api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
@@ -824,16 +875,16 @@ def google_models(api_key, base_url=GOOGLE_URL):
     try:
         data = _get_json(f"{base_url.rstrip('/')}/models",
                          {"x-goog-api-key": api_key, "User-Agent": USER_AGENT})
-    except ApiError as exc:
-        raise explain(exc, "Google AI Studio") from None
+    except ApiError:
+        return list(GEMINI_MODELS)
     names = []
     for model in data.get("models") or []:
         if "generateContent" not in (model.get("supportedGenerationMethods") or []):
             continue
         name = (model.get("name") or "").split("/")[-1]
-        if name:
+        if "gemini" in name:
             names.append(name)
-    return sorted(names)
+    return sorted(names) or list(GEMINI_MODELS)
 
 
 # The two Scribe models, newest first. Asked for rather than fetched: the

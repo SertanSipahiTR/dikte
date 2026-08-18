@@ -462,6 +462,9 @@ DEFAULTS = {
     "cleanup_enabled": True,
     "cleanup_provider": "openrouter",  # a name in cleanup.PROVIDERS
     "cleanup_model": "google/gemini-3.5-flash-lite",
+    # A name Google answers to directly, without OpenRouter's namespace in
+    # front of it: the same key speech to text uses, asked to clean up.
+    "cleanup_google_model": "gemini-3.5-flash-lite",
     "cleanup_claude_model": "haiku",   # Claude Code: an alias, or a full model id
     "cleanup_codex_model": "",         # empty -> whatever Codex is set to
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
@@ -679,6 +682,10 @@ class Config:
 
     def openrouter_key(self):
         return self.api_key("openrouter_api_key")
+
+    def google_key(self):
+        """The one Google key, read by speech to text and cleanup both."""
+        return self.api_key("google_api_key")
 
     def transcribe_target(self):
         """Key, endpoint and model for whichever provider does speech to text.

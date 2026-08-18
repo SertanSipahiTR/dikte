@@ -48,7 +48,8 @@ OpenRouter (`google/gemini-3.5-flash-lite`), so the transcript text leaves the
 machine whenever an OpenRouter key is set, and llama.cpp here is the option
 that keeps it in. Speech to text can instead run on **OpenAI**, **Groq** or
 **OpenRouter** (`gpt-4o-transcribe`), and cleanup on Claude Code or Codex when
-either is installed. The keys fall back to `OPENAI_API_KEY`,
+either is installed, or on Google AI Studio with the Google key speech to text
+already uses. The keys fall back to `OPENAI_API_KEY`,
 `GROQ_API_KEY` and `OPENROUTER_API_KEY`, and are stored in
 `~/.config/dikte/config.json`, mode 600. Cleanup can be switched off, in which
 case the raw transcript is pasted, and a thinking model's effort can be set next
@@ -160,7 +161,7 @@ audio.py          PCM capture: pw-record for dictation, ffmpeg for a meeting
 meeting.py        channel split, speaker labelling, cleanup, minutes
 assistant.py      running a dictation through Claude Code, Codex or OpenRouter
 api.py            transcription and cleanup requests (stdlib only)
-cleanup.py        who rewrites the transcript: OpenRouter, here, Claude or Codex
+cleanup.py        who rewrites the transcript: OpenRouter, Google, here, Claude or Codex
 ggml.py           whisper.cpp and llama.cpp here: fetch, verify, keep serving
 hub.py            what GitHub and Hugging Face have on offer today
 worker.py         transcribe → clean up → clipboard → paste

@@ -282,6 +282,13 @@ class Keys(DikteTest):
         with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk-env"}):
             self.assertEqual(cfg.Config().groq_key(), "gsk-env")
 
+    def test_the_google_key_is_read_the_same_way(self):
+        """One key, two uses: speech to text and cleanup share it."""
+        conf = self.config(google_api_key="AIza-stored")
+        self.assertEqual(conf.google_key(), "AIza-stored")
+        with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "AIza-env"}):
+            self.assertEqual(cfg.Config().google_key(), "AIza-env")
+
     def test_no_provider_key_can_reach_the_tests_from_the_environment(self):
         """That fallback is why the suite empties these before importing
         anything: a key in the developer's own environment would answer for
@@ -651,6 +658,15 @@ class Defaults(unittest.TestCase):
     def test_the_keys_ship_empty(self):
         self.assertEqual(cfg.DEFAULTS["openai_api_key"], "")
         self.assertEqual(cfg.DEFAULTS["openrouter_api_key"], "")
+
+    def test_the_google_cleanup_model_has_a_default(self):
+        """It is a name Google answers to rather than an OpenRouter id, so
+        it cannot be left to whichever setting was there first."""
+        self.assertEqual(cfg.DEFAULTS["cleanup_google_model"],
+                         "gemini-3.5-flash-lite")
+
+    def test_the_cleanup_provider_default_is_left_alone(self):
+        self.assertEqual(cfg.DEFAULTS["cleanup_provider"], "openrouter")
 
     def test_every_language_specific_prompt_has_both_languages(self):
         for name in ("CLEANUP_PROMPT", "FILE_CLEANUP_PROMPT", "MEETING_PROMPT",

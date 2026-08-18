@@ -24,7 +24,7 @@ import ggml
 import spawn
 from i18n import t
 
-PROVIDERS = ("openrouter", "local", "claude", "codex")
+PROVIDERS = ("openrouter", "google", "local", "claude", "codex")
 
 
 class CleanupError(api.ApiError):
@@ -51,6 +51,8 @@ def model(conf):
     name = provider(conf)
     if name == "local":
         return conf["local_llm_model"]
+    if name == "google":
+        return conf["cleanup_google_model"]
     if name == "claude":
         return conf["cleanup_claude_model"].strip() or "haiku"
     if name == "codex":
@@ -63,7 +65,7 @@ def model(conf):
 def run(text, conf, system_prompt, timeout=180, aborter=None):
     """Hand the transcript to whoever is set to clean it up.
 
-    `aborter` is only of use to the two that answer over HTTP; a CLI is stopped
+    `aborter` is only of use to the ones that answer over HTTP; a CLI is stopped
     between blocks instead, which is close enough when a block is seconds.
     """
     name = provider(conf)
@@ -73,6 +75,12 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
             reasoning=conf["cleanup_reasoning"],
             base_url=conf["openrouter_base_url"], timeout=timeout,
             aborter=aborter,
+        )
+    if name == "google":
+        return api.cleanup(
+            text, conf.google_key(), conf["cleanup_google_model"],
+            system_prompt, timeout=timeout, provider="google",
+            service="Google AI Studio", aborter=aborter,
         )
     if name == "local":
         return _local(text, conf, system_prompt, timeout, aborter)

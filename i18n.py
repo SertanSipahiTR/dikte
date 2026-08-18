@@ -211,13 +211,20 @@ TR = {
         "Bağlantı tamam. {count} ses modeli görünüyor.",
     "Clean the transcript with a model": "Transkripti bir modelle temizle",
     "OpenRouter is the quickest and the only one that needs nothing installed. "
-    "Claude Code and Codex clean up on the subscription you already have, "
-    "without a second key, and take a few seconds longer because each one opens "
-    "a session to do it.":
-        "En hızlısı OpenRouter'dır ve kurulu bir program istemeyen tek seçenektir. "
-        "Claude Code ile Codex, temizliği hâlihazırda ödediğin abonelik üzerinden "
-        "yapar, ikinci bir anahtar istemez; her biri bunun için bir oturum açtığından "
-        "birkaç saniye daha uzun sürer.",
+    "Google AI Studio cleans up on the key speech to text already uses. "
+    "llama.cpp runs here, on a model downloaded below. Claude Code and Codex "
+    "clean up on the subscription you already have, without a second key, "
+    "and take a few seconds longer because each one opens a session to do it.":
+        "En hızlısı OpenRouter'dır ve kurulu bir program istemeyen tek "
+        "seçenektir. Google AI Studio temizliği, sesi yazıya çevirmenin "
+        "hâlihazırda kullandığı anahtarla yapar. llama.cpp burada çalışır, "
+        "aşağıda indirilen modelle. Claude Code ile Codex, temizliği hâlihazırda "
+        "ödediğin abonelik üzerinden yapar, ikinci bir anahtar istemez; her "
+        "biri bunun için bir oturum açtığından birkaç saniye daha uzun sürer.",
+    "The transcript is sent to Google AI Studio, on the key speech to text "
+    "already uses.":
+        "Transkript, sesi yazıya çevirmenin hâlihazırda kullandığı anahtarla "
+        "Google AI Studio'ya gönderilir.",
     "{binary} is not on your PATH, so cleanup would fail and the raw transcript "
     "would be pasted. Install it, or pick another one above.":
         "{binary} PATH'te değil; temizleme başarısız olur ve ham transkript "
@@ -423,6 +430,8 @@ TR = {
         "temizliği OpenRouter'a bırak.",
     "{service} did not finish within {seconds} seconds.":
         "{service} {seconds} saniye içinde bitmedi.",
+    "{service} answered with nothing ({reason}).":
+        "{service} boş cevap verdi ({reason}).",
 
     # --- settings: the agent ------------------------------------------------
     "Agent": "Ajan",
@@ -554,6 +563,12 @@ TR = {
         "Tutanakları, transkripti temizleyen yazıyor ve {binary} kurulu "
         "değil. Kur ya da Ayarlar → API ve modeller sekmesinden temizliği "
         "OpenRouter'a bırak.",
+    "Writing up a meeting is done by Google AI Studio, and there is no "
+    "key for it. Add one under Settings → API and models before "
+    "recording.":
+        "Tutanakları Google AI Studio yazıyor ve anahtarı girili değil. "
+        "Kayda başlamadan önce Ayarlar → API ve modeller sekmesinden bir "
+        "tane ekle.",
     "Could not work out which speaker output to record. Pick one in "
     "Settings → Meeting.":
         "Hangi ses çıkışının kaydedileceği anlaşılamadı. Ayarlar → Toplantı "

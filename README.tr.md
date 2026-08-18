@@ -49,7 +49,8 @@ anahtar girilmişse transkript metni makineden çıkıp OpenRouter'a gider, onu
 makinede tutan seçenek burada llama.cpp'dir. Sesi yazıya çevirmeyi istersen
 **OpenAI**, **Groq** ya da **OpenRouter**'da (`gpt-4o-transcribe`)
 çalıştırabilirsin; temizleme de kuruluysa Claude Code veya Codex'te
-çalıştırılabilir. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
+çalıştırılabilir, ya da sesi yazıya çevirmenin hâlihazırda kullandığı Google
+anahtarıyla Google AI Studio'da. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
 `OPENROUTER_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
 içinde, izinler 600. Temizlemeyi tamamen kapatabilirsin, o zaman ham transkript
 yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebilirsin.
@@ -159,7 +160,7 @@ audio.py          PCM kaydı: diktede pw-record, toplantıda ffmpeg
 meeting.py        kanal ayırma, konuşmacı etiketi, temizleme, tutanak
 assistant.py      dikteyi Claude Code, Codex ya da OpenRouter'dan geçirme
 api.py            transkript ve temizleme istekleri (yalnız stdlib)
-cleanup.py        transkripti kim temizler: OpenRouter, burası, Claude ya da Codex
+cleanup.py        transkripti kim temizler: OpenRouter, Google, burası, Claude ya da Codex
 ggml.py           whisper.cpp ve llama.cpp'yi indirip burada çalıştırma
 hub.py            GitHub ve Hugging Face'te bugün ne olduğu
 worker.py         transkript → temizleme → pano → yapıştırma

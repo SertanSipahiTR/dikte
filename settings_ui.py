@@ -63,12 +63,18 @@ CLEANUP_MODELS = [
     "google/gemini-2.5-flash-lite", "anthropic/claude-haiku-4.5",
     "openai/gpt-5-mini", "meta-llama/llama-3.3-70b-instruct",
 ]
+# Google's own names, without the namespace OpenRouter puts in front of them.
+CLEANUP_GOOGLE_MODELS = [
+    "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash",
+    "gemini-2.5-flash-lite", "gemini-2.5-flash",
+]
 # In the order they answer in. A request to OpenRouter is over in a second, a
 # model here takes a little longer and costs nothing, and the two CLIs the agent
 # can run on open a whole session to do the smaller job.
 CLEANUP_PROVIDERS = [
-    ("OpenRouter", "openrouter"), ("This machine (llama.cpp)", "local"),
-    ("Claude Code", "claude"), ("Codex", "codex"),
+    ("OpenRouter", "openrouter"), ("Google AI Studio", "google"),
+    ("This machine (llama.cpp)", "local"), ("Claude Code", "claude"),
+    ("Codex", "codex"),
 ]
 # Cleaning up a sentence is the lightest thing either of them will ever be
 # asked, so the small model comes first.
@@ -474,6 +480,7 @@ class SettingsWindow(QDialog):
     applied = pyqtSignal()
 
     _models_loaded = pyqtSignal(list, str)
+    _google_models_loaded = pyqtSignal(list, str)
     _transcribe_models_loaded = pyqtSignal(list, str)
     # Which key was tested, whether it worked, and what to write under it.
     _test_done = pyqtSignal(str, bool, str)
@@ -529,6 +536,7 @@ class SettingsWindow(QDialog):
         layout.addWidget(buttons)
 
         self._models_loaded.connect(self._on_models_loaded)
+        self._google_models_loaded.connect(self._on_google_models_loaded)
         self._transcribe_models_loaded.connect(self._on_transcribe_models_loaded)
         self._test_done.connect(self._on_test_done)
         self.transcriber.progress.connect(self._on_file_progress)
@@ -711,10 +719,11 @@ class SettingsWindow(QDialog):
             self.cleanup_provider.addItem(t(label), value)
         self.cleanup_provider.setToolTip(t(
             "OpenRouter is the quickest and the only one that needs nothing "
-            "installed. llama.cpp runs here, on a model downloaded below. Claude "
-            "Code and Codex clean up on the subscription you already have, "
-            "without a second key, and take a few seconds longer because each "
-            "one opens a session to do it."
+            "installed. Google AI Studio cleans up on the key speech to text "
+            "already uses. llama.cpp runs here, on a model downloaded below. "
+            "Claude Code and Codex clean up on the subscription you already "
+            "have, without a second key, and take a few seconds longer because "
+            "each one opens a session to do it."
         ))
         self.cleanup_provider.currentIndexChanged.connect(self._cleanup_provider_changed)
         orr_form.addRow(t("Runs on"), self.cleanup_provider)
@@ -726,6 +735,15 @@ class SettingsWindow(QDialog):
         self.refresh_models.clicked.connect(self._load_models)
         self.cleanup_model_row = self._row(self.cleanup_model, self.refresh_models)
         orr_form.addRow(t("Model"), self.cleanup_model_row)
+
+        self.cleanup_google_model = QComboBox()
+        self.cleanup_google_model.setEditable(True)
+        self.cleanup_google_model.addItems(CLEANUP_GOOGLE_MODELS)
+        self.refresh_google_models = QPushButton(t("Fetch model list"))
+        self.refresh_google_models.clicked.connect(self._load_google_models)
+        self.cleanup_google_model_row = self._row(self.cleanup_google_model,
+                                                  self.refresh_google_models)
+        orr_form.addRow(t("Model"), self.cleanup_google_model_row)
 
         # One row per provider rather than one box that means a different thing
         # in each: an OpenRouter id and a Claude alias do not belong in the same
@@ -1453,6 +1471,7 @@ class SettingsWindow(QDialog):
 
         self.cleanup_enabled.setChecked(conf["cleanup_enabled"])
         self.cleanup_model.setCurrentText(conf["cleanup_model"])
+        self.cleanup_google_model.setCurrentText(conf["cleanup_google_model"])
         self.cleanup_claude_model.setCurrentText(conf["cleanup_claude_model"])
         self.cleanup_codex_model.setCurrentText(
             conf["cleanup_codex_model"] or t("Codex's own default")
@@ -1563,6 +1582,9 @@ class SettingsWindow(QDialog):
         conf["cleanup_enabled"] = self.cleanup_enabled.isChecked()
         conf["cleanup_provider"] = self.cleanup_provider.currentData() or "openrouter"
         conf["cleanup_model"] = self.cleanup_model.currentText().strip()
+        conf["cleanup_google_model"] = (
+            self.cleanup_google_model.currentText().strip()
+            or cfg.DEFAULTS["cleanup_google_model"])
         conf["cleanup_claude_model"] = (self.cleanup_claude_model.currentText().strip()
                                         or cfg.DEFAULTS["cleanup_claude_model"])
         codex_cleanup_model = self.cleanup_codex_model.currentText().strip()
@@ -1760,6 +1782,31 @@ class SettingsWindow(QDialog):
             combo.clear()
             combo.addItems(models)
             combo.setCurrentText(current)
+        self.models_label.setText(t("{count} models loaded.", count=len(models)))
+
+    def _load_google_models(self):
+        """The gemini list, off the key speech to text already uses."""
+        self.refresh_google_models.setEnabled(False)
+        self.models_label.setText(t("Fetching the model list…"))
+        key = self.google_key.text().strip() or self.conf.google_key()
+
+        def work():
+            try:
+                self._google_models_loaded.emit(api.google_models(key), "")
+            except api.ApiError as exc:
+                self._google_models_loaded.emit([], str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_google_models_loaded(self, models, error):
+        self.refresh_google_models.setEnabled(True)
+        if error:
+            self.models_label.setText(t("Could not fetch the list: {error}", error=error))
+            return
+        current = self.cleanup_google_model.currentText()
+        self.cleanup_google_model.clear()
+        self.cleanup_google_model.addItems(models)
+        self.cleanup_google_model.setCurrentText(current)
         self.models_label.setText(t("{count} models loaded.", count=len(models)))
 
     def _test_openai(self):
@@ -1975,6 +2022,8 @@ class SettingsWindow(QDialog):
         provider = self.cleanup_provider.currentData() or "openrouter"
         self.cleanup_form.setRowVisible(self.cleanup_model_row,
                                         provider == "openrouter")
+        self.cleanup_form.setRowVisible(self.cleanup_google_model_row,
+                                        provider == "google")
         self.cleanup_form.setRowVisible(self.cleanup_claude_model,
                                         provider == "claude")
         self.cleanup_form.setRowVisible(self.cleanup_codex_model,
@@ -1993,6 +2042,10 @@ class SettingsWindow(QDialog):
         if provider == "local":
             self.models_label.setText(t(
                 "Runs on this machine, on llama.cpp. Nothing is sent anywhere."))
+        elif provider == "google":
+            self.models_label.setText(t(
+                "The transcript is sent to Google AI Studio, on the key speech "
+                "to text already uses."))
         elif not binary:
             self.models_label.setText(t(
                 "The transcript is sent to OpenRouter, whatever transcribed it."))

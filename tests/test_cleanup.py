@@ -50,6 +50,7 @@ class Provider(DikteTest):
         self.assertEqual(cleanup.executable("claude"), "claude")
         self.assertEqual(cleanup.executable("codex"), "codex")
         self.assertEqual(cleanup.executable("openrouter"), "")
+        self.assertEqual(cleanup.executable("google"), "")
 
     def test_the_model_named_in_the_history_is_the_one_that_did_it(self):
         self.assertEqual(cleanup.model(self.config(cleanup_model="some/model")),
@@ -65,6 +66,10 @@ class Provider(DikteTest):
         self.assertEqual(
             cleanup.model(self.config(cleanup_provider="codex",
                                       cleanup_codex_model="gpt-5.4")), "gpt-5.4")
+        self.assertEqual(
+            cleanup.model(self.config(cleanup_provider="google",
+                                      cleanup_google_model="gemini-2.5-flash")),
+            "gemini-2.5-flash")
 
 
 class OpenRouter(DikteTest):
@@ -80,6 +85,37 @@ class OpenRouter(DikteTest):
 
     def test_no_cli_is_started_for_it(self):
         conf = self.config(openrouter_api_key="sk-or-test")
+        patcher, calls = fake_run(stdout="never")
+        with patcher, mock.patch.object(api, "cleanup", return_value="Done."):
+            cleanup.run("uh, done", conf, "the rules")
+        self.assertEqual(calls, [])
+
+
+class GoogleAIStudio(DikteTest):
+    def test_it_is_one_request_on_the_google_key_and_model(self):
+        conf = self.config(cleanup_provider="google",
+                           google_api_key="AIza-test",
+                           cleanup_google_model="gemini-3.5-flash")
+        with mock.patch.object(api, "cleanup", return_value="Done.") as call:
+            self.assertEqual(cleanup.run("uh, done", conf, "the rules"),
+                             "Done.")
+        text, key, model, prompt = call.call_args.args
+        self.assertEqual((text, key, model, prompt),
+                         ("uh, done", "AIza-test", "gemini-3.5-flash",
+                          "the rules"))
+        self.assertEqual(call.call_args.kwargs["provider"], "google")
+        self.assertEqual(call.call_args.kwargs["service"], "Google AI Studio")
+
+    def test_the_key_falls_back_to_the_environment(self):
+        """One key, two uses: the speech side already reads it this way."""
+        conf = self.config(cleanup_provider="google")
+        with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "AIza-env"}), \
+                mock.patch.object(api, "cleanup", return_value="Done.") as call:
+            cleanup.run("uh, done", conf, "the rules")
+        self.assertEqual(call.call_args.args[1], "AIza-env")
+
+    def test_no_cli_is_started_for_it_either(self):
+        conf = self.config(cleanup_provider="google", google_api_key="AIza-test")
         patcher, calls = fake_run(stdout="never")
         with patcher, mock.patch.object(api, "cleanup", return_value="Done."):
             cleanup.run("uh, done", conf, "the rules")

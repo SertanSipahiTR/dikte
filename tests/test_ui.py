@@ -57,6 +57,7 @@ CHANGED = {
     "cleanup_enabled": False,
     "cleanup_provider": "local",
     "cleanup_model": "some/other-model",
+    "cleanup_google_model": "gemini-2.5-flash",
     "cleanup_claude_model": "opus",
     "cleanup_codex_model": "gpt-5",
     "cleanup_reasoning": "high",
@@ -181,6 +182,7 @@ class Settings(DikteTest):
         """An OpenRouter id and a Claude alias are not the same field."""
         window = self.window(cfg.Config())
         boxes = {"openrouter": window.cleanup_model_row,
+                 "google": window.cleanup_google_model_row,
                  "claude": window.cleanup_claude_model,
                  "codex": window.cleanup_codex_model}
         for provider, box in boxes.items():
@@ -436,6 +438,14 @@ class Settings(DikteTest):
         said = window.models_label.text().lower()
         self.assertIn("sent", said)
         self.assertIn("openrouter", said)
+
+    def test_cleaning_up_on_google_names_the_key_it_rides_on(self):
+        """The Google key is the one speech to text already uses; the line
+        under the provider is where that is said."""
+        window = self.window(self.config(cleanup_provider="google"))
+        said = window.models_label.text().lower()
+        self.assertIn("google", said)
+        self.assertIn("key", said)
 
     def test_cleaning_up_here_says_that_nothing_leaves(self):
         window = self.window(self.config(cleanup_provider="local"))

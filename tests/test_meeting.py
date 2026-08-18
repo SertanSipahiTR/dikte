@@ -495,6 +495,15 @@ class MinutesByTheCleanupProvider(DikteTest):
                 self.assertEqual((row["status"], row["title"]),
                                  ("done", "Kickoff"))
 
+    def test_google_writes_the_minutes_rather_than_borrowing_openrouter(self):
+        """One key, two uses: the write-up follows the cleanup provider onto
+        the Gemini path, not out to OpenRouter's meeting model."""
+        self.conf["cleanup_provider"] = "google"
+        self.conf["cleanup_google_model"] = "gemini-3.5-flash"
+        _worker, hosted, chosen = self.run_to_the_minutes()
+        hosted.assert_not_called()
+        chosen.assert_called_once()
+
 
 class StoppingTheMinutes(DikteTest):
     """A run called off while the model is writing the minutes.
