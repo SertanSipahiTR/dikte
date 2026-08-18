@@ -383,11 +383,12 @@ class Pipeline(DikteTest):
         self.assertEqual(cfg.read_meetings()[0]["status"], "done")
 
     def test_a_failed_row_with_no_document_starts_from_the_audio(self):
-        """A run that died cleaning the transcript up left no document, so
-        there is nothing to reuse: the audio is the only way forward."""
+        """The document is what says a transcript was paid for, and it can
+        be gone anyway - deleted by hand, or the disk refused it. Then the
+        audio is the only way forward."""
         _, failures = self.run_pipeline(cleanup_fails=True)
         self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
-        self.assertFalse(self.doc.exists())
+        self.doc.unlink()
 
         with mock.patch.object(api, "transcribe_segments",
                                return_value=[(0.0, 1.0, "hello")]) as transcribe, \
@@ -397,6 +398,51 @@ class Pipeline(DikteTest):
             worker._work(cfg.read_meetings()[0])
         transcribe.assert_called()
         self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_a_cleanup_failure_still_leaves_the_transcript_on_disk(self):
+        """The live pain this chain answers: the cleanup 503'd after the
+        transcription was billed for, the document was never written, and
+        every retry paid for the audio a second time. The transcript now
+        reaches the disk before the cleanup that could fail after it."""
+        _, failures = self.run_pipeline(cleanup_fails=True)
+        self.assertTrue(self.doc.exists(), "nothing was written before the cleanup")
+        self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
+        stored = meeting.read_transcript(self.doc.read_text(encoding="utf-8"))
+        self.assertEqual(stored, "[00:00] Other side: hello")
+
+        # The retry skips the transcription and the cleanup both - they live
+        # behind the same stored transcript - and goes straight to the
+        # minutes of the raw one.
+        with mock.patch.object(api, "transcribe_segments") as transcribe, \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nAgreed.") as minutes:
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        transcribe.assert_not_called()
+        self.assertEqual(minutes.call_args[0][0], stored)
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_the_document_holds_the_cleaned_transcript_once_cleanup_ran(self):
+        """A document holding cleaned text says the cleanup was paid for
+        too, not only the transcription: the minutes of a later retry start
+        from the tidied version, not the raw one."""
+        seen = {}
+
+        def fake(text, key, model, prompt, **kwargs):
+            if model == self.conf["meeting_model"]:
+                seen["when the minutes began"] = meeting.read_transcript(
+                    self.doc.read_text(encoding="utf-8"))
+                return "# Kickoff\n\nAgreed."
+            return "The meeting, tidied into prose."
+
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(api, "cleanup", side_effect=fake):
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        self.assertEqual(seen["when the minutes began"],
+                         "The meeting, tidied into prose.")
+        self.assertEqual(
+            meeting.read_transcript(self.doc.read_text(encoding="utf-8")),
+            "The meeting, tidied into prose.")
 
     def test_a_row_that_was_never_written_up_starts_from_the_audio(self):
         self.assertEqual(cfg.read_meetings()[0]["status"], "recorded")

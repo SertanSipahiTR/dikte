@@ -113,14 +113,19 @@ class MeetingPipeline(QObject):
                     raise api.ApiError(t("The recording is gone: {path}", path=wav_path))
                 workdir = tempfile.mkdtemp(prefix="dikte-meeting-")
                 transcript = self._transcribe(str(wav_path), workdir)
+                # On disk before the cleanup that could fail after it: the
+                # transcription is the part that was billed for, so a cleanup
+                # that dies leaves the raw transcript behind and a retry
+                # starts from the document instead of the audio.
+                self._write(doc_path, "", transcript, entry)
+                cfg.update_meeting(base, status="transcribed", error="")
                 if self.conf["meeting_cleanup"]:
                     self._check()
                     self._say(t("Cleaning up…"))
                     transcript = self._cleanup(transcript)
-                # On disk before the summary is attempted: if the summary fails,
-                # a retry starts from here instead of from the audio.
-                self._write(doc_path, "", transcript, entry)
-                cfg.update_meeting(base, status="transcribed", error="")
+                    # The cleaned text replaces the raw one: a document
+                    # holding it says the cleanup was paid for too.
+                    self._write(doc_path, "", transcript, entry)
 
             self._check()
             self._say(t("Writing the minutes…"))
