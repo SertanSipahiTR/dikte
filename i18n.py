@@ -548,6 +548,12 @@ TR = {
         "kaydedilen saklanıyor.",
     "ffmpeg not found. Install it to record a meeting.":
         "ffmpeg bulunamadı. Toplantı kaydı için kur.",
+    "The minutes are written by whoever cleans the transcript up, and "
+    "{binary} is not installed. Install it, or have OpenRouter clean up "
+    "instead, under Settings → API and models.":
+        "Tutanakları, transkripti temizleyen yazıyor ve {binary} kurulu "
+        "değil. Kur ya da Ayarlar → API ve modeller sekmesinden temizliği "
+        "OpenRouter'a bırak.",
     "Could not work out which speaker output to record. Pick one in "
     "Settings → Meeting.":
         "Hangi ses çıkışının kaydedileceği anlaşılamadı. Ayarlar → Toplantı "

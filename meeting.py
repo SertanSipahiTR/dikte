@@ -124,16 +124,7 @@ class MeetingPipeline(QObject):
 
             self._check()
             self._say(t("Writing the minutes…"))
-            minutes = api.cleanup(
-                transcript,
-                self.conf.openrouter_key(),
-                self.conf["meeting_model"],
-                self.conf.meeting_prompt(),
-                reasoning=self.conf["meeting_reasoning"],
-                base_url=self.conf["openrouter_base_url"],
-                timeout=600,
-                aborter=self._abort,
-            )
+            minutes = self._minutes(transcript)
             title = self._write(doc_path, minutes, transcript, entry)
             cfg.update_meeting(base, status="done", error="", title=title,
                                model=self.conf["meeting_model"])
@@ -151,6 +142,29 @@ class MeetingPipeline(QObject):
         finally:
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
+
+    def _minutes(self, transcript):
+        """The write-up, by whoever is set to clean the transcript up.
+
+        OpenRouter keeps a meeting model of its own there: summarising an
+        hour is not the job of the small model that may be doing the
+        cleaning. Anywhere else the one who cleaned the transcript up writes
+        the minutes too, on the model that setting already chose - the same
+        one-call bargain the cleanup itself runs on.
+        """
+        if cleanup.provider(self.conf) == "openrouter":
+            return api.cleanup(
+                transcript,
+                self.conf.openrouter_key(),
+                self.conf["meeting_model"],
+                self.conf.meeting_prompt(),
+                reasoning=self.conf["meeting_reasoning"],
+                base_url=self.conf["openrouter_base_url"],
+                timeout=600,
+                aborter=self._abort,
+            )
+        return cleanup.run(transcript, self.conf, self.conf.meeting_prompt(),
+                           timeout=600, aborter=self._abort)
 
     def _stored_transcript(self, entry, doc_path):
         """The transcript an earlier run already paid for, or ''."""

@@ -10,6 +10,7 @@ command line says "there is no instance to talk to, so be one".
 import contextlib
 import json
 import os
+import shutil
 import signal
 import socket
 import sys
@@ -28,6 +29,7 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
 import api  # noqa: E402
 import assistant  # noqa: E402
 import audio  # noqa: E402
+import cleanup  # noqa: E402
 import cli  # noqa: E402
 import config as cfg  # noqa: E402
 import ggml  # noqa: E402
@@ -628,16 +630,26 @@ class Dikte:
                 "Settings → API and models before recording.",
                 service=target.service), self.overlay)
             return
-        # The minutes go to OpenRouter whatever cleans the transcript up,
-        # because summarising an hour is not a job for the small model that
-        # may be doing the cleaning. Which means a key is needed even by a
-        # setup that needs none for anything else, and finding that out at
-        # the end costs the whole recording's worth of waiting.
-        if not self.conf.openrouter_key():
+        # The minutes are written by whoever cleans the transcript up, so
+        # what a meeting needs before it is worth sitting through is down to
+        # that setting: an OpenRouter key, or the CLI a provider runs. The
+        # local model is asked for itself at write-up time, where a failure
+        # lands on the row and can be retried; everything else is checked
+        # here, because finding it out at the end costs the whole hour.
+        who = cleanup.provider(self.conf)
+        if who == "openrouter" and not self.conf.openrouter_key():
             self._report(t(
                 "Writing up a meeting is done by OpenRouter, and there is no "
                 "key for it. Add one under Settings → API and models before "
                 "recording."), self.overlay)
+            return
+        binary = cleanup.executable(who)
+        if binary and not shutil.which(binary):
+            self._report(t(
+                "The minutes are written by whoever cleans the transcript "
+                "up, and {binary} is not installed. Install it, or have "
+                "OpenRouter clean up instead, under Settings → API and "
+                "models.", binary=binary), self.overlay)
             return
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)

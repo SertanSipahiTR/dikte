@@ -674,9 +674,9 @@ class LocalCleanup(DikteTest):
         # Claude Code and Codex there is no executable to look for.
         self.assertEqual(cleanup.executable("local"), "")
 
-    def test_the_minutes_do_not_follow_the_cleanup_provider(self):
-        # A 4B model here will strip the filler words out of a dictation and
-        # will not write up an hour long meeting.
+    def test_choosing_a_cleanup_provider_leaves_the_meeting_model_alone(self):
+        # The setting is OpenRouter's meeting model, read when the minutes
+        # go there; picking another cleanup provider must not rewrite it.
         conf = self.config(cleanup_provider="local")
         self.assertEqual(conf["meeting_model"], cfg.DEFAULTS["meeting_model"])
 

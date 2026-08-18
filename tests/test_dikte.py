@@ -105,14 +105,16 @@ class MeetingsNeedTimes(unittest.TestCase):
     it is known the moment the meeting starts.
     """
 
-    def instance(self, provider, openrouter_key="sk-or-test"):
+    def instance(self, provider, openrouter_key="sk-or-test",
+                 cleanup_provider="openrouter"):
         app = dikte.Dikte.__new__(dikte.Dikte)
         app.meeting_state = dikte.M_IDLE
         app.conf = mock.Mock()
         app.conf.transcribe_target.return_value = api.Target(
             provider, "Google AI Studio", "a-key", "https://example", "m")
         app.conf.openrouter_key.return_value = openrouter_key
-        app.conf.__getitem__ = lambda _self, key: ""
+        settings = {"cleanup_provider": cleanup_provider}
+        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
         for name in ("meeting_recorder", "overlay", "meeting_elapsed",
                      "meeting_ticker"):
             setattr(app, name, mock.Mock())
@@ -142,17 +144,46 @@ class MeetingsNeedTimes(unittest.TestCase):
         self.assertTrue(app.meeting_recorder.start.called)
 
     def test_the_minutes_needing_a_key_is_said_before_the_hour_as_well(self):
-        """Writing them up goes to OpenRouter whatever the cleanup provider
-        is, deliberately: what cleans a transcript can be a small model on
-        this machine, and summarising an hour of talk is not that job. But
-        somebody with no key there recorded the meeting, waited through the
-        transcription, and only then was told - having had every reason to
-        think a local setup needed no keys at all."""
+        """On OpenRouter the write-up is an OpenRouter job, deliberately:
+        what cleans a transcript can be a small model on this machine, and
+        summarising an hour of talk is not that job. But somebody with no
+        key there recorded the meeting, waited through the transcription,
+        and only then was told - having had every reason to think a local
+        setup needed no keys at all."""
         app = self.instance("groq", openrouter_key="")
         report = self.start(app)
         report.assert_called_once()
         self.assertFalse(app.meeting_recorder.start.called)
         self.assertIn("OpenRouter", report.call_args.args[0])
+
+    def test_a_local_cleanup_starts_the_meeting_with_no_key_anywhere(self):
+        """The minutes follow the cleanup provider, and the local one needs
+        no key: the old refusal was about a key such a setup has no use for
+        anywhere. A model that is missing says so at write-up time, on the
+        row, like any other late failure."""
+        app = self.instance("groq", openrouter_key="", cleanup_provider="local")
+        report = self.start(app)
+        self.assertFalse(report.called)
+        self.assertTrue(app.meeting_recorder.start.called)
+
+    def test_a_cli_cleanup_starts_the_meeting_with_no_key_either(self):
+        app = self.instance("groq", openrouter_key="", cleanup_provider="claude")
+        with mock.patch("shutil.which", return_value="/usr/bin/claude"):
+            report = self.start(app)
+        self.assertFalse(report.called)
+        self.assertTrue(app.meeting_recorder.start.called)
+
+    def test_a_cli_that_is_not_installed_is_said_before_the_hour(self):
+        """Claude Code and Codex are looked for at the start for the same
+        reason the key is: a CLI that cannot run cannot write the minutes
+        any more than a missing key can, and finding that out at the end
+        costs the whole recording."""
+        app = self.instance("groq", cleanup_provider="codex")
+        with mock.patch("shutil.which", return_value=None):
+            report = self.start(app)
+        report.assert_called_once()
+        self.assertFalse(app.meeting_recorder.start.called)
+        self.assertIn("codex", report.call_args.args[0])
 
 
 class StoppingTheMinutes(unittest.TestCase):

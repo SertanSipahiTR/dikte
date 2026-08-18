@@ -13,6 +13,7 @@ import wave
 from unittest import mock
 
 import api
+import cleanup
 import config as cfg
 import filetranscribe as ft
 import meeting
@@ -423,6 +424,76 @@ class Pipeline(DikteTest):
         worker = meeting.MeetingPipeline(self.conf)
         worker._thread = mock.Mock(is_alive=lambda: True)
         self.assertFalse(worker.run({"base": self.base}))
+
+
+class MinutesByTheCleanupProvider(DikteTest):
+    """Who writes the minutes.
+
+    It used to be OpenRouter's job whatever cleaned the transcript up, so a
+    setup with no key anywhere - the whole point of cleaning up somewhere
+    else - was told at the end of an hour that it could not have a meeting.
+    The write-up follows the cleanup setting now: on OpenRouter it keeps its
+    own bigger meeting model, and anywhere else the one who cleaned the
+    transcript up writes it, on the model that choice already made.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # The transcript cleanup goes through cleanup.run as well; off, so
+        # the one call the fakes see is the minutes.
+        self.conf = self.config(openrouter_api_key="sk-or-test",
+                                meeting_cleanup=False)
+        self.base = "20260801-100000"
+        self.doc, self.wav = cfg.meeting_paths(self.base)
+        self.wav.parent.mkdir(parents=True, exist_ok=True)
+        make_wav(self.wav, stereo(speech(2.0), speech(2.0, freq=220.0)),
+                 channels=2)
+        cfg.save_meeting(meeting.new_entry(self.base, 1.0))
+
+    def run_to_the_minutes(self, minutes="# Kickoff\n\nAgreed."):
+        """_work through its one minutes call, with both routes faked."""
+        worker = meeting.MeetingPipeline(self.conf)
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(api, "cleanup",
+                                  return_value=minutes) as hosted, \
+                mock.patch.object(cleanup, "run",
+                                  return_value=minutes) as chosen:
+            worker._work(cfg.read_meetings()[0])
+        return worker, hosted, chosen
+
+    def test_openrouter_writes_the_minutes_on_the_meeting_model(self):
+        self.conf["cleanup_provider"] = "openrouter"
+        self.conf["meeting_model"] = "some/meeting-model"
+        worker, hosted, chosen = self.run_to_the_minutes()
+        chosen.assert_not_called()
+        hosted.assert_called_once()
+        args, kwargs = hosted.call_args
+        self.assertIn("hello", args[0])
+        self.assertEqual(args[1:], ("sk-or-test", "some/meeting-model",
+                                    self.conf.meeting_prompt()))
+        self.assertEqual(kwargs["reasoning"], self.conf["meeting_reasoning"])
+        self.assertEqual(kwargs["base_url"], self.conf["openrouter_base_url"])
+        self.assertEqual(kwargs["timeout"], 600)
+        self.assertIs(kwargs["aborter"], worker._abort)
+
+    def test_whoever_else_cleans_up_writes_the_minutes_as_well(self):
+        for name in ("local", "claude", "codex"):
+            with self.subTest(provider=name):
+                self.conf["cleanup_provider"] = name
+                worker, hosted, chosen = self.run_to_the_minutes()
+                hosted.assert_not_called()
+                chosen.assert_called_once()
+                args, kwargs = chosen.call_args
+                self.assertIn("hello", args[0])
+                self.assertIs(args[1], self.conf)
+                self.assertEqual(args[2], self.conf.meeting_prompt())
+                self.assertEqual(kwargs["timeout"], 600)
+                self.assertIs(kwargs["aborter"], worker._abort)
+                # The answer landed: the row is done and carries its title.
+                row = cfg.read_meetings()[0]
+                self.assertEqual((row["status"], row["title"]),
+                                 ("done", "Kickoff"))
 
 
 class StoppingTheMinutes(DikteTest):
