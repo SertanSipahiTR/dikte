@@ -107,7 +107,7 @@ class MeetingPipeline(QObject):
         doc_path, wav_path = cfg.meeting_paths(base)
         workdir = None
         try:
-            transcript = self._stored_transcript(entry, doc_path)
+            transcript = self._stored_transcript(doc_path)
             if not transcript:
                 if not wav_path.exists():
                     raise api.ApiError(t("The recording is gone: {path}", path=wav_path))
@@ -166,10 +166,13 @@ class MeetingPipeline(QObject):
         return cleanup.run(transcript, self.conf, self.conf.meeting_prompt(),
                            timeout=600, aborter=self._abort)
 
-    def _stored_transcript(self, entry, doc_path):
-        """The transcript an earlier run already paid for, or ''."""
-        if entry.get("status") not in ("transcribed", "done"):
-            return ""
+    def _stored_transcript(self, doc_path):
+        """The transcript an earlier run already paid for, or ''.
+
+        The document is what says a transcript was paid for, not the row's
+        status: a run that failed writing the minutes leaves the row failed
+        and the transcript on the disk all the same.
+        """
         try:
             return read_transcript(doc_path.read_text(encoding="utf-8"))
         except OSError:

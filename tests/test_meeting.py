@@ -362,6 +362,53 @@ class Pipeline(DikteTest):
         transcribe.assert_not_called()
         self.assertEqual(cfg.read_meetings()[0]["status"], "done")
 
+    def test_a_failed_row_reuses_the_transcript_on_disk(self):
+        """A write-up that failed leaves the row failed, and the transcript
+        it paid for on the disk. The document says the transcript exists;
+        the row's status only says how the last attempt ended."""
+        self.conf["meeting_cleanup"] = False
+        self.run_pipeline(cleanup_fails=True)
+        entry = cfg.read_meetings()[0]
+        self.assertEqual(entry["status"], "failed")
+        stored = meeting.read_transcript(self.doc.read_text(encoding="utf-8"))
+        self.assertTrue(stored)
+
+        with mock.patch.object(api, "transcribe_segments") as transcribe, \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nAgreed.") as minutes:
+            worker = meeting.MeetingPipeline(self.conf)
+            worker._work(entry)
+        transcribe.assert_not_called()
+        self.assertEqual(minutes.call_args[0][0], stored)
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_a_failed_row_with_no_document_starts_from_the_audio(self):
+        """A run that died cleaning the transcript up left no document, so
+        there is nothing to reuse: the audio is the only way forward."""
+        _, failures = self.run_pipeline(cleanup_fails=True)
+        self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
+        self.assertFalse(self.doc.exists())
+
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]) as transcribe, \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nAgreed."):
+            worker = meeting.MeetingPipeline(self.conf)
+            worker._work(cfg.read_meetings()[0])
+        transcribe.assert_called()
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_a_row_that_was_never_written_up_starts_from_the_audio(self):
+        self.assertEqual(cfg.read_meetings()[0]["status"], "recorded")
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]) as transcribe, \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nAgreed."):
+            worker = meeting.MeetingPipeline(self.conf)
+            worker._work(cfg.read_meetings()[0])
+        transcribe.assert_called()
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
     def test_a_recording_that_is_gone(self):
         self.wav.unlink()
         _, failures = self.run_pipeline()
