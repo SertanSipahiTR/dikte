@@ -58,6 +58,8 @@ CHANGED = {
     "cleanup_provider": "local",
     "cleanup_model": "some/other-model",
     "cleanup_google_model": "gemini-2.5-flash",
+    "cleanup_zai_model": "glm-4.5-flash",
+    "zai_api_key": "zk-test-key",
     "cleanup_claude_model": "opus",
     "cleanup_codex_model": "gpt-5",
     "cleanup_reasoning": "high",
@@ -183,6 +185,7 @@ class Settings(DikteTest):
         window = self.window(cfg.Config())
         boxes = {"openrouter": window.cleanup_model_row,
                  "google": window.cleanup_google_model_row,
+                 "zai": window.cleanup_zai_model_row,
                  "claude": window.cleanup_claude_model,
                  "codex": window.cleanup_codex_model}
         for provider, box in boxes.items():
@@ -446,6 +449,22 @@ class Settings(DikteTest):
         said = window.models_label.text().lower()
         self.assertIn("google", said)
         self.assertIn("key", said)
+
+    def test_cleaning_up_on_zai_names_the_key_it_rides_on(self):
+        """The Z.ai key is the one a coding plan opens; the line under the
+        provider is where that is said."""
+        window = self.window(self.config(cleanup_provider="zai"))
+        said = window.models_label.text().lower()
+        self.assertIn("z.ai", said)
+        self.assertIn("key", said)
+
+    def test_the_zai_key_row_is_round_tripped_like_the_others(self):
+        self.write_config({"zai_api_key": "zk-mine"})
+        window = self.window(cfg.Config())
+        self.assertEqual(window.zai_key.text(), "zk-mine")
+        window.zai_key.setText("zk-typed")
+        window._save()
+        self.assertEqual(self.read_config_file()["zai_api_key"], "zk-typed")
 
     def test_cleaning_up_here_says_that_nothing_leaves(self):
         window = self.window(self.config(cleanup_provider="local"))

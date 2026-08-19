@@ -633,10 +633,11 @@ class Dikte:
         # The minutes are written by whoever cleans the transcript up, so
         # what a meeting needs before it is worth sitting through is down to
         # that setting: an OpenRouter key, the Google key the speech may
-        # already be using, or the CLI a provider runs. The local model is
-        # asked for itself at write-up time, where a failure lands on the
-        # row and can be retried; everything else is checked here, because
-        # finding it out at the end costs the whole hour.
+        # already be using, the Z.ai key a coding plan opens, or the CLI a
+        # provider runs. The local model is asked for itself at write-up
+        # time, where a failure lands on the row and can be retried;
+        # everything else is checked here, because finding it out at the
+        # end costs the whole hour.
         who = cleanup.provider(self.conf)
         if who == "openrouter" and not self.conf.openrouter_key():
             self._report(t(
@@ -649,6 +650,12 @@ class Dikte:
                 "Writing up a meeting is done by Google AI Studio, and there "
                 "is no key for it. Add one under Settings → API and models "
                 "before recording."), self.overlay)
+            return
+        if who == "zai" and not self.conf.zai_key():
+            self._report(t(
+                "Writing up a meeting is done by Z.ai, and there is no key "
+                "for it. Add one under Settings → API and models before "
+                "recording."), self.overlay)
             return
         binary = cleanup.executable(who)
         if binary and not shutil.which(binary):

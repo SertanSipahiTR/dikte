@@ -24,7 +24,7 @@ import ggml
 import spawn
 from i18n import t
 
-PROVIDERS = ("openrouter", "google", "local", "claude", "codex")
+PROVIDERS = ("openrouter", "google", "zai", "local", "claude", "codex")
 
 
 class CleanupError(api.ApiError):
@@ -53,6 +53,8 @@ def model(conf):
         return conf["local_llm_model"]
     if name == "google":
         return conf["cleanup_google_model"]
+    if name == "zai":
+        return conf["cleanup_zai_model"]
     if name == "claude":
         return conf["cleanup_claude_model"].strip() or "haiku"
     if name == "codex":
@@ -81,6 +83,12 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
             text, conf.google_key(), conf["cleanup_google_model"],
             system_prompt, timeout=timeout, provider="google",
             service="Google AI Studio", aborter=aborter,
+        )
+    if name == "zai":
+        return api.cleanup(
+            text, conf.zai_key(), conf["cleanup_zai_model"],
+            system_prompt, timeout=timeout, provider="zai",
+            service="Z.ai", aborter=aborter,
         )
     if name == "local":
         return _local(text, conf, system_prompt, timeout, aborter)

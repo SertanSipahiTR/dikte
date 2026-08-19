@@ -204,6 +204,7 @@ TR = {
     "sk-… (falls back to OPENAI_API_KEY)": "sk-… (boşsa OPENAI_API_KEY kullanılır)",
     "gsk_… (falls back to GROQ_API_KEY)": "gsk_… (boşsa GROQ_API_KEY kullanılır)",
     "sk-or-… (falls back to OPENROUTER_API_KEY)": "sk-or-… (boşsa OPENROUTER_API_KEY kullanılır)",
+    "… (falls back to ZAI_API_KEY)": "… (boşsa ZAI_API_KEY kullanılır)",
     "Test": "Test et",
     "Trying…": "Deneniyor…",
     "Runs on OpenRouter.": "OpenRouter üzerinde çalışır.",
@@ -211,13 +212,15 @@ TR = {
         "Bağlantı tamam. {count} ses modeli görünüyor.",
     "Clean the transcript with a model": "Transkripti bir modelle temizle",
     "OpenRouter is the quickest and the only one that needs nothing installed. "
-    "Google AI Studio cleans up on the key speech to text already uses. "
+    "Google AI Studio cleans up on the key speech to text already uses, "
+    "and Z.ai on the key a GLM coding plan opens. "
     "llama.cpp runs here, on a model downloaded below. Claude Code and Codex "
     "clean up on the subscription you already have, without a second key, "
     "and take a few seconds longer because each one opens a session to do it.":
         "En hızlısı OpenRouter'dır ve kurulu bir program istemeyen tek "
         "seçenektir. Google AI Studio temizliği, sesi yazıya çevirmenin "
-        "hâlihazırda kullandığı anahtarla yapar. llama.cpp burada çalışır, "
+        "hâlihazırda kullandığı anahtarla, Z.ai ise bir GLM kodlama planı "
+        "anahtarıyla yapar. llama.cpp burada çalışır, "
         "aşağıda indirilen modelle. Claude Code ile Codex, temizliği hâlihazırda "
         "ödediğin abonelik üzerinden yapar, ikinci bir anahtar istemez; her "
         "biri bunun için bir oturum açtığından birkaç saniye daha uzun sürer.",
@@ -225,6 +228,9 @@ TR = {
     "already uses.":
         "Transkript, sesi yazıya çevirmenin hâlihazırda kullandığı anahtarla "
         "Google AI Studio'ya gönderilir.",
+    "The transcript is sent to Z.ai, on the key a GLM coding plan opens.":
+        "Transkript, bir GLM kodlama planı anahtarının açtığı kapıdan "
+        "Z.ai'ye gönderilir.",
     "{binary} is not on your PATH, so cleanup would fail and the raw transcript "
     "would be pasted. Install it, or pick another one above.":
         "{binary} PATH'te değil; temizleme başarısız olur ve ham transkript "
@@ -246,11 +252,14 @@ TR = {
         "Düşünemeyen modeller bunu yok sayar.",
     "Fetch model list": "Model listesini çek",
     "Fetching model list…": "Model listesi çekiliyor…",
+    "Fetching the model list…": "Model listesi çekiliyor…",
     "Could not fetch the list: {error}": "Liste alınamadı: {error}",
     "{count} models loaded.": "{count} model yüklendi.",
     "Key works, no spending limit set.": "Anahtar çalışıyor, harcama sınırı yok.",
     "Key works. Used {usage} of {limit}.":
         "Anahtar çalışıyor. {limit} sınırının {usage} kadarı kullanılmış.",
+    "The model list is unavailable ({error}), so the key was not checked.":
+        "Model listesi şimdilik erişilemiyor ({error}); anahtar denenmedi.",
 
     # --- settings: prompt ------------------------------------------------
     "System instruction given to the cleanup model. This is where you decide "
@@ -567,6 +576,12 @@ TR = {
     "key for it. Add one under Settings → API and models before "
     "recording.":
         "Tutanakları Google AI Studio yazıyor ve anahtarı girili değil. "
+        "Kayda başlamadan önce Ayarlar → API ve modeller sekmesinden bir "
+        "tane ekle.",
+    "Writing up a meeting is done by Z.ai, and there is no key "
+    "for it. Add one under Settings → API and models before "
+    "recording.":
+        "Tutanakları Z.ai yazıyor ve anahtarı girili değil. "
         "Kayda başlamadan önce Ayarlar → API ve modeller sekmesinden bir "
         "tane ekle.",
     "Could not work out which speaker output to record. Pick one in "

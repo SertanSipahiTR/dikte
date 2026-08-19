@@ -68,13 +68,16 @@ CLEANUP_GOOGLE_MODELS = [
     "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash",
     "gemini-2.5-flash-lite", "gemini-2.5-flash",
 ]
+# The GLM names Z.ai's Messages endpoint answers to, which is the same list
+# the box falls back to when the fetch fails.
+CLEANUP_ZAI_MODELS = list(api.ZAI_MODELS)
 # In the order they answer in. A request to OpenRouter is over in a second, a
 # model here takes a little longer and costs nothing, and the two CLIs the agent
 # can run on open a whole session to do the smaller job.
 CLEANUP_PROVIDERS = [
     ("OpenRouter", "openrouter"), ("Google AI Studio", "google"),
-    ("This machine (llama.cpp)", "local"), ("Claude Code", "claude"),
-    ("Codex", "codex"),
+    ("Z.ai", "zai"), ("This machine (llama.cpp)", "local"),
+    ("Claude Code", "claude"), ("Codex", "codex"),
 ]
 # Cleaning up a sentence is the lightest thing either of them will ever be
 # asked, so the small model comes first.
@@ -481,6 +484,7 @@ class SettingsWindow(QDialog):
 
     _models_loaded = pyqtSignal(list, str)
     _google_models_loaded = pyqtSignal(list, str)
+    _zai_models_loaded = pyqtSignal(list, str)
     _transcribe_models_loaded = pyqtSignal(list, str)
     # Which key was tested, whether it worked, and what to write under it.
     _test_done = pyqtSignal(str, bool, str)
@@ -537,6 +541,7 @@ class SettingsWindow(QDialog):
 
         self._models_loaded.connect(self._on_models_loaded)
         self._google_models_loaded.connect(self._on_google_models_loaded)
+        self._zai_models_loaded.connect(self._on_zai_models_loaded)
         self._transcribe_models_loaded.connect(self._on_transcribe_models_loaded)
         self._test_done.connect(self._on_test_done)
         self.transcriber.progress.connect(self._on_file_progress)
@@ -654,6 +659,11 @@ class SettingsWindow(QDialog):
             keys_form, "elevenlabs",
             t("sk_… (falls back to ELEVENLABS_API_KEY)"),
             self._test_elevenlabs)
+        # Not one of the transcribers above, so the row says its own name:
+        # this key only ever cleans a transcript up.
+        self.zai_key = self._key_row(
+            keys_form, "zai", t("… (falls back to ZAI_API_KEY)"),
+            self._test_zai, label="Z.ai")
         outer.addWidget(keys)
 
         stt = QGroupBox(t("Speech to text"))
@@ -720,10 +730,11 @@ class SettingsWindow(QDialog):
         self.cleanup_provider.setToolTip(t(
             "OpenRouter is the quickest and the only one that needs nothing "
             "installed. Google AI Studio cleans up on the key speech to text "
-            "already uses. llama.cpp runs here, on a model downloaded below. "
-            "Claude Code and Codex clean up on the subscription you already "
-            "have, without a second key, and take a few seconds longer because "
-            "each one opens a session to do it."
+            "already uses, and Z.ai on the key a GLM coding plan opens. "
+            "llama.cpp runs here, on a model downloaded below. Claude Code and "
+            "Codex clean up on the subscription you already have, without a "
+            "second key, and take a few seconds longer because each one opens "
+            "a session to do it."
         ))
         self.cleanup_provider.currentIndexChanged.connect(self._cleanup_provider_changed)
         orr_form.addRow(t("Runs on"), self.cleanup_provider)
@@ -744,6 +755,15 @@ class SettingsWindow(QDialog):
         self.cleanup_google_model_row = self._row(self.cleanup_google_model,
                                                   self.refresh_google_models)
         orr_form.addRow(t("Model"), self.cleanup_google_model_row)
+
+        self.cleanup_zai_model = QComboBox()
+        self.cleanup_zai_model.setEditable(True)
+        self.cleanup_zai_model.addItems(CLEANUP_ZAI_MODELS)
+        self.refresh_zai_models = QPushButton(t("Fetch model list"))
+        self.refresh_zai_models.clicked.connect(self._load_zai_models)
+        self.cleanup_zai_model_row = self._row(self.cleanup_zai_model,
+                                               self.refresh_zai_models)
+        orr_form.addRow(t("Model"), self.cleanup_zai_model_row)
 
         # One row per provider rather than one box that means a different thing
         # in each: an OpenRouter id and a Claude alias do not belong in the same
@@ -1382,12 +1402,13 @@ class SettingsWindow(QDialog):
             box.lineEdit().setPlaceholderText(placeholder)
         return box
 
-    def _key_row(self, form, provider, placeholder, tester):
+    def _key_row(self, form, provider, placeholder, tester, label=None):
         """A key field, its Test button and the line the answer lands on.
 
         The field and the pair the answer needs are filed under the provider's
         name, so saving, loading and the test handler find them by name rather
-        than through three attributes each.
+        than through three attributes each. `label` names the row for a
+        provider that is not in TRANSCRIBERS and so has no service name there.
         """
         field = QLineEdit()
         field.setEchoMode(QLineEdit.EchoMode.Password)
@@ -1396,7 +1417,8 @@ class SettingsWindow(QDialog):
         button.clicked.connect(tester)
         answer = QLabel("")
         answer.setWordWrap(True)
-        form.addRow(cfg.TRANSCRIBERS[provider].service, self._row(field, button))
+        form.addRow(label or cfg.TRANSCRIBERS[provider].service,
+                    self._row(field, button))
         form.addRow("", answer)
         self._key_fields[provider] = field
         self._testers[provider] = (button, answer)
@@ -1461,6 +1483,7 @@ class SettingsWindow(QDialog):
         for name, who in cfg.TRANSCRIBERS.items():
             self._key_fields[name].setText(conf[who.key])
             self._models[name] = conf[who.model]
+        self._key_fields["zai"].setText(conf["zai_api_key"])
         self._shown_provider = ""
         self._select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
@@ -1472,6 +1495,7 @@ class SettingsWindow(QDialog):
         self.cleanup_enabled.setChecked(conf["cleanup_enabled"])
         self.cleanup_model.setCurrentText(conf["cleanup_model"])
         self.cleanup_google_model.setCurrentText(conf["cleanup_google_model"])
+        self.cleanup_zai_model.setCurrentText(conf["cleanup_zai_model"])
         self.cleanup_claude_model.setCurrentText(conf["cleanup_claude_model"])
         self.cleanup_codex_model.setCurrentText(
             conf["cleanup_codex_model"] or t("Codex's own default")
@@ -1574,6 +1598,7 @@ class SettingsWindow(QDialog):
         for name, who in cfg.TRANSCRIBERS.items():
             conf[who.key] = self._key_fields[name].text().strip()
             conf[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
+        conf["zai_api_key"] = self._key_fields["zai"].text().strip()
         conf["local_model"] = self.local_whisper.selected()
         conf["local_gpu"] = self.local_gpu.isChecked()
         conf["local_preload"] = self.local_preload.isChecked()
@@ -1585,6 +1610,9 @@ class SettingsWindow(QDialog):
         conf["cleanup_google_model"] = (
             self.cleanup_google_model.currentText().strip()
             or cfg.DEFAULTS["cleanup_google_model"])
+        conf["cleanup_zai_model"] = (
+            self.cleanup_zai_model.currentText().strip()
+            or cfg.DEFAULTS["cleanup_zai_model"])
         conf["cleanup_claude_model"] = (self.cleanup_claude_model.currentText().strip()
                                         or cfg.DEFAULTS["cleanup_claude_model"])
         codex_cleanup_model = self.cleanup_codex_model.currentText().strip()
@@ -1809,6 +1837,32 @@ class SettingsWindow(QDialog):
         self.cleanup_google_model.setCurrentText(current)
         self.models_label.setText(t("{count} models loaded.", count=len(models)))
 
+    def _load_zai_models(self):
+        """The GLM list, off the key a coding plan opens."""
+        self.refresh_zai_models.setEnabled(False)
+        self.models_label.setText(t("Fetching the model list…"))
+        key = self._key_fields["zai"].text().strip() or self.conf.zai_key()
+
+        def work():
+            try:
+                self._zai_models_loaded.emit(
+                    api.zai_models(key, self.conf["zai_base_url"]), "")
+            except api.ApiError as exc:
+                self._zai_models_loaded.emit([], str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_zai_models_loaded(self, models, error):
+        self.refresh_zai_models.setEnabled(True)
+        if error:
+            self.models_label.setText(t("Could not fetch the list: {error}", error=error))
+            return
+        current = self.cleanup_zai_model.currentText()
+        self.cleanup_zai_model.clear()
+        self.cleanup_zai_model.addItems(models)
+        self.cleanup_zai_model.setCurrentText(current)
+        self.models_label.setText(t("{count} models loaded.", count=len(models)))
+
     def _test_openai(self):
         key, base = self._typed_key("openai")
         self._test_key("openai", lambda: t(
@@ -1830,6 +1884,13 @@ class SettingsWindow(QDialog):
     def _test_google(self):
         key, base = self._typed_key("google")
         self._test_key("google", lambda: api.google_key_status(key, base))
+
+    def _test_zai(self):
+        # Not a transcriber, so there is no row in TRANSCRIBERS to read the
+        # typed key and the base URL out of.
+        key = self._key_fields["zai"].text().strip() or self.conf.zai_key()
+        self._test_key("zai", lambda: api.zai_key_status(
+            key, self.conf["zai_base_url"]))
 
     def _test_elevenlabs(self):
         key, base = self._typed_key("elevenlabs")
@@ -2024,6 +2085,8 @@ class SettingsWindow(QDialog):
                                         provider == "openrouter")
         self.cleanup_form.setRowVisible(self.cleanup_google_model_row,
                                         provider == "google")
+        self.cleanup_form.setRowVisible(self.cleanup_zai_model_row,
+                                        provider == "zai")
         self.cleanup_form.setRowVisible(self.cleanup_claude_model,
                                         provider == "claude")
         self.cleanup_form.setRowVisible(self.cleanup_codex_model,
@@ -2046,6 +2109,10 @@ class SettingsWindow(QDialog):
             self.models_label.setText(t(
                 "The transcript is sent to Google AI Studio, on the key speech "
                 "to text already uses."))
+        elif provider == "zai":
+            self.models_label.setText(t(
+                "The transcript is sent to Z.ai, on the key a GLM coding "
+                "plan opens."))
         elif not binary:
             self.models_label.setText(t(
                 "The transcript is sent to OpenRouter, whatever transcribed it."))

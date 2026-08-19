@@ -51,6 +51,7 @@ class Provider(DikteTest):
         self.assertEqual(cleanup.executable("codex"), "codex")
         self.assertEqual(cleanup.executable("openrouter"), "")
         self.assertEqual(cleanup.executable("google"), "")
+        self.assertEqual(cleanup.executable("zai"), "")
 
     def test_the_model_named_in_the_history_is_the_one_that_did_it(self):
         self.assertEqual(cleanup.model(self.config(cleanup_model="some/model")),
@@ -70,6 +71,10 @@ class Provider(DikteTest):
             cleanup.model(self.config(cleanup_provider="google",
                                       cleanup_google_model="gemini-2.5-flash")),
             "gemini-2.5-flash")
+        self.assertEqual(
+            cleanup.model(self.config(cleanup_provider="zai",
+                                      cleanup_zai_model="glm-4.5-flash")),
+            "glm-4.5-flash")
 
 
 class OpenRouter(DikteTest):
@@ -116,6 +121,34 @@ class GoogleAIStudio(DikteTest):
 
     def test_no_cli_is_started_for_it_either(self):
         conf = self.config(cleanup_provider="google", google_api_key="AIza-test")
+        patcher, calls = fake_run(stdout="never")
+        with patcher, mock.patch.object(api, "cleanup", return_value="Done."):
+            cleanup.run("uh, done", conf, "the rules")
+        self.assertEqual(calls, [])
+
+
+class Zai(DikteTest):
+    def test_it_is_one_request_on_the_zai_key_and_model(self):
+        conf = self.config(cleanup_provider="zai", zai_api_key="zk-test",
+                           cleanup_zai_model="glm-4.6")
+        with mock.patch.object(api, "cleanup", return_value="Done.") as call:
+            self.assertEqual(cleanup.run("uh, done", conf, "the rules"),
+                             "Done.")
+        text, key, model, prompt = call.call_args.args
+        self.assertEqual((text, key, model, prompt),
+                         ("uh, done", "zk-test", "glm-4.6", "the rules"))
+        self.assertEqual(call.call_args.kwargs["provider"], "zai")
+        self.assertEqual(call.call_args.kwargs["service"], "Z.ai")
+
+    def test_the_key_falls_back_to_the_environment(self):
+        conf = self.config(cleanup_provider="zai")
+        with mock.patch.dict(os.environ, {"ZAI_API_KEY": "zk-env"}), \
+                mock.patch.object(api, "cleanup", return_value="Done.") as call:
+            cleanup.run("uh, done", conf, "the rules")
+        self.assertEqual(call.call_args.args[1], "zk-env")
+
+    def test_no_cli_is_started_for_it_either(self):
+        conf = self.config(cleanup_provider="zai", zai_api_key="zk-test")
         patcher, calls = fake_run(stdout="never")
         with patcher, mock.patch.object(api, "cleanup", return_value="Done."):
             cleanup.run("uh, done", conf, "the rules")

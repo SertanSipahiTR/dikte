@@ -106,7 +106,8 @@ class MeetingsNeedTimes(unittest.TestCase):
     """
 
     def instance(self, provider, openrouter_key="sk-or-test",
-                 cleanup_provider="openrouter", google_key="AIza-test"):
+                 cleanup_provider="openrouter", google_key="AIza-test",
+                 zai_key="zk-test"):
         app = dikte.Dikte.__new__(dikte.Dikte)
         app.meeting_state = dikte.M_IDLE
         app.conf = mock.Mock()
@@ -114,6 +115,7 @@ class MeetingsNeedTimes(unittest.TestCase):
             provider, "Google AI Studio", "a-key", "https://example", "m")
         app.conf.openrouter_key.return_value = openrouter_key
         app.conf.google_key.return_value = google_key
+        app.conf.zai_key.return_value = zai_key
         settings = {"cleanup_provider": cleanup_provider}
         app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
         for name in ("meeting_recorder", "overlay", "meeting_elapsed",
@@ -181,6 +183,21 @@ class MeetingsNeedTimes(unittest.TestCase):
         report.assert_called_once()
         self.assertFalse(app.meeting_recorder.start.called)
         self.assertIn("Google AI Studio", report.call_args.args[0])
+
+    def test_a_zai_cleanup_with_a_key_starts_the_meeting(self):
+        """The Z.ai key is the one a coding plan already opens, so a setup
+        that cleans up there needs nothing new to be written up."""
+        app = self.instance("groq", cleanup_provider="zai")
+        report = self.start(app)
+        self.assertFalse(report.called)
+        self.assertTrue(app.meeting_recorder.start.called)
+
+    def test_a_zai_cleanup_with_no_key_is_turned_down_before_the_hour(self):
+        app = self.instance("groq", cleanup_provider="zai", zai_key="")
+        report = self.start(app)
+        report.assert_called_once()
+        self.assertFalse(app.meeting_recorder.start.called)
+        self.assertIn("Z.ai", report.call_args.args[0])
 
     def test_a_cli_cleanup_starts_the_meeting_with_no_key_either(self):
         app = self.instance("groq", openrouter_key="", cleanup_provider="claude")

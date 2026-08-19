@@ -289,6 +289,13 @@ class Keys(DikteTest):
         with mock.patch.dict(os.environ, {"GOOGLE_API_KEY": "AIza-env"}):
             self.assertEqual(cfg.Config().google_key(), "AIza-env")
 
+    def test_the_zai_key_is_read_the_same_way(self):
+        """The coding plan key, read by cleanup and the minutes both."""
+        conf = self.config(zai_api_key="zk-stored")
+        self.assertEqual(conf.zai_key(), "zk-stored")
+        with mock.patch.dict(os.environ, {"ZAI_API_KEY": "zk-env"}):
+            self.assertEqual(cfg.Config().zai_key(), "zk-env")
+
     def test_no_provider_key_can_reach_the_tests_from_the_environment(self):
         """That fallback is why the suite empties these before importing
         anything: a key in the developer's own environment would answer for
@@ -664,6 +671,13 @@ class Defaults(unittest.TestCase):
         it cannot be left to whichever setting was there first."""
         self.assertEqual(cfg.DEFAULTS["cleanup_google_model"],
                          "gemini-3.5-flash-lite")
+
+    def test_the_zai_cleanup_model_has_a_default(self):
+        """A GLM name on the Messages endpoint, which is not an id any other
+        provider would answer to."""
+        self.assertEqual(cfg.DEFAULTS["cleanup_zai_model"], "glm-4.6")
+        self.assertEqual(cfg.DEFAULTS["zai_api_key"], "")
+        self.assertEqual(cfg.DEFAULTS["zai_base_url"], api.ZAI_URL)
 
     def test_the_cleanup_provider_default_is_left_alone(self):
         self.assertEqual(cfg.DEFAULTS["cleanup_provider"], "openrouter")
