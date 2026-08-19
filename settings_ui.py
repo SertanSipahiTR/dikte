@@ -68,8 +68,8 @@ CLEANUP_GOOGLE_MODELS = [
     "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash",
     "gemini-2.5-flash-lite", "gemini-2.5-flash",
 ]
-# The GLM names Z.ai's Messages endpoint answers to, which is the same list
-# the box falls back to when the fetch fails.
+# The GLM names Z.ai's coding plan endpoint answers to, which is the same
+# list the box falls back to when the fetch fails.
 CLEANUP_ZAI_MODELS = list(api.ZAI_MODELS)
 # In the order they answer in. A request to OpenRouter is over in a second, a
 # model here takes a little longer and costs nothing, and the two CLIs the agent

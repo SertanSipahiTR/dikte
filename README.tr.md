@@ -51,7 +51,7 @@ makinede tutan seçenek burada llama.cpp'dir. Sesi yazıya çevirmeyi istersen
 çalıştırabilirsin; temizleme de kuruluysa Claude Code veya Codex'te
 çalıştırılabilir, sesi yazıya çevirmenin hâlihazırda kullandığı Google
 anahtarıyla Google AI Studio'da, ya da bir GLM kodlama planı anahtarının
-açtığı Anthropic-uyumlu uç nokta üzerinden Z.ai'de. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
+açtığı OpenAI-uyumlu uç nokta üzerinden Z.ai'de. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
 `OPENROUTER_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
 içinde, izinler 600. Temizlemeyi tamamen kapatabilirsin, o zaman ham transkript
 yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebilirsin.

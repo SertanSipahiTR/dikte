@@ -49,7 +49,7 @@ machine whenever an OpenRouter key is set, and llama.cpp here is the option
 that keeps it in. Speech to text can instead run on **OpenAI**, **Groq** or
 **OpenRouter** (`gpt-4o-transcribe`), and cleanup on Claude Code or Codex when
 either is installed, on Google AI Studio with the Google key speech to text
-already uses, or on Z.ai, through the Anthropic-compatible endpoint a GLM
+already uses, or on Z.ai, on the OpenAI-compatible endpoint a GLM
 coding plan key opens. The keys fall back to `OPENAI_API_KEY`,
 `GROQ_API_KEY` and `OPENROUTER_API_KEY`, and are stored in
 `~/.config/dikte/config.json`, mode 600. Cleanup can be switched off, in which

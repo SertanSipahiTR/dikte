@@ -139,6 +139,11 @@ class Zai(DikteTest):
                          ("uh, done", "zk-test", "glm-4.6", "the rules"))
         self.assertEqual(call.call_args.kwargs["provider"], "zai")
         self.assertEqual(call.call_args.kwargs["service"], "Z.ai")
+        # The endpoint is a setting, so the coding plan's base is passed on
+        # rather than buried in the protocol: bigmodel.cn is one edit away.
+        self.assertEqual(call.call_args.kwargs["base_url"],
+                         conf["zai_base_url"])
+        self.assertNotIn("reasoning", call.call_args.kwargs)
 
     def test_the_key_falls_back_to_the_environment(self):
         conf = self.config(cleanup_provider="zai")

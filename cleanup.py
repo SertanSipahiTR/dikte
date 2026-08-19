@@ -87,8 +87,8 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
     if name == "zai":
         return api.cleanup(
             text, conf.zai_key(), conf["cleanup_zai_model"],
-            system_prompt, timeout=timeout, provider="zai",
-            service="Z.ai", aborter=aborter,
+            system_prompt, base_url=conf["zai_base_url"], timeout=timeout,
+            provider="zai", service="Z.ai", aborter=aborter,
         )
     if name == "local":
         return _local(text, conf, system_prompt, timeout, aborter)

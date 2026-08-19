@@ -673,8 +673,8 @@ class Defaults(unittest.TestCase):
                          "gemini-3.5-flash-lite")
 
     def test_the_zai_cleanup_model_has_a_default(self):
-        """A GLM name on the Messages endpoint, which is not an id any other
-        provider would answer to."""
+        """A GLM name on the coding plan's endpoint, which is not an id any
+        other provider would answer to."""
         self.assertEqual(cfg.DEFAULTS["cleanup_zai_model"], "glm-4.6")
         self.assertEqual(cfg.DEFAULTS["zai_api_key"], "")
         self.assertEqual(cfg.DEFAULTS["zai_base_url"], api.ZAI_URL)

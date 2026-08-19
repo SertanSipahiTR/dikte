@@ -598,8 +598,9 @@ class MinutesByTheCleanupProvider(DikteTest):
         chosen.assert_called_once()
 
     def test_zai_writes_the_minutes_rather_than_borrowing_openrouter(self):
-        """The same, on the Messages endpoint: whoever cleans up writes, and
-        OpenRouter's meeting model is not borrowed on the way past."""
+        """The same, on the coding plan's endpoint: whoever cleans up
+        writes, and OpenRouter's meeting model is not borrowed on the way
+        past."""
         self.conf["cleanup_provider"] = "zai"
         self.conf["cleanup_zai_model"] = "glm-4.6"
         _worker, hosted, chosen = self.run_to_the_minutes()

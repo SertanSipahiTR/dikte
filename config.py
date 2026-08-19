@@ -443,7 +443,7 @@ DEFAULTS = {
     "elevenlabs_api_key": "",
     "elevenlabs_base_url": api.ELEVENLABS_URL,
     "elevenlabs_transcribe_model": "scribe_v2",
-    # Z.ai's GLM models, asked over the Anthropic-compatible endpoint a
+    # Z.ai's GLM models, asked over the OpenAI-compatible endpoint a
     # coding plan key opens: a cleanup provider with no speech side of its
     # own, so it is not in TRANSCRIBERS with the rest of these.
     "zai_api_key": "",
@@ -470,8 +470,8 @@ DEFAULTS = {
     # A name Google answers to directly, without OpenRouter's namespace in
     # front of it: the same key speech to text uses, asked to clean up.
     "cleanup_google_model": "gemini-3.5-flash-lite",
-    # A GLM name on the Messages endpoint Z.ai serves, rather than an id in
-    # any other provider's namespace.
+    # A GLM name on the coding plan's endpoint Z.ai serves, rather than an
+    # id in any other provider's namespace.
     "cleanup_zai_model": "glm-4.6",
     "cleanup_claude_model": "haiku",   # Claude Code: an alias, or a full model id
     "cleanup_codex_model": "",         # empty -> whatever Codex is set to

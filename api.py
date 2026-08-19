@@ -39,9 +39,10 @@ GOOGLE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # ElevenLabs answers /speech-to-text rather than /audio/transcriptions, and
 # takes its key in a header of its own name.
 ELEVENLABS_URL = "https://api.elevenlabs.io/v1"
-# Z.ai serves Anthropic's Messages format for the GLM models - the endpoint a
-# coding plan key opens, rather than the pay-as-you-go one beside it.
-ZAI_URL = "https://api.z.ai/api/anthropic"
+# Z.ai's GLM models answer the endpoint a coding plan key opens, which
+# speaks OpenAI's chat shape rather than the Anthropic format the
+# pay-as-you-go API beside it serves.
+ZAI_URL = "https://api.z.ai/api/coding/paas/v4"
 
 # The floor for a local request. The timeouts elsewhere are sized for a hosted
 # API, where a slow answer is a bill running; here the only thing being spent is
@@ -724,43 +725,6 @@ def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
     return content
 
 
-def _zai_cleanup(text, api_key, model, system_prompt, timeout, aborter,
-                 service):
-    """The Messages shape, asked to rewrite a transcript: Anthropic's wire
-    format, served by Z.ai for the GLM models a coding plan key runs."""
-    body = json.dumps({
-        "model": model,
-        # The Messages format refuses a request without a ceiling on the
-        # reply, and the minutes of a long meeting are the longest thing
-        # sent here.
-        "max_tokens": 8192,
-        "temperature": 0,
-        "system": system_prompt,
-        "messages": [{"role": "user",
-                      "content": f"<transcript>\n{text}\n</transcript>"}],
-    }).encode("utf-8")
-    # Read at call time rather than bound at def time, so a test can point
-    # the request somewhere else.
-    url = f"{ZAI_URL.rstrip('/')}/v1/messages"
-    try:
-        data = _request(url, body, {
-            "User-Agent": USER_AGENT,
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "Content-Type": "application/json",
-        }, timeout=timeout, aborter=aborter)
-    except ApiError as exc:
-        raise explain(exc, service) from None
-    # The answer is a list of blocks, and the ones that are not text - a
-    # thought, a tool call - are not part of the cleanup.
-    content = "".join(block.get("text") or ""
-                      for block in data.get("content") or []
-                      if block.get("type") == "text").strip()
-    if not content:
-        raise ApiError(t("The cleanup model returned an empty reply."))
-    return content
-
-
 def cleanup(text, api_key, model, system_prompt, reasoning="",
             base_url=OPENROUTER_URL, timeout=180, provider="openrouter",
             service="OpenRouter", aborter=None):
@@ -775,11 +739,12 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         return _google_cleanup(text, api_key, model, system_prompt, timeout,
                                aborter, service)
     if provider == "zai":
-        # The Messages API is a third shape, neither OpenAI's nor Google's,
-        # so the base_url this function defaults to is not the one it means.
-        # `reasoning` is dropped here: this protocol has no knob for it.
-        return _zai_cleanup(text, api_key, model, system_prompt, timeout,
-                            aborter, service)
+        # The coding plan's endpoint speaks the same shape OpenRouter does,
+        # so the request below is the request, on the base the caller
+        # chose. `reasoning` is dropped here: the effort knob is
+        # OpenRouter's own extension, and this endpoint was never asked
+        # for it.
+        reasoning = ""
     payload = {
         "model": model,
         "temperature": 0,
@@ -939,8 +904,8 @@ ZAI_MODELS = ("glm-4.6", "glm-4.5-air", "glm-4.5-flash")
 
 
 def zai_models(api_key, base_url=ZAI_URL):
-    """The GLM model ids off the compatibility layer's own list, without
-    the "models/" prefix some layers put on them.
+    """The GLM model ids off the endpoint's own list, without the
+    "models/" prefix some endpoints put on them.
 
     Only the GLM models are kept, because they are the ones a coding plan
     key runs; the same list can carry other vendors' models, and one of
@@ -952,8 +917,9 @@ def zai_models(api_key, base_url=ZAI_URL):
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="Z.ai"))
     try:
-        data = _get_json(f"{base_url.rstrip('/')}/v1/models",
-                         {"x-api-key": api_key, "User-Agent": USER_AGENT})
+        data = _get_json(f"{base_url.rstrip('/')}/models",
+                         {"Authorization": f"Bearer {api_key}",
+                          "User-Agent": USER_AGENT})
     except ApiError:
         return list(ZAI_MODELS)
     names = []
@@ -968,16 +934,17 @@ def zai_key_status(api_key, base_url=ZAI_URL):
     """Check the key against the model list, claiming no more than it said.
 
     A 401 or a 403 is a verdict on the key. Anything else - including the
-    404 of a compatibility layer with no list endpoint at all - says
-    nothing about the key either way, so it is reported as the list being
-    unavailable rather than as a key that works.
+    404 of an endpoint with no list at all - says nothing about the key
+    either way, so it is reported as the list being unavailable rather
+    than as a key that works.
     """
     if not api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="Z.ai"))
     try:
-        data = _get_json(f"{base_url.rstrip('/')}/v1/models",
-                         {"x-api-key": api_key, "User-Agent": USER_AGENT})
+        data = _get_json(f"{base_url.rstrip('/')}/models",
+                         {"Authorization": f"Bearer {api_key}",
+                          "User-Agent": USER_AGENT})
     except ApiError as exc:
         if exc.status in (401, 403):
             raise explain(exc, "Z.ai") from None

@@ -1261,55 +1261,49 @@ class StoppingGoogleCleanup(unittest.TestCase):
         return f"http://{host}:{port}"
 
 
-def zai_reply(*texts):
-    """The answer as the Messages protocol shapes it: a list of blocks."""
-    return {"content": [{"type": "text", "text": text} for text in texts]}
+def zai_reply(text):
+    """The answer as the chat shape gives it: one choice, one message."""
+    return {"choices": [{"message": {"content": text}}]}
 
 
 class ZaiCleanup(DikteTest):
-    """The Messages shape: Anthropic's wire format, served by Z.ai for the
-    GLM models, on the endpoint a coding plan key opens. Not the
-    pay-as-you-go API beside it, and not a bearer token in sight."""
+    """The coding plan's own endpoint, which speaks the OpenAI chat shape
+    every other hosted cleanup already speaks: a bearer token, a system
+    message, the transcript in a fence. Not the Anthropic Messages format
+    of the pay-as-you-go API beside it."""
 
     def call(self, replies, **kwargs):
+        kwargs.setdefault("base_url", api.ZAI_URL)
         with fake_urlopen(replies) as calls:
             result = api.cleanup("uh, hello", "zk-test", "glm-4.6",
                                  "you clean up text", provider="zai",
                                  service="Z.ai", **kwargs)
         return result, calls
 
-    def test_it_goes_to_the_messages_endpoint(self):
+    def test_it_goes_to_the_coding_plans_endpoint(self):
         _, calls = self.call(zai_reply("Hello."))
         self.assertEqual(
-            calls[0].full_url, "https://api.z.ai/api/anthropic/v1/messages")
+            calls[0].full_url,
+            "https://api.z.ai/api/coding/paas/v4/chat/completions")
 
-    def test_the_key_travels_in_the_header_this_protocol_reads(self):
-        """x-api-key and a version, not a bearer token: the Messages format
-        puts the key somewhere a bearer token never reaches."""
+    def test_the_key_travels_as_a_bearer_token(self):
+        """No x-api-key, no anthropic-version: those are the headers of the
+        Messages format, which this endpoint does not speak."""
         _, calls = self.call(zai_reply("Hello."))
         headers = {k.lower(): v for k, v in calls[0].header_items()}
-        self.assertEqual(headers["x-api-key"], "zk-test")
-        self.assertEqual(headers["anthropic-version"], "2023-06-01")
-        self.assertNotIn("authorization", headers)
-
-    def test_a_ceiling_is_sent_because_the_protocol_demands_one(self):
-        """max_tokens is required rather than polite here: the Messages
-        format refuses a request without it."""
-        _, calls = self.call(zai_reply("Hello."))
-        self.assertEqual(sent_json(calls[0])["max_tokens"], 8192)
+        self.assertEqual(headers["authorization"], "Bearer zk-test")
+        self.assertNotIn("x-api-key", headers)
+        self.assertNotIn("anthropic-version", headers)
 
     def test_the_prompt_and_the_transcript_are_kept_apart(self):
+        """The same fence the OpenRouter request wraps the transcript in,
+        and the same system message in front of it."""
         _, calls = self.call(zai_reply("Hello."))
         payload = sent_json(calls[0])
-        self.assertEqual(payload["system"], "you clean up text")
         self.assertEqual(payload["model"], "glm-4.6")
-
-    def test_the_fence_is_the_one_the_other_providers_get(self):
-        """The transcript rides inside the same <transcript> fence the
-        OpenRouter request wraps it in, whatever reads it afterwards."""
-        _, calls = self.call(zai_reply("Hello."))
-        self.assertEqual(sent_json(calls[0])["messages"],
-                         [{"role": "user",
+        self.assertEqual(payload["messages"],
+                         [{"role": "system", "content": "you clean up text"},
+                          {"role": "user",
                            "content": "<transcript>\nuh, hello\n</transcript>"}])
 
     def test_the_temperature_is_pinned(self):
@@ -1317,8 +1311,9 @@ class ZaiCleanup(DikteTest):
         self.assertEqual(sent_json(calls[0])["temperature"], 0)
 
     def test_no_thinking_knob_is_invented(self):
-        """The protocol has no knob for it on this endpoint, so the setting
-        is ignored rather than translated into a guess."""
+        """The effort knob is OpenRouter's own extension, and this endpoint
+        was never asked for it: the setting is ignored rather than sent
+        somewhere it would be misunderstood."""
         _, calls = self.call(zai_reply("Hello."), reasoning="high")
         payload = sent_json(calls[0])
         self.assertNotIn("thinking", payload)
@@ -1328,28 +1323,30 @@ class ZaiCleanup(DikteTest):
         result, _ = self.call(zai_reply("  Hello.  "))
         self.assertEqual(result, "Hello.")
 
-    def test_several_text_blocks_are_joined(self):
-        """The answer is a list of blocks, and one that is not text - a
-        thought, a tool call - is not part of the cleanup."""
-        reply = {"content": [{"type": "text", "text": "Hello "},
-                             {"type": "thinking", "thinking": "hmm"},
-                             {"type": "text", "text": "there."}]}
-        result, _ = self.call(reply)
-        self.assertEqual(result, "Hello there.")
+    def test_the_base_url_is_the_one_the_caller_chose(self):
+        """The config knob: pointing it at the pay-as-you-go API moves the
+        request, with no second protocol to configure."""
+        _, calls = self.call(zai_reply("Hello."),
+                             base_url="https://open.bigmodel.cn/api/paas/v4")
+        self.assertEqual(
+            calls[0].full_url,
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions")
 
     def test_an_empty_answer(self):
         with fake_urlopen(zai_reply("   ")), self.assertRaises(api.ApiError):
-            api.cleanup("hello", "k", "m", "p", provider="zai")
+            api.cleanup("hello", "k", "m", "p", provider="zai",
+                        base_url=api.ZAI_URL)
 
-    def test_an_answer_with_no_block_at_all(self):
-        with fake_urlopen({"content": []}), self.assertRaises(api.ApiError):
-            api.cleanup("hello", "k", "m", "p", provider="zai")
+    def test_an_answer_with_no_choice_at_all(self):
+        with fake_urlopen({"choices": []}), self.assertRaises(api.ApiError):
+            api.cleanup("hello", "k", "m", "p", provider="zai",
+                        base_url=api.ZAI_URL)
 
     def test_no_key(self):
         with fake_urlopen({}) as calls, \
                 self.assertRaises(api.ApiError) as caught:
             api.cleanup("hello", "", "m", "p", provider="zai",
-                        service="Z.ai")
+                        service="Z.ai", base_url=api.ZAI_URL)
         self.assertEqual(calls, [])
         self.assertIn("Z.ai", str(caught.exception))
 
@@ -1357,14 +1354,14 @@ class ZaiCleanup(DikteTest):
         with fake_urlopen(http_error(401)), \
                 self.assertRaises(api.ApiError) as caught:
             api.cleanup("hello", "zk-bad", "m", "p", provider="zai",
-                        service="Z.ai")
+                        service="Z.ai", base_url=api.ZAI_URL)
         self.assertIn("Z.ai", str(caught.exception))
         self.assertEqual(caught.exception.status, 401)
 
 
 class StoppingZaiCleanup(unittest.TestCase):
-    """The Stop button reaches the Messages request the way it reaches every
-    other one: through the tracked opener, cut off where it stands."""
+    """The Stop button reaches the request the way it reaches every other
+    one: through the tracked opener, cut off where it stands."""
 
     def setUp(self):
         answering = threading.Event()
@@ -1390,17 +1387,17 @@ class StoppingZaiCleanup(unittest.TestCase):
         def post():
             try:
                 api.cleanup("hello", "zk-test", "glm-4.6", "rules",
-                            provider="zai", timeout=30, aborter=aborter)
+                            provider="zai", base_url=self.base_url(),
+                            timeout=30, aborter=aborter)
                 out.append("answered")
             except BaseException as exc:  # noqa: BLE001 - the type is the result
                 out.append(type(exc).__name__)
 
-        with mock.patch.object(api, "ZAI_URL", self.base_url()):
-            thread = threading.Thread(target=post)
-            thread.start()
-            self.assertTrue(self.answering.wait(10))
-            aborter.abort()
-            thread.join(timeout=10)
+        thread = threading.Thread(target=post)
+        thread.start()
+        self.assertTrue(self.answering.wait(10))
+        aborter.abort()
+        thread.join(timeout=10)
         self.assertFalse(thread.is_alive())
         self.assertEqual(out, ["Aborted"])
 
@@ -1412,7 +1409,7 @@ class StoppingZaiCleanup(unittest.TestCase):
 class ZaiModels(DikteTest):
     def reply(self):
         # The list carries other vendors' models beside the GLM ones, and
-        # some layers put a "models/" prefix on the ids.
+        # some endpoints put a "models/" prefix on the ids.
         return {"data": [{"id": "glm-4.6"}, {"id": "models/glm-4.5-air"},
                          {"id": "claude-sonnet-5"}]}
 
@@ -1422,17 +1419,20 @@ class ZaiModels(DikteTest):
             self.assertEqual(api.zai_models("zk-test"),
                              ["glm-4.5-air", "glm-4.6"])
 
-    def test_it_asks_the_compat_layer_with_the_header_it_reads(self):
+    def test_it_asks_the_endpoint_with_the_header_it_reads(self):
+        """A bearer token, the way the chat endpoint reads it - not the
+        x-api-key of the Messages format this endpoint does not speak."""
         with fake_urlopen(self.reply()) as calls:
             api.zai_models("zk-test")
-        self.assertTrue(calls[0].full_url.endswith("/v1/models"))
+        self.assertEqual(calls[0].full_url,
+                         "https://api.z.ai/api/coding/paas/v4/models")
         headers = {k.lower(): v for k, v in calls[0].header_items()}
-        self.assertEqual(headers["x-api-key"], "zk-test")
-        self.assertNotIn("authorization", headers)
+        self.assertEqual(headers["authorization"], "Bearer zk-test")
+        self.assertNotIn("x-api-key", headers)
 
     def test_a_list_that_cannot_be_read_falls_back(self):
-        """A compatibility layer that will not hand over a list is not a
-        reason to show a box with nothing in it."""
+        """An endpoint that will not hand over a list is not a reason to
+        show a box with nothing in it."""
         with fake_urlopen(http_error(404)):
             self.assertEqual(api.zai_models("zk-test"), list(api.ZAI_MODELS))
 
