@@ -702,6 +702,48 @@ class LocalModels(DikteTest):
         # Its own thinking box, because the two default to opposite things.
         self.assertFalse(window.cleanup_form.isRowVisible(window.cleanup_reasoning))
 
+    def test_the_meeting_model_rows_belong_to_openrouter_alone(self):
+        """The minutes follow the cleanup provider, so the Model and
+        Thinking rows were offering OpenRouter models to somebody whose
+        minutes run on Z.ai or Claude Code - a list with nothing to do
+        with their meeting."""
+        window = self.window(cfg.Config())
+        self.assertTrue(window.meeting_form.isRowVisible(window.meeting_model))
+        self.assertTrue(
+            window.meeting_form.isRowVisible(window.meeting_reasoning))
+        self.assertFalse(
+            window.meeting_form.isRowVisible(window.meeting_writer))
+
+    def test_whoever_else_cleans_up_says_who_writes_the_minutes(self):
+        """In place of the two rows, one line naming the writer and its
+        model, so the tab does not look like it is ignoring a choice it
+        never offered."""
+        window = self.window(
+            self.config(cleanup_provider="zai", cleanup_zai_model="glm-4.6"))
+        self.assertFalse(
+            window.meeting_form.isRowVisible(window.meeting_model))
+        self.assertFalse(
+            window.meeting_form.isRowVisible(window.meeting_reasoning))
+        self.assertTrue(
+            window.meeting_form.isRowVisible(window.meeting_writer))
+        said = window.meeting_writer.text()
+        self.assertIn("Z.ai", said)
+        self.assertIn("glm-4.6", said)
+        self.assertIn("API and models", said)
+
+    def test_flipping_the_cleanup_provider_flips_the_meeting_rows(self):
+        window = self.window(cfg.Config())
+        window._select_data(window.cleanup_provider, "zai")
+        self.assertFalse(
+            window.meeting_form.isRowVisible(window.meeting_model))
+        self.assertTrue(
+            window.meeting_form.isRowVisible(window.meeting_writer))
+        window._select_data(window.cleanup_provider, "openrouter")
+        self.assertTrue(
+            window.meeting_form.isRowVisible(window.meeting_model))
+        self.assertFalse(
+            window.meeting_form.isRowVisible(window.meeting_writer))
+
 
 if __name__ == "__main__":
     unittest.main()

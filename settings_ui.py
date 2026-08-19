@@ -1089,14 +1089,16 @@ class SettingsWindow(QDialog):
         layout.addWidget(people)
 
         models = QGroupBox(t("Minutes"))
-        models_form = QFormLayout(models)
+        models_form = self.meeting_form = QFormLayout(models)
         self.meeting_model = QComboBox()
         self.meeting_model.setEditable(True)
         self.meeting_model.addItems(MEETING_MODELS)
         self.meeting_model.setToolTip(t(
-            "An OpenRouter model, and its key, whatever cleans the transcript "
-            "up. Summarising an hour of talk is not a job for the small model "
-            "that may be doing the cleaning."
+            "The model the minutes run on when the cleanup runs on "
+            "OpenRouter, with its key. Summarising an hour of talk is not "
+            "a job for the small model that may be doing the cleaning. "
+            "Anywhere else the write-up follows the cleanup's own model, "
+            "under Settings → API and models."
         ))
         models_form.addRow(t("Model"), self.meeting_model)
         self.meeting_reasoning = QComboBox()
@@ -1107,6 +1109,13 @@ class SettingsWindow(QDialog):
             "whole meeting in its head and work out what was actually decided."
         ))
         models_form.addRow(t("Thinking"), self.meeting_reasoning)
+        # The minutes follow the cleanup provider: OpenRouter keeps a meeting
+        # model of its own, and anywhere else whoever cleans the transcript up
+        # writes them. The two rows above are OpenRouter's alone, so on every
+        # other provider this line stands in for them and says who has the job.
+        self.meeting_writer = QLabel()
+        self.meeting_writer.setWordWrap(True)
+        models_form.addRow(self.meeting_writer)
         self.meeting_language = QComboBox()
         self.meeting_language.addItem(t("Same as dictation"), "")
         for label, code in LANGUAGES:
@@ -1689,6 +1698,10 @@ class SettingsWindow(QDialog):
             conf[spec.setting] = box.currentText().strip() or spec.fallback
         conf["evdev_hotkey"] = self.evdev_enabled.isChecked()
         conf["history_limit"] = self.history_limit.value()
+        # The line on the Meeting tab names the model that writes the
+        # minutes, which what was just saved may have changed. Reads only:
+        # nothing here decides what a Save writes.
+        self._cleanup_provider_changed()
         conf.save()
         # A lowered limit should bite now, not on the next dictation.
         try:
@@ -2095,6 +2108,22 @@ class SettingsWindow(QDialog):
                                         provider != "local")
         self.cleanup_form.setRowVisible(self.local_llm, provider == "local")
         self.cleanup_form.setRowVisible(self.local_llm_options, provider == "local")
+        # The Meeting tab follows the same choice: on OpenRouter the minutes
+        # run on the meeting model, and anywhere else on the cleanup's own
+        # model, so the Model and Thinking rows would be offering a list the
+        # meeting never reads. A line naming the real writer stands in.
+        on_openrouter = provider == "openrouter"
+        self.meeting_form.setRowVisible(self.meeting_model, on_openrouter)
+        self.meeting_form.setRowVisible(self.meeting_reasoning, on_openrouter)
+        self.meeting_form.setRowVisible(self.meeting_writer, not on_openrouter)
+        if not on_openrouter:
+            label = {value: name for name, value in
+                     CLEANUP_PROVIDERS}.get(provider, provider)
+            self.meeting_writer.setText(t(
+                "The minutes are written by whoever cleans the transcript up, "
+                "currently {provider} on {model}. The choice lives under "
+                "Settings → API and models.",
+                provider=t(label), model=cleanup.model(self.conf)))
         binary = cleanup.executable(provider)
         found = shutil.which(binary) if binary else ""
         # Where the words go rather than where the program runs. Transcribing

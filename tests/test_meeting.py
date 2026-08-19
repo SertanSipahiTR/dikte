@@ -569,6 +569,8 @@ class MinutesByTheCleanupProvider(DikteTest):
         self.assertEqual(kwargs["base_url"], self.conf["openrouter_base_url"])
         self.assertEqual(kwargs["timeout"], 600)
         self.assertIs(kwargs["aborter"], worker._abort)
+        # The row names the meeting model that really did the job.
+        self.assertEqual(cfg.read_meetings()[0]["model"], "some/meeting-model")
 
     def test_whoever_else_cleans_up_writes_the_minutes_as_well(self):
         for name in ("local", "claude", "codex"):
@@ -606,6 +608,16 @@ class MinutesByTheCleanupProvider(DikteTest):
         _worker, hosted, chosen = self.run_to_the_minutes()
         hosted.assert_not_called()
         chosen.assert_called_once()
+
+    def test_the_row_names_the_model_that_wrote_the_minutes(self):
+        """The index row recorded meeting_model whoever wrote the minutes,
+        so a write-up by Z.ai's cleaner claimed an OpenRouter model that
+        never touched it."""
+        self.conf["cleanup_provider"] = "zai"
+        self.conf["cleanup_zai_model"] = "glm-4.6"
+        self.conf["meeting_model"] = "some/meeting-model"
+        self.run_to_the_minutes()
+        self.assertEqual(cfg.read_meetings()[0]["model"], "glm-4.6")
 
 
 class StoppingTheMinutes(DikteTest):

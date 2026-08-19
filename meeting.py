@@ -131,8 +131,15 @@ class MeetingPipeline(QObject):
             self._say(t("Writing the minutes…"))
             minutes = self._minutes(transcript)
             title = self._write(doc_path, minutes, transcript, entry)
+            # The row names the model that really wrote them: OpenRouter's
+            # meeting model when the cleanup runs there, and anywhere else
+            # the model that cleanup choice already made - the same one
+            # _minutes dispatched to.
+            writer = (self.conf["meeting_model"]
+                      if cleanup.provider(self.conf) == "openrouter"
+                      else cleanup.model(self.conf))
             cfg.update_meeting(base, status="done", error="", title=title,
-                               model=self.conf["meeting_model"])
+                               model=writer)
             self._discard_audio(wav_path)
             self.finished.emit(base, title)
 

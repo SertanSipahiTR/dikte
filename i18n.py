@@ -638,11 +638,24 @@ TR = {
         "olarak gelirler. İsimler, doğru yazılsınlar diye transkripsiyon modeline "
         "ve tutanağa gider; tutanak bir satıra ancak konuşmanın kendisi kimin "
         "konuştuğunu açık ediyorsa isim yazar.",
+    "The model the minutes run on when the cleanup runs on OpenRouter, "
+    "with its key. Summarising an hour of talk is not a job for the small "
+    "model that may be doing the cleaning. Anywhere else the write-up "
+    "follows the cleanup's own model, under Settings → API and models.":
+        "Temizleme OpenRouter'da yapıldığında tutanakların yazıldığı model, "
+        "anahtarıyla birlikte. Bir saatlik konuşmayı özetlemek, temizlemeyi "
+        "yapan küçük modelin işi değil. Başka bir yerde tutanak, temizliğin "
+        "kendi modelini izler; seçim Ayarlar → API ve modeller altında.",
     "Unlike cleanup, this one is worth some thinking: it has to hold a whole "
     "meeting in its head and work out what was actually decided.":
         "Temizlemenin aksine burada düşünmenin karşılığı var: model bütün "
         "toplantıyı aklında tutup neyin gerçekten karara bağlandığını çıkarmak "
         "zorunda.",
+    "The minutes are written by whoever cleans the transcript up, "
+    "currently {provider} on {model}. The choice lives under "
+    "Settings → API and models.":
+        "Tutanakları, transkripti temizleyen yazar; şu anda {provider}, "
+        "{model} modeliyle. Seçim Ayarlar → API ve modeller altında.",
     "Clean the transcript up first": "Önce transkripti temizle",
     "Runs the cleanup model over the transcript before the minutes are written, "
     "keeping the timestamps and the speaker labels.":
