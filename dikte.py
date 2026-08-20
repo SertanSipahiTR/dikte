@@ -77,6 +77,9 @@ class Dikte:
         self.recorder_owner = None
         self.meeting_state = M_IDLE
         self.meeting_base = ""
+        # The base of the run the working state is about, so a finished or a
+        # failure arriving from any other run can be told from the real one.
+        self._working_base = ""
         self.meeting_message = ""
         self.settings_window = None
         self._quitting = False
@@ -251,6 +254,9 @@ class Dikte:
     def _set_meeting_state(self, state):
         self.meeting_state = state
         if state != M_WORKING:
+            # No run is being waited on anymore, so there is no base left
+            # for a late answer to match itself against.
+            self._working_base = ""
             self.meeting_message = ""
         self._refresh_tray()
 
@@ -686,6 +692,8 @@ class Dikte:
         if self.meeting_state != M_RECORDING:
             return
         self.meeting_ticker.stop()
+        # The run the working state is about to wait on.
+        self._working_base = self.meeting_base
         self._set_meeting_state(M_WORKING)
         self.overlay.show_busy(t("Ending the meeting…"))
         self.meeting_recorder.stop()
@@ -762,6 +770,11 @@ class Dikte:
             self.tray.setToolTip(message)
 
     def _on_meeting_finished(self, base, title):
+        # A stopped run can still come back with an answer - the CLI providers
+        # cannot be interrupted - and one from another run, or after the
+        # waiting was called off, is not this run's to end.
+        if self.meeting_state != M_WORKING or base != self._working_base:
+            return
         self._set_meeting_state(M_IDLE)
         doc_path, _ = cfg.meeting_paths(base)
         self._settle(MEETING, {"ok": True, "base": base, "title": title,
@@ -772,9 +785,12 @@ class Dikte:
             QSystemTrayIcon.MessageIcon.Information, 10000,
         )
 
-    def _on_meeting_failed(self, _base, error):
+    def _on_meeting_failed(self, base, error):
+        # The same door, for the failure of a run nobody is waiting on.
+        if self.meeting_state != M_WORKING or base != self._working_base:
+            return
         self._set_meeting_state(M_IDLE)
-        self._settle(MEETING, {"ok": False, "base": _base, "error": error})
+        self._settle(MEETING, {"ok": False, "base": base, "error": error})
         first_line = error.strip().splitlines()[0]
         self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
         self.tray.showMessage(

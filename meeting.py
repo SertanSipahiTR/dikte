@@ -130,6 +130,10 @@ class MeetingPipeline(QObject):
             self._check()
             self._say(t("Writing the minutes…"))
             minutes = self._minutes(transcript)
+            # The CLI providers cannot be interrupted, so the answer is
+            # checked at the door: a stop that waited the subprocess out
+            # still commits no minutes.
+            self._check()
             title = self._write(doc_path, minutes, transcript, entry)
             # The row names the model that really wrote them: OpenRouter's
             # meeting model when the cleanup runs there, and anywhere else

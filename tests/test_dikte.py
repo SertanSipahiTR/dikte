@@ -259,6 +259,73 @@ class StoppingTheMinutes(unittest.TestCase):
             {"ok": False, "cancelled": True, "error": "cancelled"})
 
 
+class TheLateAnswerOfAStoppedRun(unittest.TestCase):
+    """What arrives after "Stop the minutes" was obeyed.
+
+    The CLI providers cannot be interrupted, so their answer can come back
+    minutes after the stop - by which time the waiting was called off, or a
+    new meeting is already on. A finished or a failure that is not from the
+    run the state machine is waiting on ends nothing and announces nothing,
+    or it would clobber the new state and swear a stopped meeting was
+    written up.
+    """
+
+    def instance(self, state, working_base="20260801-100000"):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.meeting_state = state
+        app.meeting_message = ""
+        app._working_base = working_base if state == dikte.M_WORKING else ""
+        app.overlay = mock.Mock()
+        app.tray = mock.Mock()
+        app._waiters = {}
+        app._settle = mock.Mock()
+        return app
+
+    def finished(self, app, base, title="Kickoff"):
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            dikte.Dikte._on_meeting_finished(app, base, title)
+
+    def failed(self, app, base):
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            dikte.Dikte._on_meeting_failed(app, base, "the CLI died")
+
+    def test_a_finished_from_another_run_ends_nothing(self):
+        """A new meeting was stopped and is being waited on while the
+        called-off one's CLI is still thinking; the old answer must not end
+        the new run's waiting."""
+        app = self.instance(dikte.M_WORKING, working_base="20260802-090000")
+        self.finished(app, "20260801-100000")
+        self.assertEqual(app.meeting_state, dikte.M_WORKING)
+        self.assertFalse(app.overlay.show_done.called)
+        self.assertFalse(app.tray.showMessage.called)
+        self.assertFalse(app._settle.called)
+
+    def test_a_finished_that_arrives_after_the_waiting_was_called_off(self):
+        app = self.instance(dikte.M_IDLE)
+        self.finished(app, "20260801-100000")
+        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        self.assertFalse(app.overlay.show_done.called)
+        self.assertFalse(app.tray.showMessage.called)
+        self.assertFalse(app._settle.called)
+
+    def test_a_failure_nobody_is_waiting_on_says_nothing(self):
+        app = self.instance(dikte.M_IDLE)
+        self.failed(app, "20260801-100000")
+        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        self.assertFalse(app.overlay.show_error.called)
+        self.assertFalse(app.tray.showMessage.called)
+        self.assertFalse(app._settle.called)
+
+    def test_the_answer_of_the_run_being_waited_on_still_lands(self):
+        app = self.instance(dikte.M_WORKING, working_base="20260801-100000")
+        self.finished(app, "20260801-100000")
+        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        app.overlay.show_done.assert_called_once()
+        app.tray.showMessage.assert_called_once()
+        app._settle.assert_called_once()
+        self.assertTrue(app._settle.call_args.args[1]["ok"])
+
+
 class EchoSuppression(unittest.TestCase):
     """What a verb off the socket means when the listener just saw the key.
 

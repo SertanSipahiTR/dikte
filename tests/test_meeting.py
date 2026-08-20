@@ -625,7 +625,9 @@ class StoppingTheMinutes(DikteTest):
 
     The Stop has to reach into the request itself: an hour of transcript is
     minutes of a model thinking, and a flag read between calls is a Stop that
-    does nothing until the work it was meant to stop is already done.
+    does nothing until the work it was meant to stop is already done. The
+    CLI providers are the one place it cannot reach in, and there the answer
+    is checked at the door instead.
     """
 
     def setUp(self):
@@ -678,6 +680,34 @@ class StoppingTheMinutes(DikteTest):
         self.assertEqual((done, failures), ([], []))
         # The audio is the only copy of the meeting; a retry starts from the
         # transcript, and a re-record starts from here.
+        self.assertTrue(self.wav.exists())
+
+    def test_the_answer_a_cli_runs_on_to_give_is_not_believed(self):
+        """A CLI provider cannot be cut off where a request can: the
+        subprocess runs to its end and hands its answer back after the stop
+        landed. The answer is checked at the door, so it commits nothing -
+        not the document, not the row, and no finished to unset a state that
+        was settled when the stop was obeyed."""
+        self.conf["cleanup_provider"] = "claude"
+        worker = meeting.MeetingPipeline(self.conf)
+        done, failures = [], []
+        worker.finished.connect(lambda *args: done.append(args))
+        worker.failed.connect(lambda *args: failures.append(args))
+
+        def chosen(text, *args, **kwargs):
+            worker.stop()      # the user gave up while it still ran
+            return "# Kickoff\n\nAgreed."
+
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(cleanup, "run", side_effect=chosen):
+            worker._work(cfg.read_meetings()[0])
+        row = cfg.read_meetings()[0]
+        self.assertEqual(row["status"], "transcribed")
+        self.assertEqual(row["error"], "Stopped.")
+        self.assertEqual((row["title"], row["model"]), ("", ""))
+        self.assertEqual((done, failures), ([], []))
+        self.assertNotIn("Agreed.", self.doc.read_text(encoding="utf-8"))
         self.assertTrue(self.wav.exists())
 
 
