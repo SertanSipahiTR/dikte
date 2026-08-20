@@ -2119,11 +2119,18 @@ class SettingsWindow(QDialog):
         if not on_openrouter:
             label = {value: name for name, value in
                      CLEANUP_PROVIDERS}.get(provider, provider)
+            # The model has to belong to the provider the combo is naming:
+            # while the two disagree - a choice made and Save not pressed -
+            # the saved setting still holds the last provider's model, and
+            # crediting Z.ai with google/gemini-… is misinformation.
+            model = (cleanup.model(self.conf)
+                     if provider == cleanup.provider(self.conf)
+                     else self._chosen_cleanup_model(provider))
             self.meeting_writer.setText(t(
                 "The minutes are written by whoever cleans the transcript up, "
                 "currently {provider} on {model}. The choice lives under "
                 "Settings → API and models.",
-                provider=t(label), model=cleanup.model(self.conf)))
+                provider=t(label), model=model))
         binary = cleanup.executable(provider)
         found = shutil.which(binary) if binary else ""
         # Where the words go rather than where the program runs. Transcribing
@@ -2155,6 +2162,28 @@ class SettingsWindow(QDialog):
                 "transcript would be pasted. Install it, or pick another one "
                 "above.", binary=binary,
             ))
+
+    def _chosen_cleanup_model(self, provider):
+        """The model on screen for a provider Save has not heard about yet.
+
+        The same reading of the widgets _save does, blanks filled the same
+        way, so the minutes line names the model the choice on screen would
+        run on rather than whatever the last saved provider left behind.
+        """
+        if provider == "google":
+            return (self.cleanup_google_model.currentText().strip()
+                    or cfg.DEFAULTS["cleanup_google_model"])
+        if provider == "zai":
+            return (self.cleanup_zai_model.currentText().strip()
+                    or cfg.DEFAULTS["cleanup_zai_model"])
+        if provider == "claude":
+            return self.cleanup_claude_model.currentText().strip() or "haiku"
+        if provider == "codex":
+            text = self.cleanup_codex_model.currentText().strip()
+            return "codex" if not text or text == t("Codex's own default") else text
+        if provider == "local":
+            return self.local_llm.selected()
+        return self.cleanup_model.currentText().strip()
 
     def _assistant_provider_changed(self):
         provider = self.assistant_provider.currentData() or "claude"

@@ -744,6 +744,34 @@ class LocalModels(DikteTest):
         self.assertFalse(
             window.meeting_form.isRowVisible(window.meeting_writer))
 
+    def test_the_writer_line_names_the_model_of_the_choice_on_screen(self):
+        """The line took the provider from the combo and the model from the
+        saved setting, so picking Z.ai before Save read "currently Z.ai on
+        google/gemini-…" - the last saved provider's model credited to a
+        provider nobody has picked. The model has to come from the choice
+        on screen whenever the two can disagree."""
+        window = self.window(self.config(cleanup_provider="openrouter"))
+        window._select_data(window.cleanup_provider, "zai")
+        said = window.meeting_writer.text()
+        self.assertIn("Z.ai", said)
+        self.assertIn(window.cleanup_zai_model.currentText(), said)
+        self.assertNotIn("google/", said)
+
+    def test_the_writer_line_keeps_the_saved_model_while_the_combo_agrees(self):
+        """With the combo still on the saved provider nothing is on screen
+        that Save has not heard, and the saved model remains the truth."""
+        window = self.window(
+            self.config(cleanup_provider="zai", cleanup_zai_model="glm-4.5-flash"))
+        self.assertIn("glm-4.5-flash", window.meeting_writer.text())
+
+    def test_the_writer_line_falls_back_where_cleanup_would_on_a_blank_box(self):
+        """Claude Code with nothing typed in names haiku - the model
+        cleanup itself falls back to - rather than an empty name."""
+        window = self.window(self.config(cleanup_provider="openrouter"))
+        window.cleanup_claude_model.setCurrentText("")
+        window._select_data(window.cleanup_provider, "claude")
+        self.assertIn("haiku", window.meeting_writer.text())
+
 
 if __name__ == "__main__":
     unittest.main()
