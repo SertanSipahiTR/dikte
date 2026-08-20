@@ -861,22 +861,41 @@ def openrouter_key_status(api_key):
              usage=round(float(usage or 0), 3), limit=round(float(limit), 3))
 
 
+def _models_key_status(url, headers, service, list_key):
+    """Check a key against a model list, claiming no more than the list said.
+
+    A 401 or a 403 is a verdict on the key. Anything else - a network that
+    is down, a rate limit, the 404 of an endpoint with no list at all -
+    says nothing about the key either way, so it is reported as the list
+    being unavailable rather than as a key that works or a key that is
+    broken. Calling a working key broken is worse than not checking at all.
+    """
+    try:
+        data = _get_json(url, headers)
+    except ApiError as exc:
+        if exc.status in (401, 403):
+            raise explain(exc, service) from None
+        return t("The model list is unavailable ({error}), so the key was "
+                 "not checked.", error=exc)
+    return t("Key works. {count} models visible.",
+             count=len(data.get(list_key) or []))
+
+
 def google_key_status(api_key, base_url=GOOGLE_URL):
     """Check the key by asking Google what it is allowed to see.
 
     The key goes in the header rather than the query string it also accepts:
     a URL is written down in logs and in histories, and a header is not.
+    Only a 401 or a 403 says the key is refused; anything else is the list
+    being unavailable, and the key unchecked.
     """
     if not api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="Google AI Studio"))
-    try:
-        data = _get_json(f"{base_url.rstrip('/')}/models",
-                         {"x-goog-api-key": api_key, "User-Agent": USER_AGENT})
-    except ApiError as exc:
-        raise explain(exc, "Google AI Studio") from None
-    return t("Key works. {count} models visible.",
-             count=len(data.get("models") or []))
+    return _models_key_status(f"{base_url.rstrip('/')}/models",
+                              {"x-goog-api-key": api_key,
+                               "User-Agent": USER_AGENT},
+                              "Google AI Studio", "models")
 
 
 # What the model box falls back to when Google's list cannot be read: the
@@ -955,17 +974,10 @@ def zai_key_status(api_key, base_url=ZAI_URL):
     if not api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="Z.ai"))
-    try:
-        data = _get_json(f"{base_url.rstrip('/')}/models",
-                         {"Authorization": f"Bearer {api_key}",
-                          "User-Agent": USER_AGENT})
-    except ApiError as exc:
-        if exc.status in (401, 403):
-            raise explain(exc, "Z.ai") from None
-        return t("The model list is unavailable ({error}), so the key was "
-                 "not checked.", error=exc)
-    return t("Key works. {count} models visible.",
-             count=len(data.get("data") or []))
+    return _models_key_status(f"{base_url.rstrip('/')}/models",
+                              {"Authorization": f"Bearer {api_key}",
+                               "User-Agent": USER_AGENT},
+                              "Z.ai", "data")
 
 
 # The two Scribe models, newest first. Asked for rather than fetched: the

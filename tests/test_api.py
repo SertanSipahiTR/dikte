@@ -1075,6 +1075,23 @@ class GoogleKeyStatus(DikteTest):
                 api.google_key_status("AIza-bad", api.GOOGLE_URL)
         self.assertIn("Settings", str(caught.exception))
 
+    def test_the_network_being_down_leaves_the_key_unchecked(self):
+        """A connection that never happened says nothing about the key.
+        The old behavior raised here, calling a working key broken -
+        which is worse than not checking at all."""
+        with fake_urlopen(url_error()):
+            said = api.google_key_status("AIza-test", api.GOOGLE_URL)
+        self.assertNotIn("Key works", said)
+        self.assertIn("not checked", said)
+
+    def test_an_error_that_is_not_a_verdict_is_not_one(self):
+        """Only a 401 or a 403 is a verdict on the key; anything else is
+        the list being unavailable, the same rule the Z.ai twin follows."""
+        with fake_urlopen(http_error(404)):
+            said = api.google_key_status("AIza-test", api.GOOGLE_URL)
+        self.assertNotIn("Key works", said)
+        self.assertIn("not checked", said)
+
 
 class GoogleModels(DikteTest):
     def reply(self):
