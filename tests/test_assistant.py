@@ -22,6 +22,7 @@ import config as cfg
 from tests.support import (
     DikteTest,
     fake_urlopen,
+    http_error,
     linux_only,
     only_these_tools,
     windows_only,
@@ -784,6 +785,47 @@ class Audit(DikteTest):
         row = self.rows()[0]
         self.assertEqual(row["provider"], "codex")
         self.assertEqual(row["model"], self.config()["assistant_codex_model"])
+
+    def run_or_ask(self, replies, prompt="a secret said out loud"):
+        conf = self.config(assistant_provider="openrouter",
+                           openrouter_api_key="sk-or-test")
+        with fake_urlopen(*replies):
+            assistant.ask(prompt, conf)
+
+    def test_an_openrouter_run_is_audited_like_the_others(self):
+        self.run_or_ask([{"choices": [{"message": {"content": "on Thursday"}}]}])
+        self.assertEqual(len(self.rows()), 1)
+        row = self.rows()[0]
+        self.assertEqual(row["provider"], "openrouter")
+        self.assertEqual(
+            row["model"], self.config()["assistant_openrouter_model"])
+        self.assertIsInstance(row["seconds"], (int, float))
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["error"], "")
+
+    def test_an_openrouter_run_that_failed(self):
+        with self.assertRaises(assistant.AssistantError):
+            self.run_or_ask([http_error(401)])
+        self.assertEqual(len(self.rows()), 1)
+        row = self.rows()[0]
+        self.assertEqual(row["status"], "error")
+        self.assertIn("401", row["error"])
+
+    def test_no_word_of_what_was_said_is_written_over_openrouter(self):
+        self.run_or_ask([{"choices": [{"message": {"content": "on Thursday"}}]}])
+        logged = assistant.AUDIT_FILE.read_text(encoding="utf-8")
+        self.assertNotIn("a secret", logged)
+        self.assertNotIn("said out loud", logged)
+
+    def test_the_command_lines_still_write_one_line_each(self):
+        self.run_ask()
+        self.run_ask("codex", events=[
+            {"type": "thread.started", "thread_id": "t-1"},
+            {"type": "item.completed",
+             "item": {"type": "agent_message", "text": "done"}},
+        ])
+        self.assertEqual([row["provider"] for row in self.rows()],
+                         ["claude", "codex"])
 
     def test_the_log_is_restricted_the_once_it_is_made(self):
         """Like the history it sits beside: restricting costs a process on

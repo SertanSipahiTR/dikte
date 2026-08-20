@@ -226,7 +226,16 @@ def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
     """
     name = provider(conf)
     if name == "openrouter":
-        return _ask_openrouter(prompt, conf, on_stage)
+        # No process comes of it, but it is a run of the agent all the same,
+        # and the run count does not care which kind made it.
+        started = time.monotonic()
+        try:
+            result = _ask_openrouter(prompt, conf, on_stage)
+        except (AssistantError, Cancelled) as exc:
+            _audit(name, conf, started, exc)
+            raise
+        _audit(name, conf, started)
+        return result
 
     binary = executable(name)
     if not shutil.which(binary):
@@ -269,8 +278,9 @@ def _audit(name, conf, started, failure=None):
     row = {
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "provider": name,
-        "model": (conf["assistant_model"] if name == "claude"
-                  else conf["assistant_codex_model"].strip()),
+        "model": (conf["assistant_model"] if name == "claude" else
+                  conf["assistant_codex_model"].strip() if name == "codex" else
+                  conf["assistant_openrouter_model"]),
         "cwd": working_dir(conf),
         "seconds": round(time.monotonic() - started, 1),
         "status": "error" if failure else "ok",
