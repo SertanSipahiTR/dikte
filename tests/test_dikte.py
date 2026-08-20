@@ -11,6 +11,8 @@ import unittest
 from unittest import mock
 
 import api
+import cleanup
+import config as cfg
 import dikte
 from tests.support import linux_only, windows_only
 
@@ -217,6 +219,17 @@ class MeetingsNeedTimes(unittest.TestCase):
         report.assert_called_once()
         self.assertFalse(app.meeting_recorder.start.called)
         self.assertIn("codex", report.call_args.args[0])
+
+    def test_every_cleanup_provider_with_a_key_of_its_own_is_in_the_table(self):
+        """The pre-flight key check is one table, so a provider registered
+        in cleanup with a key of its own and no entry here would sail
+        through the check and refuse an hour later - the very failure the
+        check exists to prevent. The providers left out are exactly the
+        ones that need no key anywhere."""
+        self.assertEqual(
+            set(dikte._MINUTES_KEY_PROVIDERS),
+            {name for name in cleanup.PROVIDERS
+             if hasattr(cfg.Config, f"{name}_key")})
 
 
 class StoppingTheMinutes(unittest.TestCase):

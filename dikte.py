@@ -66,6 +66,17 @@ ECHO_MS = 2000
 # short enough not to sit in the corner for the rest of the hour.
 PEEK_MS = 12000
 
+# The cleanup providers the minutes need a key from, each under the name it is
+# refused by; the key getter is the Config method of the provider's own name.
+# One table rather than a branch per provider, so the next one to join cleanup
+# with a key of its own cannot slip past the check unnoticed - the suite holds
+# the table against cleanup.PROVIDERS, and an hour is too long to find out in.
+_MINUTES_KEY_PROVIDERS = {
+    "openrouter": "OpenRouter",
+    "google": "Google AI Studio",
+    "zai": "Z.ai",
+}
+
 
 class Dikte:
     def __init__(self, app):
@@ -645,23 +656,12 @@ class Dikte:
         # everything else is checked here, because finding it out at the
         # end costs the whole hour.
         who = cleanup.provider(self.conf)
-        if who == "openrouter" and not self.conf.openrouter_key():
+        service = _MINUTES_KEY_PROVIDERS.get(who, "")
+        if service and not getattr(self.conf, f"{who}_key")():
             self._report(t(
-                "Writing up a meeting is done by OpenRouter, and there is no "
-                "key for it. Add one under Settings → API and models before "
-                "recording."), self.overlay)
-            return
-        if who == "google" and not self.conf.google_key():
-            self._report(t(
-                "Writing up a meeting is done by Google AI Studio, and there "
-                "is no key for it. Add one under Settings → API and models "
-                "before recording."), self.overlay)
-            return
-        if who == "zai" and not self.conf.zai_key():
-            self._report(t(
-                "Writing up a meeting is done by Z.ai, and there is no key "
-                "for it. Add one under Settings → API and models before "
-                "recording."), self.overlay)
+                "Writing up a meeting is done by {service}, and there is "
+                "no key for it. Add one under Settings → API and models "
+                "before recording.", service=service), self.overlay)
             return
         binary = cleanup.executable(who)
         if binary and not shutil.which(binary):

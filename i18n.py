@@ -572,16 +572,10 @@ TR = {
         "Tutanakları, transkripti temizleyen yazıyor ve {binary} kurulu "
         "değil. Kur ya da Ayarlar → API ve modeller sekmesinden temizliği "
         "OpenRouter'a bırak.",
-    "Writing up a meeting is done by Google AI Studio, and there is no "
-    "key for it. Add one under Settings → API and models before "
-    "recording.":
-        "Tutanakları Google AI Studio yazıyor ve anahtarı girili değil. "
-        "Kayda başlamadan önce Ayarlar → API ve modeller sekmesinden bir "
-        "tane ekle.",
-    "Writing up a meeting is done by Z.ai, and there is no key "
+    "Writing up a meeting is done by {service}, and there is no key "
     "for it. Add one under Settings → API and models before "
     "recording.":
-        "Tutanakları Z.ai yazıyor ve anahtarı girili değil. "
+        "Tutanakları {service} yazıyor ve anahtarı girili değil. "
         "Kayda başlamadan önce Ayarlar → API ve modeller sekmesinden bir "
         "tane ekle.",
     "Could not work out which speaker output to record. Pick one in "
