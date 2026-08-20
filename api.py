@@ -689,6 +689,20 @@ def local_ceiling(text):
     return max(512, len(text))
 
 
+def fence(text):
+    """The boundary every cleanup request puts around a transcript.
+
+    The closing tag carries a nonce picked per call, because what is inside
+    is speech and speech picks up more than the speaker: the far side of a
+    meeting, a screen playing behind them. A fixed tag could be said out
+    loud, and whatever came after it would land outside the fence, addressed
+    to the model as an instruction; a tag nobody can predict closes the
+    fence and nothing else does.
+    """
+    nonce = secrets.token_hex(8)
+    return f"<transcript-{nonce}>\n{text}\n</transcript-{nonce}>"
+
+
 def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
                     service):
     """generateContent, asked to rewrite a transcript rather than to write
@@ -696,7 +710,7 @@ def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
     body = json.dumps({
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": [{"role": "user", "parts": [
-            {"text": f"<transcript>\n{text}\n</transcript>"},
+            {"text": fence(text)},
         ]}],
         # Not a job that wants invention, wherever it runs.
         "generationConfig": {"temperature": 0},
@@ -750,7 +764,7 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         "temperature": 0,
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"<transcript>\n{text}\n</transcript>"},
+            {"role": "user", "content": fence(text)},
         ],
     }
     if provider == "local-llm":

@@ -7,6 +7,7 @@ one that was always there and is checked here only for still being taken.
 """
 
 import os
+import re
 import subprocess
 import unittest
 from unittest import mock
@@ -176,7 +177,9 @@ class ClaudeCode(DikteTest):
         answer, cmd = self.run_cleanup(stdout="Book it.\n")
         self.assertEqual(answer, "Book it.")
         self.assertEqual(cmd[0], "/usr/bin/claude")
-        self.assertIn("<transcript>\nuh, book it\n</transcript>", cmd)
+        fenced = next(arg for arg in cmd if arg.startswith("<transcript-"))
+        self.assertRegex(fenced, r"\A<transcript-([0-9a-f]{16})>\nuh, book it"
+                                 r"\n</transcript-\1>\Z")
         self.assertEqual(cmd[cmd.index("--system-prompt") + 1], "the rules")
         self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
 
@@ -256,8 +259,10 @@ class Codex(DikteTest):
         answer, cmd = self.run_cleanup(last_message="Book it.\n")
         self.assertEqual(answer, "Book it.")
         self.assertEqual(cmd[:2], ["/usr/bin/codex", "exec"])
-        self.assertEqual(cmd[-1],
-                         "the rules\n\n---\n\n<transcript>\nuh, book it\n</transcript>")
+        self.assertRegex(
+            cmd[-1],
+            r"\Athe rules\n\n---\n\n<transcript-([0-9a-f]{16})>\nuh, book it"
+            r"\n</transcript-\1>\Z")
 
     def test_the_answer_is_read_from_the_file_rather_than_the_noise_on_stdout(self):
         answer, _ = self.run_cleanup(

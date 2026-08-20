@@ -121,7 +121,7 @@ def _local(text, conf, system_prompt, timeout, aborter=None):
 def _wrap(text):
     """The same fence the OpenRouter call puts around it: this is the material,
     not the instruction, however much of it reads like one."""
-    return f"<transcript>\n{text}\n</transcript>"
+    return api.fence(text)
 
 
 # --- Claude Code ----------------------------------------------------------
