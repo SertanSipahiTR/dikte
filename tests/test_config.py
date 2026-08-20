@@ -244,6 +244,68 @@ class Saving(DikteTest):
                             .read_text(encoding="utf-8"))
         self.assertEqual(backup["cleanup_model"], "some/model")
 
+    def test_the_backup_drops_a_key_the_save_took_out(self):
+        """One generation back, but a key you removed is not a setting to
+        recover: it is the one thing worth forgetting, and the backup sat
+        on disk holding it indefinitely otherwise."""
+        conf = self.config(openai_api_key="sk-retired")
+        conf.save()
+        conf["openai_api_key"] = ""
+        conf.save()
+        backup = json.loads((cfg.CONFIG_DIR / "config.json.bak")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(backup["openai_api_key"], "")
+        self.assertNotIn("sk-retired", backup.values())
+
+    def test_the_backup_drops_the_old_half_of_a_rotated_key(self):
+        conf = self.config(openrouter_api_key="sk-first")
+        conf.save()
+        conf["openrouter_api_key"] = "sk-second"
+        conf.save()
+        self.assertEqual(self.read_config_file()["openrouter_api_key"],
+                         "sk-second")
+        backup = json.loads((cfg.CONFIG_DIR / "config.json.bak")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(backup["openrouter_api_key"], "")
+        self.assertNotIn("sk-first", backup.values())
+
+    def test_a_key_the_save_keeps_stays_in_the_backup(self):
+        """The blanking is for keys that changed; one that did not is still
+        the recovery value the backup exists for, and it is in the live
+        file anyway."""
+        conf = self.config(groq_api_key="gsk-still-mine")
+        conf.save()
+        conf["cleanup_model"] = "other/model"
+        conf.save()
+        backup = json.loads((cfg.CONFIG_DIR / "config.json.bak")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(backup["groq_api_key"], "gsk-still-mine")
+
+    def test_the_key_fields_come_from_the_defaults_table(self):
+        """The blanking walks DEFAULTS for names ending in _api_key rather
+        than a list of providers, so one added tomorrow is covered without
+        this file hearing of it."""
+        with mock.patch.object(cfg, "DEFAULTS",
+                               {**cfg.DEFAULTS, "madeup_api_key": ""}):
+            conf = self.config(madeup_api_key="mk-old")
+            conf.save()
+            conf["madeup_api_key"] = ""
+            conf.save()
+        backup = json.loads((cfg.CONFIG_DIR / "config.json.bak")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(backup["madeup_api_key"], "")
+
+    def test_a_previous_file_that_is_not_json_gets_no_backup(self):
+        """The quarantine owns settings that cannot be read; a byte copy of
+        garbage is worthless as a backup, and whatever sat in it would sit
+        in the copy forever."""
+        conf = self.config(openai_api_key="sk-kept")
+        conf.save()
+        cfg.CONFIG_FILE.write_text("{not json any more", encoding="utf-8")
+        conf.save()
+        self.assertEqual(self.read_config_file()["openai_api_key"], "sk-kept")
+        self.assertFalse((cfg.CONFIG_DIR / "config.json.bak").exists())
+
     def test_nothing_is_left_behind_half_written(self):
         cfg.Config().save()
         self.assertEqual([p.name for p in cfg.CONFIG_DIR.iterdir()], ["config.json"])

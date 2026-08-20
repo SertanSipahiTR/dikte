@@ -116,6 +116,13 @@ if ((PURGE)); then
   if [[ -f "$CONFIG_DIR/config.json" ]]; then
     say "$CONFIG_DIR/config.json  (your API keys and every setting)"
   fi
+  # Removed by the same rm -rf as the directory they sit in; listed so the
+  # keys are not thought to survive a purge inside one of them.
+  for extra in config.json.bak config.json.corrupt; do
+    if [[ -f "$CONFIG_DIR/$extra" ]]; then
+      say "$CONFIG_DIR/$extra"
+    fi
+  done
   if [[ -f "$DATA_DIR/history.jsonl" ]]; then
     # grep -c rather than wc -l: a last line with no newline is still a dictation.
     say "$DATA_DIR/history.jsonl  ($(count "$(grep -c '' "$DATA_DIR/history.jsonl" 2>/dev/null || echo 0)" dictation dictations))"

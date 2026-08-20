@@ -52,7 +52,10 @@ either is installed, on Google AI Studio with the Google key speech to text
 already uses, or on Z.ai, on the OpenAI-compatible endpoint a GLM
 coding plan key opens. The keys fall back to `OPENAI_API_KEY`,
 `GROQ_API_KEY` and `OPENROUTER_API_KEY`, and are stored in
-`~/.config/dikte/config.json`, mode 600. Cleanup can be switched off, in which
+`~/.config/dikte/config.json`, mode 600. Beside it in the same directory a
+`config.json.bak` holds the previous save — a key you removed or replaced is
+left out of it — and a `config.json.corrupt` the last settings that could not
+be read. Cleanup can be switched off, in which
 case the raw transcript is pasted, and a thinking model's effort can be set next
 to it.
 

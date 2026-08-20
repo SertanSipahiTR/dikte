@@ -53,7 +53,10 @@ makinede tutan seçenek burada llama.cpp'dir. Sesi yazıya çevirmeyi istersen
 anahtarıyla Google AI Studio'da, ya da bir GLM kodlama planı anahtarının
 açtığı OpenAI-uyumlu uç nokta üzerinden Z.ai'de. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
 `OPENROUTER_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
-içinde, izinler 600. Temizlemeyi tamamen kapatabilirsin, o zaman ham transkript
+içinde, izinler 600. Yanında, aynı dizinde, `config.json.bak` bir önceki
+kaydı tutar — kaldırdığın ya da değiştirdiğin anahtar ona yazılmaz — ve
+`config.json.corrupt` okunamayan son ayarları. Temizlemeyi tamamen
+kapatabilirsin, o zaman ham transkript
 yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebilirsin.
 
 ## Kullanım

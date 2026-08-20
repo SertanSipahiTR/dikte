@@ -638,25 +638,51 @@ class Config:
             print(f"dikte: could not keep the broken settings ({exc})",
                   file=sys.stderr)
 
-    def _back_up_the_previous_file(self):
+    def _back_up_the_previous_file(self, new):
         """One generation of the settings, read before the replace that ends
         the save lands on them. The same empty-then-restricted-then-filled
         write the new file gets, for the same reason: what goes into it is an
-        API key."""
+        API key.
+
+        A key the save is about to remove or replace is blanked on the way
+        in: the backup is for recovering settings, and a key that no longer
+        works is not worth recovering from - it is worth forgetting, and it
+        sat here indefinitely otherwise. A key the save leaves alone stays,
+        which is the recovery value the backup exists for. The key fields
+        are walked out of DEFAULTS so a provider added tomorrow is covered
+        without this function hearing of it.
+        """
         try:
             old = CONFIG_FILE.read_bytes()
         except OSError:
             return
+        try:
+            stored = json.loads(old)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Not parseable, so a key cannot be told apart from any other
+            # byte in it to be blanked. The corrupt-quarantine path owns
+            # settings that cannot be read, and a backup of garbage is
+            # worthless, so none is made.
+            return
+        if not isinstance(stored, dict):
+            # The same measure: a file that is not an object holds no
+            # settings to recover.
+            return
+        for key in DEFAULTS:
+            if (key.endswith("_api_key") and key in stored
+                    and stored[key] != new.get(key)):
+                stored[key] = ""
         bak = CONFIG_FILE.with_suffix(".json.bak")
         tmp = bak.with_name(bak.name + ".tmp")
         tmp.touch()
         restrict_to_owner(tmp)
-        tmp.write_bytes(old)
+        tmp.write_text(json.dumps(stored, ensure_ascii=False, indent=2),
+                       encoding="utf-8")
         tmp.replace(bak)
 
     def save(self):
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        self._back_up_the_previous_file()
+        self._back_up_the_previous_file(self.data)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
         # Restricted while it is still empty. What goes into it is an API key,
         # and a file created here starts out with the list its parent hands
