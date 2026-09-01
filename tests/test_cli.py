@@ -603,9 +603,12 @@ class WithoutAnInstance(DikteTest):
 
     def run_verb(self, argv):
         # launch_gui replaces this process with the application, so it never
-        # comes back in real use and must not be allowed to here.
+        # comes back in real use and must not be allowed to here. Stdin is an
+        # empty pipe, the way a script leaves it, so the ask verb reads it and
+        # finds no question there.
         with mock.patch.object(ipc, "send", return_value=None), \
                 mock.patch.object(cli, "launch_gui") as launch, \
+                mock.patch.object(sys, "stdin", io.StringIO()), \
                 captured() as (out, err):
             code = cli.run(argv)
         return code, out.getvalue(), err.getvalue(), launch
