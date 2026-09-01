@@ -876,6 +876,16 @@ class Defaults(unittest.TestCase):
         the settings window either: a config flip is the whole switch."""
         self.assertIs(cfg.DEFAULTS["meeting_echo_gate"], True)
 
+    def test_the_words_for_the_marks_are_on_by_default(self):
+        """The swap runs on this machine, before the cleanup model, and
+        costs nothing; anybody it surprises is switching it off, not on."""
+        self.assertIs(cfg.DEFAULTS["spoken_punctuation"], True)
+
+    def test_the_extra_spoken_words_ship_empty(self):
+        """A power-user knob with no row in the settings window: the fixed
+        table is the whole feature until somebody writes lines of their own."""
+        self.assertEqual(cfg.DEFAULTS["spoken_punctuation_extra"], "")
+
     def test_every_language_specific_prompt_has_both_languages(self):
         for name in ("CLEANUP_PROMPT", "FILE_CLEANUP_PROMPT", "MEETING_PROMPT",
                      "ASSISTANT_PROMPT"):

@@ -107,17 +107,27 @@ class Pipeline(QObject):
 
             text = raw
             warning = ""
+            # The words for the marks are swapped for the marks themselves
+            # here, on this machine, before anybody else reads the
+            # transcript: no call, no bill, and the cleanup model never sees
+            # "nokta" as a word worth keeping. A command to the agent is
+            # left out of it - that is spoken to a model, which reads
+            # through "comma" without help.
+            if not ask and conf["spoken_punctuation"]:
+                text = cleanup.spoken_punctuation(
+                    text, conf["spoken_punctuation_extra"])
             # Claude reads through “eee” and “hani” without help, so a dictation
             # on its way there is normally sent as it was heard, one API call and
             # a second or two lighter.
             if (conf["assistant_cleanup"] if ask else conf["cleanup_enabled"]):
                 self.stage.emit(t("Cleaning up…"))
                 try:
-                    text = cleanup.run(raw, conf, conf.cleanup_prompt())
+                    text = cleanup.run(text, conf, conf.cleanup_prompt())
                 except api.ApiError as exc:
-                    # Keep the transcript, but never let the failure pass unseen:
-                    # a rejected key would otherwise look like working dictation.
-                    text = raw
+                    # Keep the transcript - the local pass has already been
+                    # applied to it - but never let the failure pass unseen:
+                    # a rejected key would otherwise look like working
+                    # dictation.
                     warning = str(exc)
                     print(f"dikte: cleanup failed: {exc}", file=sys.stderr)
 

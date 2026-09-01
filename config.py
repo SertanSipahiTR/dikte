@@ -477,6 +477,16 @@ DEFAULTS = {
     "cleanup_codex_model": "",         # empty -> whatever Codex is set to
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
 
+    # The words for the marks ("nokta", "comma"), swapped for the marks
+    # themselves on this machine, before any cleanup model runs. On because
+    # it is local, instant and free, and the words are a habit carried over
+    # from every other dictation tool; off is the opt-out.
+    "spoken_punctuation": True,
+    # word=replacement lines of your own, one per line; they add to the
+    # built-in words and override them. No row in the settings window - a
+    # config flip is the whole switch.
+    "spoken_punctuation_extra": "",
+
     # --- llama.cpp, on this machine -----------------------------------------
     # Kept apart from the meeting settings on purpose. Cleanup is punctuation
     # and filler words, which a small model does in a moment; the minutes are a

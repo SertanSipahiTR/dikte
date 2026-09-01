@@ -252,6 +252,59 @@ class Chain(DikteTest):
             pipeline._work(self.wav, 2.0, self.rms, True, None)
         self.assertIn("no claude", failures[0])
 
+    # ---- the words for the marks -------------------------------------------
+
+    def test_a_spoken_mark_is_swapped_before_the_cleanup_model_sees_it(self):
+        run = self.run_chain(transcript="randevu yarın nokta",
+                             cleaned="Randevu yarın.")
+        run["cleanup"].assert_called_once()
+        self.assertEqual(run["cleanup"].call_args.args[0], "randevu yarın.")
+        run["copy"].assert_called_once_with("Randevu yarın.")
+
+    def test_the_history_keeps_the_raw_and_carries_the_swapped_text(self):
+        self.run_chain(transcript="randevu yarın nokta", cleaned="Randevu yarın.")
+        row = cfg.read_history()[0]
+        self.assertEqual(row["raw"], "randevu yarın nokta")
+        self.assertEqual(row["text"], "Randevu yarın.")
+
+    def test_a_spoken_mark_is_swapped_even_when_cleanup_is_off(self):
+        self.conf["cleanup_enabled"] = False
+        run = self.run_chain(transcript="randevu yarın nokta")
+        run["cleanup"].assert_not_called()
+        run["copy"].assert_called_once_with("randevu yarın.")
+        self.assertEqual(run["done"][0],
+                         ("randevu yarın nokta", "randevu yarın.", ""))
+
+    def test_the_local_pass_survives_a_cleanup_that_failed(self):
+        run = self.run_chain(transcript="randevu yarın nokta",
+                             cleanup_error=api.ApiError("rate limited"))
+        _raw, text, warning = run["done"][0]
+        self.assertEqual(text, "randevu yarın.")
+        self.assertIn("rate limited", warning)
+
+    def test_the_spoken_words_can_be_switched_off(self):
+        """Off, the transcript is byte for byte what it always was."""
+        self.conf["spoken_punctuation"] = False
+        run = self.run_chain(transcript="randevu yarın nokta",
+                             cleaned="Randevu yarın.")
+        self.assertEqual(run["cleanup"].call_args.args[0],
+                         "randevu yarın nokta")
+        self.conf["cleanup_enabled"] = False
+        run = self.run_chain(transcript="randevu yarın nokta")
+        run["copy"].assert_called_once_with("randevu yarın nokta")
+        self.assertEqual(run["done"][0],
+                         ("randevu yarın nokta", "randevu yarın nokta", ""))
+
+    def test_extra_spoken_words_come_from_the_config(self):
+        self.conf["spoken_punctuation_extra"] = "bitti=."
+        run = self.run_chain(transcript="tamam bitti", cleaned="Tamam.")
+        self.assertEqual(run["cleanup"].call_args.args[0], "tamam.")
+
+    def test_a_command_to_the_agent_keeps_its_spoken_words(self):
+        run = self.run_chain(ask=True, transcript="hello nokta")
+        run["ask"].assert_called_once()
+        self.assertEqual(run["ask"].call_args.args[0], "hello nokta")
+
     # ---- what is left behind ----------------------------------------------
 
     def test_the_run_is_written_to_the_history(self):

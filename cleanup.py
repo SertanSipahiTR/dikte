@@ -14,6 +14,7 @@ the agent can reach while it reads one, the better.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -62,6 +63,139 @@ def model(conf):
         # here there is only the name of the thing that did it.
         return conf["cleanup_codex_model"].strip() or "codex"
     return conf["cleanup_model"]
+
+
+# --- the words for the marks ---------------------------------------------
+#
+# Whoever dictates for a living says "nokta" and "comma" the way they would
+# press the key, and a second of model time and a fraction of a cent is a
+# high price for the words to keep being words. This is the local pass that
+# swaps them: no call, no latency, done before any model sees the transcript.
+# Exact words only, in either language and any case. Turkish suffixes are
+# out of scope on purpose — deciding where a spoken word ends and a suffix
+# begins is the transcriber's job, not a regex's — so "noktalamadı" stays
+# "noktalamadı" and only a whole "nokta" becomes a period.
+
+SPOKEN_PUNCTUATION = {
+    "nokta": ".", "period": ".",
+    "virgül": ",", "comma": ",",
+    "soru işareti": "?", "question mark": "?",
+    "ünlem": "!", "exclamation mark": "!",
+    "iki nokta": ":", "colon": ":",
+    "noktalı virgül": ";", "semicolon": ";",
+    "açık parantez": "(", "open parenthesis": "(",
+    "kapat parantezi": ")", "close parenthesis": ")",
+    "tire": "—", "dash": "—",
+    "yeni satır": "\n", "new line": "\n",
+    "yeni paragraf": "\n\n", "new paragraph": "\n\n",
+}
+
+# How a replacement is spaced. Everything attaches to the word before it,
+# except an opening parenthesis, which belongs to what follows it, and the
+# dash, which keeps a space on each side the way Turkish sets it.
+_OPENS = frozenset("(")
+_SPACED = frozenset("—")
+_BREAKS = frozenset(("\n", "\n\n"))
+# The space a spoken word sits in: horizontal whitespace, never a newline,
+# which the mark has no business eating.
+_GAP = r"[^\S\n]*"
+
+
+def _fold(word):
+    """`word` as the table spells it, whatever case it arrives in.
+
+    casefold() leaves the capital dotted İ as an i followed by a combining
+    dot, which equals nothing in the table; only that dot is dropped, so the
+    ü in "virgül" keeps its own.
+    """
+    return word.casefold().replace("\u0307", "")
+
+
+def _extra_rules(extra):
+    """The word=replacement lines `extra` holds, folded as table keys.
+
+    A line with no "=" or no word is ignored rather than guessed at, and the
+    first "=" is the one that splits, so a replacement may contain one. The
+    rules add to the fixed table and override it: same spoken word, your
+    replacement.
+    """
+    rules = {}
+    for line in (extra or "").splitlines():
+        word, equals, replacement = line.partition("=")
+        if not equals:
+            continue
+        word = _fold(word.strip())
+        if word:
+            rules[word] = replacement.strip()
+    return rules
+
+
+def spoken_punctuation(text, extra=""):
+    """The transcript with every word for a punctuation mark swapped for it.
+
+    Turkish and English words alike, case-insensitive, whole words only (a
+    word inside a larger word is left alone). A mark attaches to the word
+    before it and keeps one space after itself where text follows; "yeni
+    satır" and "yeni paragraf" leave a line break and a blank line, with
+    whatever whitespace followed them folded in. `extra` is word=replacement
+    lines of your own, parsed defensively: malformed lines are ignored.
+    """
+    table = dict(SPOKEN_PUNCTUATION)
+    table.update(_extra_rules(extra))
+    if not text:
+        return text
+
+    # Longest first, so "iki nokta" is replaced before its "nokta" part can
+    # be taken for the period on its own.
+    spoken = sorted(table.items(), key=lambda pair: len(pair[0]),
+                    reverse=True)
+
+    def pattern(word, tail):
+        # The word as a whole word, in any case. The re module's folding
+        # pairs i with İ but not ı with I, so the properly capitalised
+        # Turkish form (i to İ, then upper, which takes ı to I) is tried
+        # alongside the lowercase one; between them they cover every mixed
+        # casing.
+        forms = "|".join(re.escape(form) for form in
+                         {word, word.replace("i", "İ").upper()})
+        return re.compile(
+            rf"(?P<pre>{_GAP})\b(?:{forms})\b(?P<post>{tail})",
+            re.IGNORECASE,
+        )
+
+    def attach(match, mark):
+        after = " " if (match.group("post")
+                        and match.end() < len(match.string)) else ""
+        return mark + after
+
+    def open_(match, mark):
+        return (" " if match.group("pre") else "") + mark
+
+    def both_sides(match, mark):
+        before = " " if match.group("pre") else ""
+        after = " " if (match.group("post")
+                        and match.end() < len(match.string)) else ""
+        return before + mark + after
+
+    def line_break(match, mark):
+        return mark
+
+    # One pass per spacing rule, each over the text the last one left.
+    for wanted, tail, replace in (
+        # Everything but the three special spacings attaches to what precedes.
+        (frozenset(table.values()) - _OPENS - _SPACED - _BREAKS, _GAP, attach),
+        (_OPENS, _GAP, open_),
+        (_SPACED, _GAP, both_sides),
+        # A line command swallows the whitespace after it, so the next
+        # line starts clean rather than behind the spaces that were there.
+        (_BREAKS, r"\s*", line_break),
+    ):
+        for word, mark in spoken:
+            if mark in wanted:
+                text = pattern(word, tail).sub(
+                    lambda match, mark=mark, replace=replace: replace(match, mark),
+                    text)
+    return text
 
 
 def run(text, conf, system_prompt, timeout=180, aborter=None):

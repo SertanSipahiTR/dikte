@@ -373,3 +373,118 @@ class Here(DikteTest):
         with patcher, fake_urlopen(chat_reply("Done.")):
             cleanup.run("uh, done", self.conf, "the rules")
         self.assertEqual(calls, [])
+
+
+class SpokenPunctuation(unittest.TestCase):
+    """The word-for-a-mark swap, which runs on this machine before any model
+    sees the transcript. Pure text in, pure text out: no config, no calls."""
+
+    def test_each_turkish_word_leaves_its_mark(self):
+        for word, mark in (
+            ("nokta", "."), ("virgül", ","), ("soru işareti", "?"),
+            ("ünlem", "!"), ("iki nokta", ":"), ("noktalı virgül", ";"),
+            ("açık parantez", "("), ("kapat parantezi", ")"),
+            ("tire", "—"), ("yeni satır", "\n"), ("yeni paragraf", "\n\n"),
+        ):
+            with self.subTest(word=word):
+                out = cleanup.spoken_punctuation(f"Söyle {word} ve geç")
+                self.assertIn(mark, out)
+                self.assertNotIn(word, out)
+
+    def test_each_english_word_leaves_its_mark(self):
+        for word, mark in (
+            ("period", "."), ("comma", ","), ("question mark", "?"),
+            ("exclamation mark", "!"), ("colon", ":"),
+            ("semicolon", ";"), ("open parenthesis", "("),
+            ("close parenthesis", ")"), ("dash", "—"),
+            ("new line", "\n"), ("new paragraph", "\n\n"),
+        ):
+            with self.subTest(word=word):
+                out = cleanup.spoken_punctuation(f"say {word} and go")
+                self.assertIn(mark, out)
+                self.assertNotIn(word, out)
+
+    def test_the_words_work_in_any_case(self):
+        self.assertEqual(cleanup.spoken_punctuation("bir nokta iki"),
+                         "bir. iki")
+        self.assertEqual(cleanup.spoken_punctuation("bir Nokta iki"),
+                         "bir. iki")
+        self.assertEqual(cleanup.spoken_punctuation("BİR NOKTA İKİ"),
+                         "BİR. İKİ")
+
+    def test_properly_capitalised_turkish_is_still_the_word(self):
+        """The re module's case folding pairs i with İ but not ı with I, so
+        "VİRGÜL" and "NOKTALI" have to be tried as forms of their own."""
+        self.assertEqual(cleanup.spoken_punctuation("bir VİRGÜL iki"),
+                         "bir, iki")
+        self.assertEqual(cleanup.spoken_punctuation("bir NOKTALI VİRGÜL iki"),
+                         "bir; iki")
+        self.assertEqual(cleanup.spoken_punctuation("bir AÇIK PARANTEZ iki"),
+                         "bir (iki")
+
+    def test_a_word_inside_a_larger_word_is_left_alone(self):
+        """Turkish suffix tolerance is out of scope: "noktalamadı" is a word
+        in its own right, not the word for a period wearing a suffix."""
+        self.assertEqual(cleanup.spoken_punctuation(
+            "noktalamadı periodically virgüllü"),
+            "noktalamadı periodically virgüllü")
+
+    def test_a_mark_attaches_to_the_word_before_it(self):
+        self.assertEqual(cleanup.spoken_punctuation(
+            "book it for Thursday nokta"), "book it for Thursday.")
+
+    def test_one_space_follows_a_mark_that_has_company(self):
+        self.assertEqual(cleanup.spoken_punctuation("uh virgül book it"),
+                         "uh, book it")
+
+    def test_a_mark_does_not_eat_the_line_break_after_it(self):
+        self.assertEqual(cleanup.spoken_punctuation("bitti nokta\ndevam"),
+                         "bitti.\ndevam")
+
+    def test_a_new_line_breaks_the_line(self):
+        self.assertEqual(cleanup.spoken_punctuation("bir şey yeni satır devamı"),
+                         "bir şey\ndevamı")
+
+    def test_a_new_paragraph_leaves_a_blank_line(self):
+        self.assertEqual(cleanup.spoken_punctuation(
+            "bir şey yeni paragraf devamı"), "bir şey\n\ndevamı")
+
+    def test_an_opening_parenthesis_belongs_to_what_follows_it(self):
+        self.assertEqual(cleanup.spoken_punctuation(
+            "Paraşüt açık parantez kelime kapat parantezi"),
+            "Paraşüt (kelime)")
+
+    def test_a_dash_keeps_a_space_on_each_side(self):
+        self.assertEqual(cleanup.spoken_punctuation("kelime tire kelime"),
+                         "kelime — kelime")
+
+    def test_two_word_marks_win_over_their_single_word_parts(self):
+        self.assertEqual(cleanup.spoken_punctuation("şey iki nokta oldu"),
+                         "şey: oldu")
+
+    def test_text_without_any_of_the_words_is_untouched(self):
+        text = "Paraşüt, OpenFrame ve öteki — şeyler\nyeni satırda değil"
+        self.assertEqual(cleanup.spoken_punctuation(text), text)
+
+    # ---- the extra list --------------------------------------------------
+
+    def test_an_extra_word_of_your_own_is_applied(self):
+        self.assertEqual(
+            cleanup.spoken_punctuation("gülümseme bitti", extra="gülümseme=:)"),
+            ":) bitti")
+
+    def test_an_extra_line_can_override_a_fixed_word(self):
+        self.assertEqual(
+            cleanup.spoken_punctuation("tamam nokta", extra="nokta=…"),
+            "tamam…")
+
+    def test_malformed_extra_lines_are_ignored(self):
+        for broken in ("nokta", "=.", "", "   =   "):
+            with self.subTest(line=broken):
+                self.assertEqual(
+                    cleanup.spoken_punctuation("tamam nokta", extra=broken),
+                    "tamam.")
+
+    def test_an_empty_extra_leaves_the_fixed_map_alone(self):
+        self.assertEqual(cleanup.spoken_punctuation("bir virgül iki", extra=""),
+                         "bir, iki")

@@ -263,6 +263,26 @@ TR = {
     "Connection works. {count} audio models visible.":
         "Bağlantı tamam. {count} ses modeli görünüyor.",
     "Clean the transcript with a model": "Transkripti bir modelle temizle",
+    "Turn spoken words into punctuation": "Söylenen sözcükleri noktalamaya çevir",
+    "Saying the word for a mark leaves the mark: nokta, virgül, soru "
+    "işareti, ünlem, iki nokta, noktalı virgül, tire, yeni satır, "
+    "yeni paragraf, açık parantez, kapat parantezi — and their English "
+    "counterparts period, comma, question mark, exclamation mark, "
+    "colon, semicolon, dash, new line, new paragraph, open and close "
+    "parenthesis. The swap happens on this machine, before the "
+    "cleanup model runs, and costs nothing. Off means the words stay "
+    "words. Words of your own can be added in the config file, as "
+    "spoken_punctuation_extra lines.":
+        "İşaretin sözcüğünü söylemek işaretin kendisini bırakır: nokta, "
+        "virgül, soru işareti, ünlem, iki nokta, noktalı virgül, tire, "
+        "yeni satır, yeni paragraf, açık parantez, kapat parantezi — ve "
+        "İngilizce karşılıkları period, comma, question mark, exclamation "
+        "mark, colon, semicolon, dash, new line, new paragraph, open and "
+        "close parenthesis. Bu değişim temizleme modeli çalışmadan önce, "
+        "bu bilgisayarda yapılır ve hiçbir şeye mal olmaz. Kapalı "
+        "olduğunda sözcükler sözcük olarak kalır. Kendi sözcüklerin "
+        "config dosyasına spoken_punctuation_extra satırları olarak "
+        "eklenebilir.",
     "OpenRouter is the quickest and the only one that needs nothing installed. "
     "Google AI Studio cleans up on the key speech to text already uses, "
     "and Z.ai on the key a GLM coding plan opens. "

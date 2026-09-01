@@ -56,6 +56,7 @@ CHANGED = {
     "elevenlabs_api_key": "sk_eleven-test-key",
     "elevenlabs_transcribe_model": "scribe_v1",
     "cleanup_enabled": False,
+    "spoken_punctuation": False,
     "cleanup_provider": "local",
     "cleanup_model": "some/other-model",
     "cleanup_google_model": "gemini-2.5-flash",

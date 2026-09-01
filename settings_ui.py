@@ -840,6 +840,20 @@ class SettingsWindow(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
 
+        self.spoken_punctuation = QCheckBox(
+            t("Turn spoken words into punctuation"))
+        self.spoken_punctuation.setToolTip(t(
+            "Saying the word for a mark leaves the mark: nokta, virgül, soru "
+            "işareti, ünlem, iki nokta, noktalı virgül, tire, yeni satır, "
+            "yeni paragraf, açık parantez, kapat parantezi — and their English "
+            "counterparts period, comma, question mark, exclamation mark, "
+            "colon, semicolon, dash, new line, new paragraph, open and close "
+            "parenthesis. The swap happens on this machine, before the "
+            "cleanup model runs, and costs nothing. Off means the words stay "
+            "words. Words of your own can be added in the config file, as "
+            "spoken_punctuation_extra lines."))
+        layout.addWidget(self.spoken_punctuation)
+
         # Two jobs, two sets of rules: dictation is rewritten for reading, an
         # audio file becomes subtitles that have to stay in sync with the voice.
         inner = QTabWidget()
@@ -1539,6 +1553,7 @@ class SettingsWindow(QDialog):
         self.local_llm_preload.setChecked(conf["local_llm_preload"])
         self._select_data(self.local_llm_reasoning, conf["local_llm_reasoning"])
         self.local_llm.load(conf["local_llm_model"], conf["local_llm_repo"])
+        self.spoken_punctuation.setChecked(conf["spoken_punctuation"])
         self.cleanup_prompt.setPlainText(conf["cleanup_prompt"] or cfg.default_cleanup_prompt())
         self.file_cleanup_prompt.setPlainText(
             conf["file_cleanup_prompt"] or cfg.default_file_cleanup_prompt()
@@ -1664,6 +1679,7 @@ class SettingsWindow(QDialog):
         entered["file_cleanup_prompt"] = ("" if file_prompt == cfg.default_file_cleanup_prompt()
                                           else file_prompt)
         entered["transcribe_prompt"] = self.transcribe_prompt.toPlainText().strip()
+        entered["spoken_punctuation"] = self.spoken_punctuation.isChecked()
 
         entered["assistant_provider"] = self.assistant_provider.currentData() or "claude"
         entered["assistant_model"] = (self.assistant_model.currentText().strip()
