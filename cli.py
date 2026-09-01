@@ -29,6 +29,7 @@ import cleanup
 import config as cfg
 import filetranscribe
 import hotkey
+import hub
 import ipc
 import meeting
 import paste
@@ -848,6 +849,9 @@ def build_parser():
                         help="print the answer as one JSON object")
     parser.add_argument("-q", "--quiet", action="store_true",
                         help="keep progress lines off stderr")
+    parser.add_argument("--version", action="version",
+                        version=f"dikte {hub.VERSION}",
+                        help="say which version this is and exit")
     parser.set_defaults(verb="", timeout=0, func=cmd_plain)
     subs = parser.add_subparsers(dest="verb", metavar="COMMAND")
 

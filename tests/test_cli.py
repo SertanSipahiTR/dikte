@@ -17,6 +17,7 @@ import cleanup
 import cli
 import config as cfg
 import hotkey
+import hub
 import ipc
 from tests.support import DikteTest, fake_urlopen
 
@@ -240,6 +241,15 @@ class Parser(unittest.TestCase):
     def test_a_flag_that_falls_back_to_the_setting(self):
         self.assertIs(cli._pick(None, True), True)
         self.assertIs(cli._pick(False, True), False)
+
+    def test_the_version_is_said_and_that_is_all(self):
+        """A packager's first question, answerable with nothing running."""
+        with captured() as (out, err):
+            with self.assertRaises(SystemExit) as raised:
+                self.parse("--version")
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"dikte {hub.VERSION}")
+        self.assertEqual(err.getvalue(), "")
 
 
 class ConfigCommands(DikteTest):

@@ -13,6 +13,9 @@ import pathlib
 import sys
 import unittest
 
+import api
+import hub
+
 SOURCE_DIR = pathlib.Path(__file__).resolve().parent.parent
 REQUIREMENTS = SOURCE_DIR / "requirements.txt"
 
@@ -120,6 +123,32 @@ class Requirements(unittest.TestCase):
         for package in sorted(declared_packages()):
             with self.subTest(package=package):
                 self.assertIn(package, imported)
+
+
+class Version(unittest.TestCase):
+    """Which dikte this is, said where a packager knows to look.
+
+    The User-Agent string used to be the only trace of a version anywhere: no
+    flag to print it, no changelog to read, no tag to build from. A package
+    could not answer "which dikte is this?" without reading the source.
+    """
+
+    CHANGELOG = SOURCE_DIR / "CHANGELOG.md"
+
+    def test_the_number_is_three_numbers(self):
+        """Semantic versioning, pinned cheaply: major, minor, patch."""
+        self.assertRegex(hub.VERSION, r"^\d+\.\d+\.\d+$")
+
+    def test_the_user_agents_name_the_version(self):
+        """Two user agents written down twice would drift apart on a bump."""
+        for user_agent in (hub.USER_AGENT, api.USER_AGENT):
+            with self.subTest(user_agent=user_agent):
+                self.assertIn(f"dikte/{hub.VERSION}", user_agent)
+
+    def test_there_is_a_changelog_that_names_this_version(self):
+        self.assertTrue(self.CHANGELOG.exists(), "no CHANGELOG.md beside the code")
+        self.assertIn(f"[{hub.VERSION}]",
+                      self.CHANGELOG.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

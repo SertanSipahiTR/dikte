@@ -30,7 +30,15 @@ from i18n import t
 GITHUB_API = "https://api.github.com"
 HF_API = "https://huggingface.co/api"
 HF_FILES = "https://huggingface.co"
-USER_AGENT = "dikte/1.0 (+https://github.com/yusufipk/dikte)"
+
+# The one place the number is written down. This module sits under everything
+# else that talks to a website (ggml imports it, api imports ggml), so anybody
+# who wants to say "dikte 1.1.0" - a flag, a user agent - can do so without a
+# cycle. 1.1.0 rather than 1.0.1: what the user agent has claimed all along is
+# 1.0, and what has landed since is providers and meeting work, which is a
+# minor bump and not a patch.
+VERSION = "1.1.0"
+USER_AGENT = f"dikte/{VERSION} (+https://github.com/yusufipk/dikte)"
 
 CACHE_DIR = (pathlib.Path(os.environ.get("XDG_CACHE_HOME")
                           or os.path.expanduser("~/.cache")) / "dikte")
