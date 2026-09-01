@@ -69,6 +69,7 @@ class Recorder(QObject):
         super().__init__(parent)
         self._proc = None
         self._thread = None
+        self._finisher = None
         self._log = None
         self._buffer = bytearray()
         self._rms = []
@@ -100,6 +101,14 @@ class Recorder(QObject):
 
     def start(self, target="", max_seconds=300):
         if self.active:
+            return
+        if self._finisher is not None and self._finisher.is_alive():
+            # The recording before this one is still being finished, and the
+            # finisher has yet to take what the buffer holds: a capture
+            # started now would have its copy walk off with the new one's
+            # opening. It stays refused until the stop is done with, which
+            # is how it always was - a stop that waited used to make this
+            # unreachable by blocking the caller until it was.
             return
         cmd = recording_command(target)
         if not cmd:
@@ -195,15 +204,52 @@ class Recorder(QObject):
             self._buffer = bytearray()
 
     def stop(self):
-        """End the recording and write the WAV file."""
+        """End the recording and write the WAV file.
+
+        The asking is all that happens on the thread this is called from,
+        which is the one the interface is drawn on: the waiting for the
+        recorder to be collected, the joining of the pump, the copy of the
+        buffer and the write of the WAV are what a stop used to freeze that
+        thread for - for as long as ffmpeg took to leave - so they run on a
+        short-lived finisher thread instead, and `stopped` is emitted from
+        there once the file is on disk, queued to this object's thread
+        exactly as the pump's `level` and `failed` already are.
+        """
         if not self._proc:
             return
-        self._terminate()
-        if self._thread:
-            self._thread.join(timeout=2)
-        self._thread = None
-        self._proc = None
-        self._drop_log()
+        self._stopping = True
+        proc, self._proc = self._proc, None
+        pump, self._thread = self._thread, None
+        log, self._log = self._log, None
+        if proc.poll() is None:
+            try:
+                _interrupt(proc)
+            except OSError:
+                pass
+        self._finisher = threading.Thread(
+            target=self._finish, args=(proc, pump, log), daemon=True)
+        self._finisher.start()
+
+    def _finish(self, proc, pump, log):
+        """The rest of a stop: collect the recorder, take what it captured,
+        write the WAV, and say where it is."""
+        try:
+            proc.wait(timeout=1.5)
+        except (subprocess.TimeoutExpired, OSError):
+            # A kill alone ends the recorder but leaves it unreaped - a
+            # zombie - until this process exits; a short wait collects it.
+            try:
+                proc.kill()
+                proc.wait(timeout=1.5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        if pump:
+            pump.join(timeout=2)
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
 
         with self._lock:
             pcm = bytes(self._buffer)

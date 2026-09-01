@@ -19,6 +19,9 @@ import unittest
 import wave
 from unittest import mock
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication
+
 import audio
 from tests.support import (
     DikteTest,
@@ -32,6 +35,12 @@ from tests.support import (
     windows_only,
 )
 from tests.test_config import acl_entries
+
+# One application for the whole run; Qt allows no second one. A stop hands
+# its finishing to a thread of its own, and what that thread announces is
+# queued for the thread of whoever connected - delivered there by an event
+# loop, which a test has to pump for itself.
+_app = QApplication.instance() or QApplication([])
 
 # What ffmpeg prints when asked to list DirectShow devices, copied from a
 # machine rather than invented: the names are localised, they arrive on stderr,
@@ -274,6 +283,39 @@ class StubbornProcess:
 
     def kill(self):
         self.calls.append("kill")
+
+
+class SlowToLeaveProcess(FakeProcess):
+    """A recorder that takes its time leaving, the way ffmpeg does while it
+    flushes what it has: the asking is instant, the leaving is not, and it
+    was the leaving that a stop held the interface for.
+
+    It stays gone only until released - and never for longer than five
+    seconds on its own, so nothing hangs for good either way.
+    """
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.released = threading.Event()
+
+    def wait(self, timeout=None):
+        self.released.wait(timeout=5)
+        self._alive = False
+        return 0
+
+
+def settle(recorder):
+    """Wait out the finisher a stop left running, and hear what it said.
+
+    The waiting, the copy and the WAV write belong to a stop's finishing
+    thread, so there is nothing to read until that thread has ended; and it
+    says what it says cross-thread, which reaches a plain Python slot
+    through the event queue, which no test has a loop running for.
+    """
+    finisher = recorder._finisher
+    if finisher is not None:
+        finisher.join(timeout=5)
+    _app.processEvents()
 
 
 class Interrupting(DikteTest):
@@ -703,6 +745,7 @@ class RecorderChain(DikteTest):
             recorder.start(target=target, max_seconds=max_seconds)
             recorder._thread.join(timeout=5)
             recorder.stop()
+            settle(recorder)
         return recorder, results, failures, popen
 
     def test_the_capture_format_is_what_the_rest_of_the_code_expects(self):
@@ -750,6 +793,7 @@ class RecorderChain(DikteTest):
             recorder._thread.join(timeout=5)
             recorder.cancel()
             recorder.stop()
+            settle(recorder)
         self.assertEqual(results, [])
 
     def test_a_recording_that_runs_past_the_limit_is_cut_off(self):
@@ -821,6 +865,137 @@ class RecorderChain(DikteTest):
             recorder.start()
         self.assertEqual(len(failures), 1)
         self.assertFalse(recorder.active)
+
+
+class FinishingOffTheInterfaceThread(DikteTest):
+    """What a stop does on the thread it was called from.
+
+    That thread is the one the interface is drawn on, and a stop used to do
+    all of its work there - waiting for the recorder to be collected,
+    joining the pump, copying the buffer, writing the WAV - which stood the
+    interface still for as long as ffmpeg took to leave. The asking is all
+    that stays on the calling thread now; the rest is a short-lived
+    finisher thread's, and `stopped` is emitted from there, queued to
+    whoever connected exactly as the pump's `level` and `failed` already
+    are.
+    """
+
+    def recorder_with(self, proc):
+        """A recorder that has pumped `proc` dry and is waiting to be stopped."""
+        recorder = audio.Recorder()
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", return_value=proc):
+            recorder.start()
+        recorder._thread.join(timeout=5)
+        return recorder
+
+    def test_stop_comes_back_while_the_recorder_is_still_leaving(self):
+        proc = SlowToLeaveProcess(tone(1.0))
+        recorder = self.recorder_with(proc)
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.stop()
+        # Already back, with the recorder asked but not yet gone: nothing
+        # has been announced, and the finishing is still going on elsewhere.
+        # A stop that did its own waiting cannot show this - it would still
+        # be inside wait() here, and this line would not be reached.
+        self.assertTrue(proc.signals or proc.terminated,
+                        "the recorder was not asked to stop before stop() "
+                        "came back")
+        self.assertEqual(results, [])
+        self.assertTrue(recorder._finisher.is_alive())
+        proc.released.set()
+        settle(recorder)
+        self.assertEqual(len(results), 1)
+        path, duration, _ = results[0]
+        self.addCleanup(os.unlink, path)
+        self.assertAlmostEqual(duration, 1.0, places=2)
+
+    def test_the_recording_is_whole_before_anyone_is_told_it_exists(self):
+        """The slot is connected to run where the signal is raised - on the
+        finisher, at the moment of saying - so what it sees is what any
+        listener finds when the news arrives, and the news must not beat
+        the file it is about."""
+        proc = FakeProcess(tone(1.0))
+        recorder = self.recorder_with(proc)
+        seen = []
+
+        def check(path, duration, rms):
+            with contextlib.closing(wave.open(path, "rb")) as wav:
+                seen.append((wav.getnframes(), wav.getframerate()))
+
+        recorder.stopped.connect(check, Qt.ConnectionType.DirectConnection)
+        recorder.stop()
+        settle(recorder)
+        self.assertEqual(seen, [(audio.RATE, audio.RATE)])
+
+    def test_a_second_stop_changes_nothing_about_the_first(self):
+        proc = SlowToLeaveProcess(tone(1.0))
+        recorder = self.recorder_with(proc)
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.stop()
+        recorder.stop()
+        proc.released.set()
+        settle(recorder)
+        self.assertEqual(len(results), 1)
+        self.addCleanup(os.unlink, results[0][0])
+        asks = len(proc.signals) + int(proc.terminated)
+        self.assertEqual(asks, 1)
+
+    def test_stopping_an_idle_recorder_says_and_does_nothing(self):
+        recorder = audio.Recorder()
+        results, failures = [], []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.failed.connect(failures.append)
+        recorder.stop()
+        settle(recorder)
+        self.assertEqual(results, [])
+        self.assertEqual(failures, [])
+        self.assertIsNone(recorder._finisher)
+
+    def test_the_recorder_can_be_used_again_once_a_stop_has_finished(self):
+        made = iter([FakeProcess(tone(1.0)), FakeProcess(silence(0.5))])
+        recorder = audio.Recorder()
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen",
+                               side_effect=lambda *a, **k: next(made)):
+            for _ in range(2):
+                recorder.start()
+                recorder._thread.join(timeout=5)
+                recorder.stop()
+                settle(recorder)
+        self.assertFalse(recorder.active)
+        self.assertEqual(len(results), 2)
+        for path, _, _ in results:
+            self.addCleanup(os.unlink, path)
+        self.assertAlmostEqual(results[0][1], 1.0, places=2)
+        self.assertAlmostEqual(results[1][1], 0.5, places=2)
+        with contextlib.closing(wave.open(results[1][0], "rb")) as wav:
+            self.assertEqual(wav.getnframes(), audio.RATE // 2)
+
+    def test_a_recording_cannot_start_while_the_last_is_being_finished(self):
+        """The finisher has yet to take what the buffer holds, and a capture
+        started now would have its copy walk off with the new recording's
+        opening. A start waits, as it always had to, for the stop to be done
+        with."""
+        proc = SlowToLeaveProcess(tone(1.0))
+        recorder = self.recorder_with(proc)
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.stop()
+        with mock.patch.object(subprocess, "Popen") as popen:
+            recorder.start()
+        popen.assert_not_called()
+        self.assertFalse(recorder.active)
+        proc.released.set()
+        settle(recorder)
+        self.assertEqual(len(results), 1)
+        self.addCleanup(os.unlink, results[0][0])
 
 
 if __name__ == "__main__":
