@@ -1569,6 +1569,132 @@ class SettingsWindow(QDialog):
         self._refresh_assistant_status()
         self._load_history()
         self._load_minutes()
+        # What the widgets were filled with, read the same way Save reads
+        # them: the two readings side by side are how Save tells the keys the
+        # user changed in this window from the ones to pass through from
+        # disk. Taken last, so nothing after this populates a widget.
+        self._snapshot = self._entered()
+
+    def _entered(self):
+        """Every setting the window has a widget for, as Save stores it.
+
+        One reading of it is taken when the window is filled in and another
+        when Save is pressed; a key that moved between the two is a key the
+        user edited, and no other key is the window's to write.
+        """
+        entered = {}
+        entered["ui_language"] = self.ui_language.currentData() or "auto"
+        entered["mic_target"] = self.mic.currentData() or ""
+        entered["language"] = self.language.currentData() or "auto"
+        entered["auto_paste"] = self.auto_paste.isChecked()
+        entered["paste_shortcut"] = self.paste_shortcut.currentText().strip()
+        entered["restore_clipboard"] = self.restore_clipboard.isChecked()
+        entered["overlay_corner"] = self.corner.currentData() or "bottom-left"
+        entered["max_seconds"] = self.max_seconds.value()
+        entered["skip_silent"] = self.skip_silent.isChecked()
+        entered["silence_db"] = float(self.silence_db.value())
+        entered["filter_hallucinations"] = self.filter_hallucinations.isChecked()
+        entered["keep_audio"] = self.keep_audio.isChecked()
+
+        provider = self.transcribe_provider.currentData() or "local"
+        if provider in self._models:
+            self._models[provider] = self.transcribe_model.currentText().strip()
+        entered["transcribe_provider"] = provider
+        for name, who in cfg.TRANSCRIBERS.items():
+            entered[who.key] = self._key_fields[name].text().strip()
+            entered[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
+        entered["zai_api_key"] = self._key_fields["zai"].text().strip()
+        entered["local_model"] = self.local_whisper.selected()
+        entered["local_gpu"] = self.local_gpu.isChecked()
+        entered["local_preload"] = self.local_preload.isChecked()
+        entered["local_threads"] = self.local_threads.value()
+
+        entered["cleanup_enabled"] = self.cleanup_enabled.isChecked()
+        entered["cleanup_provider"] = self.cleanup_provider.currentData() or "openrouter"
+        entered["cleanup_model"] = self.cleanup_model.currentText().strip()
+        entered["cleanup_google_model"] = (
+            self.cleanup_google_model.currentText().strip()
+            or cfg.DEFAULTS["cleanup_google_model"])
+        entered["cleanup_zai_model"] = (
+            self.cleanup_zai_model.currentText().strip()
+            or cfg.DEFAULTS["cleanup_zai_model"])
+        entered["cleanup_claude_model"] = (self.cleanup_claude_model.currentText().strip()
+                                           or cfg.DEFAULTS["cleanup_claude_model"])
+        codex_cleanup_model = self.cleanup_codex_model.currentText().strip()
+        entered["cleanup_codex_model"] = (
+            "" if codex_cleanup_model == t("Codex's own default") else codex_cleanup_model
+        )
+        entered["cleanup_reasoning"] = self.cleanup_reasoning.currentData() or ""
+        entered["local_llm_model"] = self.local_llm.selected()
+        entered["local_llm_repo"] = self.local_llm.repository()
+        entered["local_llm_gpu"] = self.local_llm_gpu.isChecked()
+        entered["local_llm_preload"] = self.local_llm_preload.isChecked()
+        entered["local_llm_reasoning"] = self.local_llm_reasoning.currentData() or ""
+
+        # Store an empty prompt when it matches the default, so switching the
+        # interface language also switches the prompt language.
+        prompt = self.cleanup_prompt.toPlainText().strip()
+        entered["cleanup_prompt"] = "" if prompt == cfg.default_cleanup_prompt() else prompt
+        file_prompt = self.file_cleanup_prompt.toPlainText().strip()
+        entered["file_cleanup_prompt"] = ("" if file_prompt == cfg.default_file_cleanup_prompt()
+                                          else file_prompt)
+        entered["transcribe_prompt"] = self.transcribe_prompt.toPlainText().strip()
+
+        entered["assistant_provider"] = self.assistant_provider.currentData() or "claude"
+        entered["assistant_model"] = (self.assistant_model.currentText().strip()
+                                      or cfg.DEFAULTS["assistant_model"])
+        entered["assistant_permission_mode"] = (self.assistant_permission.currentData()
+                                                or "auto")
+        # The editable box shows a label for "no choice", which must not be
+        # stored as if it were a model id.
+        codex_model = self.assistant_codex_model.currentText().strip()
+        entered["assistant_codex_model"] = (
+            "" if codex_model == t("Codex's own default") else codex_model
+        )
+        entered["assistant_codex_sandbox"] = (self.assistant_codex_sandbox.currentData()
+                                              or "workspace-write")
+        entered["assistant_openrouter_model"] = (
+            self.assistant_openrouter_model.currentText().strip()
+            or cfg.DEFAULTS["assistant_openrouter_model"]
+        )
+        entered["assistant_reasoning"] = self.assistant_reasoning.currentData() or ""
+        entered["assistant_dir"] = self.assistant_dir.text().strip()
+        entered["assistant_timeout"] = self.assistant_timeout.value()
+        entered["assistant_session_minutes"] = self.assistant_session_minutes.value()
+        entered["assistant_paste"] = self.assistant_paste.isChecked()
+        entered["assistant_cleanup"] = self.assistant_cleanup.isChecked()
+        assistant_prompt = self.assistant_prompt.toPlainText().strip()
+        entered["assistant_prompt"] = ("" if assistant_prompt == cfg.default_assistant_prompt()
+                                       else assistant_prompt)
+
+        entered["meeting_mic_target"] = self.meeting_mic.currentData() or ""
+        entered["meeting_system_target"] = self.meeting_system.currentData() or ""
+        entered["meeting_self_name"] = self.meeting_self_name.text().strip()
+        entered["meeting_other_name"] = self.meeting_other_name.text().strip()
+        entered["meeting_participants"] = self.meeting_participants.toPlainText().strip()
+        entered["meeting_model"] = (self.meeting_model.currentText().strip()
+                                    or cfg.DEFAULTS["meeting_model"])
+        entered["meeting_reasoning"] = self.meeting_reasoning.currentData() or ""
+        entered["meeting_language"] = self.meeting_language.currentData() or ""
+        entered["meeting_cleanup"] = self.meeting_cleanup.isChecked()
+        entered["meeting_max_seconds"] = self.meeting_max_minutes.value() * 60
+        entered["meeting_keep_audio"] = self.meeting_keep_audio.isChecked()
+        meeting_prompt = self.meeting_prompt.toPlainText().strip()
+        entered["meeting_prompt"] = ("" if meeting_prompt == cfg.default_meeting_prompt()
+                                     else meeting_prompt)
+
+        entered["file_timestamps"] = self.file_timestamps.isChecked()
+        entered["file_cleanup"] = self.file_cleanup.isChecked()
+
+        # Left empty, only the toggle falls back to a default: the application
+        # is unusable without it. The other three stay empty, which is what
+        # turns them off.
+        for which, (box, _status, _missing) in self._shortcut_rows.items():
+            spec = hotkey.SHORTCUTS[which]
+            entered[spec.setting] = box.currentText().strip() or spec.fallback
+        entered["evdev_hotkey"] = self.evdev_enabled.isChecked()
+        entered["history_limit"] = self.history_limit.value()
+        return entered
 
     def _save(self):
         # Before anything is written down, so a combination that is turned
@@ -1586,118 +1712,13 @@ class SettingsWindow(QDialog):
                 )
                 return
 
+        # The keys whose widgets moved since the window was filled in are
+        # written over the file as it stands now; the rest pass through from
+        # it, so a setting changed outside the window meanwhile - on the
+        # command line, say - survives this Save. The shared conf ends up
+        # holding the merged state.
         conf = self.conf
-        conf["ui_language"] = self.ui_language.currentData() or "auto"
-        conf["mic_target"] = self.mic.currentData() or ""
-        conf["language"] = self.language.currentData() or "auto"
-        conf["auto_paste"] = self.auto_paste.isChecked()
-        conf["paste_shortcut"] = self.paste_shortcut.currentText().strip()
-        conf["restore_clipboard"] = self.restore_clipboard.isChecked()
-        conf["overlay_corner"] = self.corner.currentData() or "bottom-left"
-        conf["max_seconds"] = self.max_seconds.value()
-        conf["skip_silent"] = self.skip_silent.isChecked()
-        conf["silence_db"] = float(self.silence_db.value())
-        conf["filter_hallucinations"] = self.filter_hallucinations.isChecked()
-        conf["keep_audio"] = self.keep_audio.isChecked()
-
-        provider = self.transcribe_provider.currentData() or "local"
-        if provider in self._models:
-            self._models[provider] = self.transcribe_model.currentText().strip()
-        conf["transcribe_provider"] = provider
-        for name, who in cfg.TRANSCRIBERS.items():
-            conf[who.key] = self._key_fields[name].text().strip()
-            conf[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
-        conf["zai_api_key"] = self._key_fields["zai"].text().strip()
-        conf["local_model"] = self.local_whisper.selected()
-        conf["local_gpu"] = self.local_gpu.isChecked()
-        conf["local_preload"] = self.local_preload.isChecked()
-        conf["local_threads"] = self.local_threads.value()
-
-        conf["cleanup_enabled"] = self.cleanup_enabled.isChecked()
-        conf["cleanup_provider"] = self.cleanup_provider.currentData() or "openrouter"
-        conf["cleanup_model"] = self.cleanup_model.currentText().strip()
-        conf["cleanup_google_model"] = (
-            self.cleanup_google_model.currentText().strip()
-            or cfg.DEFAULTS["cleanup_google_model"])
-        conf["cleanup_zai_model"] = (
-            self.cleanup_zai_model.currentText().strip()
-            or cfg.DEFAULTS["cleanup_zai_model"])
-        conf["cleanup_claude_model"] = (self.cleanup_claude_model.currentText().strip()
-                                        or cfg.DEFAULTS["cleanup_claude_model"])
-        codex_cleanup_model = self.cleanup_codex_model.currentText().strip()
-        conf["cleanup_codex_model"] = (
-            "" if codex_cleanup_model == t("Codex's own default") else codex_cleanup_model
-        )
-        conf["cleanup_reasoning"] = self.cleanup_reasoning.currentData() or ""
-        conf["local_llm_model"] = self.local_llm.selected()
-        conf["local_llm_repo"] = self.local_llm.repository()
-        conf["local_llm_gpu"] = self.local_llm_gpu.isChecked()
-        conf["local_llm_preload"] = self.local_llm_preload.isChecked()
-        conf["local_llm_reasoning"] = self.local_llm_reasoning.currentData() or ""
-
-        # Store an empty prompt when it matches the default, so switching the
-        # interface language also switches the prompt language.
-        prompt = self.cleanup_prompt.toPlainText().strip()
-        conf["cleanup_prompt"] = "" if prompt == cfg.default_cleanup_prompt() else prompt
-        file_prompt = self.file_cleanup_prompt.toPlainText().strip()
-        conf["file_cleanup_prompt"] = ("" if file_prompt == cfg.default_file_cleanup_prompt()
-                                       else file_prompt)
-        conf["transcribe_prompt"] = self.transcribe_prompt.toPlainText().strip()
-
-        conf["assistant_provider"] = self.assistant_provider.currentData() or "claude"
-        conf["assistant_model"] = (self.assistant_model.currentText().strip()
-                                   or cfg.DEFAULTS["assistant_model"])
-        conf["assistant_permission_mode"] = (self.assistant_permission.currentData()
-                                             or "auto")
-        # The editable box shows a label for "no choice", which must not be
-        # stored as if it were a model id.
-        codex_model = self.assistant_codex_model.currentText().strip()
-        conf["assistant_codex_model"] = (
-            "" if codex_model == t("Codex's own default") else codex_model
-        )
-        conf["assistant_codex_sandbox"] = (self.assistant_codex_sandbox.currentData()
-                                           or "workspace-write")
-        conf["assistant_openrouter_model"] = (
-            self.assistant_openrouter_model.currentText().strip()
-            or cfg.DEFAULTS["assistant_openrouter_model"]
-        )
-        conf["assistant_reasoning"] = self.assistant_reasoning.currentData() or ""
-        conf["assistant_dir"] = self.assistant_dir.text().strip()
-        conf["assistant_timeout"] = self.assistant_timeout.value()
-        conf["assistant_session_minutes"] = self.assistant_session_minutes.value()
-        conf["assistant_paste"] = self.assistant_paste.isChecked()
-        conf["assistant_cleanup"] = self.assistant_cleanup.isChecked()
-        assistant_prompt = self.assistant_prompt.toPlainText().strip()
-        conf["assistant_prompt"] = ("" if assistant_prompt == cfg.default_assistant_prompt()
-                                    else assistant_prompt)
-
-        conf["meeting_mic_target"] = self.meeting_mic.currentData() or ""
-        conf["meeting_system_target"] = self.meeting_system.currentData() or ""
-        conf["meeting_self_name"] = self.meeting_self_name.text().strip()
-        conf["meeting_other_name"] = self.meeting_other_name.text().strip()
-        conf["meeting_participants"] = self.meeting_participants.toPlainText().strip()
-        conf["meeting_model"] = (self.meeting_model.currentText().strip()
-                                 or cfg.DEFAULTS["meeting_model"])
-        conf["meeting_reasoning"] = self.meeting_reasoning.currentData() or ""
-        conf["meeting_language"] = self.meeting_language.currentData() or ""
-        conf["meeting_cleanup"] = self.meeting_cleanup.isChecked()
-        conf["meeting_max_seconds"] = self.meeting_max_minutes.value() * 60
-        conf["meeting_keep_audio"] = self.meeting_keep_audio.isChecked()
-        meeting_prompt = self.meeting_prompt.toPlainText().strip()
-        conf["meeting_prompt"] = ("" if meeting_prompt == cfg.default_meeting_prompt()
-                                  else meeting_prompt)
-
-        conf["file_timestamps"] = self.file_timestamps.isChecked()
-        conf["file_cleanup"] = self.file_cleanup.isChecked()
-
-        # Left empty, only the toggle falls back to a default: the application
-        # is unusable without it. The other three stay empty, which is what
-        # turns them off.
-        for which, (box, _status, _missing) in self._shortcut_rows.items():
-            spec = hotkey.SHORTCUTS[which]
-            conf[spec.setting] = box.currentText().strip() or spec.fallback
-        conf["evdev_hotkey"] = self.evdev_enabled.isChecked()
-        conf["history_limit"] = self.history_limit.value()
+        conf.merge(self._entered(), self._snapshot)
         # The line on the Meeting tab names the model that writes the
         # minutes, which what was just saved may have changed. Reads only:
         # nothing here decides what a Save writes.

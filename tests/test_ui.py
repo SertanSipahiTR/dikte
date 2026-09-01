@@ -180,6 +180,16 @@ class Settings(DikteTest):
             with self.subTest(key=key):
                 self.assertEqual(stored[key], value)
 
+    def test_the_window_reads_back_every_value_it_was_filled_with(self):
+        """Save writes only what moved since the window was filled in, so a
+        widget the extraction forgot to read would never move: edited all
+        day, landed never. The snapshot has to hold every setting the window
+        shows, at the value it was given."""
+        self.write_config(CHANGED)
+        window = self.window(cfg.Config())
+        self.assertEqual({key: window._snapshot[key] for key in CHANGED},
+                         CHANGED)
+
     def test_the_model_box_on_screen_belongs_to_whoever_cleans_up(self):
         """An OpenRouter id and a Claude alias are not the same field."""
         window = self.window(cfg.Config())
@@ -205,6 +215,67 @@ class Settings(DikteTest):
         stored = self.read_config_file()
         self.assertEqual(stored["speech_margin_db"], 15.0)
         self.assertEqual(stored["openrouter_base_url"], "http://localhost:1234/v1")
+
+    def test_a_save_writes_only_what_was_changed_in_the_window(self):
+        """A window left open holds the values it was filled with, and Save
+        wrote every one of them back: a setting the command line changed
+        while the window sat there was silently reverted by a Save that
+        touched nothing. Only the keys whose widgets moved are written now;
+        the rest pass through from the file as it stands."""
+        conf = cfg.Config()
+        window = self.window(conf)
+        outside = cfg.Config()
+        outside["silence_db"] = -42.0
+        outside.save()                      # what `dikte config set` leaves
+        window.max_seconds.setValue(120)    # the window's own edit
+        window._save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["silence_db"], -42.0)
+        self.assertEqual(stored["max_seconds"], 120)
+        self.assertEqual(conf["silence_db"], -42.0)   # the live conf as well
+
+    def test_a_key_changed_on_both_sides_is_the_window_s(self):
+        """An edit somebody can see beats one they cannot."""
+        conf = cfg.Config()
+        window = self.window(conf)
+        window.silence_db.setValue(-70)
+        outside = cfg.Config()
+        outside["silence_db"] = -42.0
+        outside.save()
+        window._save()
+        self.assertEqual(self.read_config_file()["silence_db"], -70.0)
+
+    def test_a_setting_without_a_widget_survives_a_save(self):
+        """Base URLs and the finer recording thresholds have no boxes, and
+        were reverted wholesale by any Save: the CLI-set, stale-window
+        scenario, end to end."""
+        conf = cfg.Config()
+        window = self.window(conf)
+        outside = cfg.Config()
+        outside["openrouter_base_url"] = "http://localhost:1234/v1"
+        outside["speech_margin_db"] = 15.0
+        outside.save()
+        window._save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["openrouter_base_url"],
+                         "http://localhost:1234/v1")
+        self.assertEqual(stored["speech_margin_db"], 15.0)
+
+    def test_a_file_that_broke_while_the_window_was_open_is_not_reset(self):
+        """The Save reads the disk again. A file that cannot be read then -
+        half a write from somewhere else, an editor that lost its way -
+        must not turn the Save into defaults: it starts from what the app
+        already holds, plus the window's edits."""
+        conf = self.config(openai_api_key="sk-mine", cleanup_model="some/model")
+        conf.save()
+        window = self.window(conf)
+        window.max_seconds.setValue(120)
+        cfg.CONFIG_FILE.write_text("{not json any more", encoding="utf-8")
+        window._save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["max_seconds"], 120)
+        self.assertEqual(stored["openai_api_key"], "sk-mine")
+        self.assertEqual(stored["cleanup_model"], "some/model")
 
     def test_a_device_that_is_not_there_now_is_not_taken_as_one_nobody_wants(self):
         """These boxes are filled from the machine, and what is on the machine

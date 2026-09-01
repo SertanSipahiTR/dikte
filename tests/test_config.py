@@ -323,6 +323,113 @@ class Saving(DikteTest):
         self.assertEqual(i18n.language(), "tr")
 
 
+class Merging(DikteTest):
+    """What a settings window's Save hands to Config.merge: the settings as
+    the widgets hold them, beside the same reading taken when the window was
+    filled in. The keys that moved between the two are the user's edits; the
+    rest belong to whoever wrote them last, which is usually not the window.
+    """
+
+    def test_what_is_stored_reads_what_a_save_wrote(self):
+        self.write_config({"cleanup_model": "some/model"})
+        self.assertEqual(cfg.read_stored_settings()["cleanup_model"],
+                         "some/model")
+
+    def test_what_is_stored_is_nothing_when_the_file_is_not_json(self):
+        cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.CONFIG_FILE.write_text("{not json", encoding="utf-8")
+        self.assertIsNone(cfg.read_stored_settings())
+
+    def test_what_is_stored_is_nothing_when_it_is_not_an_object(self):
+        self.write_config([1, 2])
+        self.assertIsNone(cfg.read_stored_settings())
+
+    def test_what_is_stored_is_nothing_when_there_is_no_file(self):
+        self.assertIsNone(cfg.read_stored_settings())
+
+    def test_only_the_keys_that_moved_are_written(self):
+        conf = self.config(cleanup_model="some/model")
+        conf.save()
+        outside = cfg.Config()
+        outside["speech_margin_db"] = 15.0
+        outside.save()
+        conf.merge({"cleanup_model": "other/model"},
+                   {"cleanup_model": "some/model"})
+        conf.save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["cleanup_model"], "other/model")
+        self.assertEqual(stored["speech_margin_db"], 15.0)
+
+    def test_a_key_the_window_left_alone_takes_the_disk_value(self):
+        """The heart of it: a widget holding what it was given must not
+        count as an edit, so the change made outside the window survives
+        the window's own Save."""
+        conf = self.config(cleanup_model="some/model")
+        conf.save()
+        outside = cfg.Config()
+        outside["cleanup_model"] = "outside/model"
+        outside.save()
+        conf.merge({"cleanup_model": "some/model"},   # the widget never moved
+                   {"cleanup_model": "some/model"})
+        self.assertEqual(conf["cleanup_model"], "outside/model")
+
+    def test_a_key_changed_on_both_sides_is_the_window_s(self):
+        """An edit somebody can see beats one they cannot."""
+        conf = self.config(cleanup_model="some/model")
+        conf.save()
+        outside = cfg.Config()
+        outside["cleanup_model"] = "outside/model"
+        outside.save()
+        conf.merge({"cleanup_model": "other/model"},
+                   {"cleanup_model": "some/model"})
+        self.assertEqual(conf["cleanup_model"], "other/model")
+
+    def test_a_broken_file_at_merge_time_falls_back_to_what_is_held(self):
+        """Half a write from somewhere else, or an editor that lost its way:
+        the merge must not turn a Save into defaults over garbage, so it
+        starts from what the Config already holds plus the edits."""
+        conf = self.config(openai_api_key="sk-mine", cleanup_model="some/model")
+        cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.CONFIG_FILE.write_text("{not json any more", encoding="utf-8")
+        conf.merge({"cleanup_model": "other/model"},
+                   {"cleanup_model": "some/model"})
+        conf.save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["cleanup_model"], "other/model")
+        self.assertEqual(stored["openai_api_key"], "sk-mine")
+
+    def test_a_broken_file_is_left_where_it_is_by_the_merge(self):
+        """Quarantining is load()'s call to make; a quiet probe in the
+        middle of a save has no business moving files around."""
+        conf = self.config(cleanup_model="some/model")
+        conf.save()
+        cfg.CONFIG_FILE.write_text("{not json any more", encoding="utf-8")
+        conf.merge({"cleanup_model": "other/model"},
+                   {"cleanup_model": "some/model"})
+        conf.save()
+        self.assertFalse((cfg.CONFIG_DIR / "config.json.corrupt").exists())
+
+    def test_a_corner_under_its_old_name_is_migrated_by_the_merge(self):
+        """The merge reads the disk a second way, so the touches load()
+        gives a stored value have to happen to it too."""
+        conf = self.config(overlay_corner="top-left")
+        conf.save()
+        outside = cfg.Config()
+        outside["overlay_corner"] = "sağ-üst"
+        outside.save()
+        conf.merge({"cleanup_model": "some/model"},   # the corner never moved
+                   {"cleanup_model": "some/model"})
+        self.assertEqual(conf["overlay_corner"], "top-right")
+
+    def test_a_prompt_an_old_version_copied_in_is_dropped_by_the_merge(self):
+        old = "the 1.2 default prompt, whatever it said"
+        with mock.patch.object(cfg, "LEGACY_PROMPTS", {cfg._fingerprint(old)}):
+            self.write_config({"cleanup_prompt": old})
+            conf = cfg.Config()          # the load drops it from memory
+            conf.merge({}, {})           # a Save that changed nothing at all
+            self.assertEqual(conf["cleanup_prompt"], "")
+
+
 class Keys(DikteTest):
     def test_a_stored_key_is_used(self):
         conf = self.config(openai_api_key="  sk-stored  ")

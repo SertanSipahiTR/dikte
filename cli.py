@@ -526,8 +526,11 @@ def _coerce(key, raw):
 
 
 def _tell_instance_to_reload():
-    """A setting changed under a running instance means nothing until it reads
-    it back, and the window it was not changed in would otherwise overwrite it."""
+    """A setting changed under a running instance means nothing until it
+    reads it back. A settings window still open holds the old value in its
+    widgets, but its Save merges now - it writes only the keys changed in
+    the window over the file as it stands - so this change survives one,
+    unless the same key was edited in the window too."""
     ipc.send("reload")
 
 

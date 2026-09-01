@@ -619,13 +619,21 @@ class Config:
             print(f"dikte: could not read settings ({exc}), using defaults",
                   file=sys.stderr)
             self._move_the_broken_file_aside()
+        self._normalize()
+        i18n.set_language(self.data["ui_language"])
+
+    def _normalize(self):
+        """The touches a value read off disk gets, wherever it was read from:
+        a corner stored under its old Turkish name, and a prompt an old
+        version copied in wholesale, which would shadow every later
+        improvement to the default. One copy of them because the merge in
+        Config.merge reads the disk a second way."""
         self.data["overlay_corner"] = _CORNER_MIGRATION.get(
             self.data["overlay_corner"], self.data["overlay_corner"]
         )
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:
             self.data["cleanup_prompt"] = ""
-        i18n.set_language(self.data["ui_language"])
 
     def _move_the_broken_file_aside(self):
         """Keep the settings that could not be read, rather than let the save
@@ -694,6 +702,43 @@ class Config:
             json.dump(self.data, fh, ensure_ascii=False, indent=2)
         tmp.replace(CONFIG_FILE)
         i18n.set_language(self.data["ui_language"])
+
+    def merge(self, entered, snapshot):
+        """Take the settings a window's widgets hold now, over the settings
+        as they stand on disk.
+
+        A window left open holds the values it was filled with, and a Save
+        that wrote them all back would revert everything changed outside it
+        meanwhile - the command line, another window, the application itself
+        - key by key, without a single widget having been touched. So only
+        the keys whose widgets moved since `snapshot` (the same reading,
+        taken when the window was filled in) are written; every other key
+        passes through from the file. A key changed on both sides is the
+        window's: an edit somebody can see beats one they cannot.
+
+        This Config ends up holding the merged state, for the caller's
+        save() and for everybody reading it live.
+        """
+        changed = {key: value for key, value in entered.items()
+                   if key not in snapshot or snapshot[key] != value}
+        stored = read_stored_settings()
+        if stored is None:
+            # Unreadable at the moment of the merge: half a write from
+            # somewhere else, or an editor that lost its way. Nothing is
+            # quarantined here - moving the broken file aside is load()'s
+            # call to make - and a Save must not write defaults over such a
+            # file on the strength of nothing, so the merge starts from what
+            # this Config already holds instead.
+            merged = dict(self.data)
+        else:
+            # Defaults first, so the file keeps holding every setting the
+            # way a save always wrote it; then the disk, which is where a
+            # change made outside the window is waiting.
+            merged = dict(DEFAULTS)
+            merged.update({k: v for k, v in stored.items() if k in DEFAULTS})
+        self.data = merged
+        self._normalize()
+        self.data.update(changed)
 
     def __getitem__(self, key):
         return self.data.get(key, DEFAULTS.get(key))
@@ -841,6 +886,24 @@ class Config:
         theirs = self["meeting_other_name"].strip() or (
             "Karşı taraf" if turkish else "Other side")
         return mine, theirs
+
+
+def read_stored_settings():
+    """The settings file as it stands on disk right now, read without
+    touching any Config that holds it. None when there is nothing there to
+    trust: not JSON, not an object, or not readable at all, in which case
+    the merge in Config.merge falls back to what that Config already holds.
+
+    Deliberately not load(): this never quarantines. Moving the broken file
+    aside is what a load does at a fresh start, with the user watching; a
+    quiet probe in the middle of a save has no business deciding that.
+    """
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as fh:
+            stored = json.load(fh)
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        return None
+    return stored if isinstance(stored, dict) else None
 
 
 def _fingerprint(text):
