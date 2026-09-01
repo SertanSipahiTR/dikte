@@ -543,6 +543,8 @@ class Dikte:
         self.overlay.show_recording()
         self._begin_recording(DICTATION)
         self._set_state(RECORDING)
+        if self.recorder.active:
+            self._prewarm_for_recording()
 
     def start_ask(self):
         if self.ask_state != IDLE or self.recording:
@@ -550,6 +552,8 @@ class Dikte:
         self.ask_overlay.show_recording(asking=True)
         self._begin_recording(ASK)
         self._set_ask_state(RECORDING)
+        if self.recorder.active:
+            self._prewarm_for_recording()
 
     def _begin_recording(self, owner):
         """One microphone, so one of the two holds it at a time."""
@@ -558,6 +562,34 @@ class Dikte:
         self.elapsed.restart()
         self.ticker.start()
         self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"])
+
+    def _prewarm_for_recording(self):
+        """Load the local models while the user is still talking.
+
+        The user spends the whole dictation window speaking; that is free
+        time the model load (5-30s) can disappear into, instead of the
+        first request paying it after the speech has ended. Fire-and-forget
+        like the preload warm: serve() on a server that is already up is a
+        cheap no-op check, so no count is kept, and one that fails says so
+        where the user can act on it, on the request itself. Nothing is
+        warmed for the cloud providers - no TLS pre-open; that
+        investigation was looked into and dropped.
+        """
+        servers = []
+        if self.conf["transcribe_provider"] == "local":
+            servers.append(ggml.whisper)
+        if self.conf["cleanup_enabled"] and cleanup.provider(self.conf) == "local":
+            servers.append(ggml.llm)
+
+        def warm():
+            for server in servers:
+                try:
+                    server.serve()
+                except Exception:
+                    pass  # The request that needs it reports the real error.
+
+        if servers:
+            threading.Thread(target=warm, daemon=True).start()
 
     def stop(self):
         if self.state != RECORDING:
@@ -691,6 +723,7 @@ class Dikte:
         self.overlay.show_meeting()
         QTimer.singleShot(PEEK_MS, self._conceal_meeting_overlay)
         self._set_meeting_state(M_RECORDING)
+        self._prewarm_for_recording()
 
     def stop_meeting(self):
         if self.meeting_state != M_RECORDING:

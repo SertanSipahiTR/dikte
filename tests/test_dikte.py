@@ -19,6 +19,7 @@ import api
 import cleanup
 import config as cfg
 import dikte
+import ggml
 import i18n
 from tests.support import DikteTest, linux_only, windows_only
 
@@ -295,6 +296,145 @@ class MeetingsNeedTimes(unittest.TestCase):
             set(dikte._MINUTES_KEY_PROVIDERS),
             {name for name in cleanup.PROVIDERS
              if hasattr(cfg.Config, f"{name}_key")})
+
+
+class SpeculativeWarmup(unittest.TestCase):
+    """What the starts do about the local models before the first request.
+
+    A local dictation used to pay the model load (5-30s) after the
+    recording, on the request that transcribed it - while the user had been
+    talking all along and the microphone was the only thing busy. The
+    starts now load what the speech will need in the background, so the
+    load disappears into the dictation window instead of following it.
+    """
+
+    class Server:
+        """A ggml server as far as the warmup goes: serve() counted, and
+        able to raise the way a missing binary does."""
+
+        def __init__(self, error=None):
+            self.served = 0
+            self.error = error
+
+        def serve(self):
+            self.served += 1
+            if self.error:
+                raise self.error
+
+    def warm_synchronously(self):
+        """threading with the wait taken out: the warmup target runs where
+        start() is called, so a test reads its result on the next line
+        rather than sleeping for a thread it cannot join."""
+        class Thread:
+            def __init__(self, target, daemon=False):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        return mock.patch.object(dikte.threading, "Thread", Thread)
+
+    def begin(self, method, app, whisper, llm):
+        """Run one of the three recording starts with the servers faked."""
+        with contextlib.ExitStack() as stack:
+            for patch in (mock.patch.object(dikte.ggml, "whisper", whisper),
+                          mock.patch.object(dikte.ggml, "llm", llm),
+                          mock.patch.object(dikte.Dikte, "_refresh_tray"),
+                          mock.patch.object(dikte.Dikte, "_report"),
+                          mock.patch.object(dikte.Dikte, "_set_meeting_state"),
+                          mock.patch.object(dikte.Dikte,
+                                            "_conceal_meeting_overlay"),
+                          self.warm_synchronously()):
+                stack.enter_context(patch)
+            getattr(dikte.Dikte, method)(app)
+
+    def instance(self, transcribe_provider="local",
+                 cleanup_provider="openrouter", cleanup_enabled=True,
+                 recorder_active=True):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.state = dikte.IDLE
+        app.ask_state = dikte.IDLE
+        app._run_id = 0
+        app.recorder_owner = None
+        for name in ("overlay", "ask_overlay", "recorder", "elapsed",
+                     "ticker"):
+            setattr(app, name, mock.Mock())
+        app.recorder.active = recorder_active
+        settings = {"transcribe_provider": transcribe_provider,
+                    "cleanup_provider": cleanup_provider,
+                    "cleanup_enabled": cleanup_enabled,
+                    "mic_target": "", "max_seconds": 300}
+        app.conf = mock.Mock()
+        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
+        return app
+
+    def meeting_instance(self, **settings):
+        app = self.instance(recorder_active=True, **settings)
+        app.meeting_state = dikte.M_IDLE
+        app.conf.transcribe_target.return_value = api.Target(
+            settings.get("transcribe_provider", "local"),
+            "Local whisper", "", "", "m")
+        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
+                     "meeting_ticker"):
+            setattr(app, name, mock.Mock())
+        app.meeting_recorder.active = True
+        return app
+
+    def test_a_local_dictation_with_local_cleanup_loads_both_models(self):
+        app = self.instance(cleanup_provider="local")
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start", app, whisper, llm)
+        self.assertEqual(whisper.served, 1)
+        self.assertEqual(llm.served, 1)
+
+    def test_a_cloud_dictation_with_cloud_cleanup_loads_neither(self):
+        app = self.instance(transcribe_provider="groq",
+                            cleanup_provider="openrouter")
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start", app, whisper, llm)
+        self.assertEqual(whisper.served, 0)
+        self.assertEqual(llm.served, 0)
+
+    def test_a_local_dictation_with_cleanup_off_loads_whisper_only(self):
+        app = self.instance(cleanup_provider="local",
+                            cleanup_enabled=False)
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start", app, whisper, llm)
+        self.assertEqual(whisper.served, 1)
+        self.assertEqual(llm.served, 0)
+
+    def test_the_agent_start_loads_the_models_too(self):
+        app = self.instance(cleanup_provider="local")
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start_ask", app, whisper, llm)
+        self.assertEqual(whisper.served, 1)
+        self.assertEqual(llm.served, 1)
+
+    def test_the_meeting_start_loads_the_models_too(self):
+        app = self.meeting_instance(cleanup_provider="local")
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start_meeting", app, whisper, llm)
+        self.assertEqual(whisper.served, 1)
+        self.assertEqual(llm.served, 1)
+
+    def test_a_serve_that_fails_does_not_stop_the_recording(self):
+        """The warmup is a guess about the future, so its failure is not
+        the recording's: the models that load badly say so later, on the
+        request that needed them, where the user can act on it."""
+        app = self.instance(cleanup_provider="local")
+        whisper = self.Server(error=ggml.LocalError("no binary"))
+        llm = self.Server()
+        self.begin("start", app, whisper, llm)
+        self.assertEqual(app.state, dikte.RECORDING)
+        self.assertTrue(app.recorder.start.called)
+        self.assertEqual(llm.served, 1)
+
+    def test_a_recorder_that_would_not_start_warms_nothing(self):
+        app = self.instance(cleanup_provider="local", recorder_active=False)
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start", app, whisper, llm)
+        self.assertEqual(whisper.served, 0)
+        self.assertEqual(llm.served, 0)
 
 
 class StoppingTheMinutes(unittest.TestCase):
