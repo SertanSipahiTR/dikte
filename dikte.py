@@ -15,6 +15,7 @@ import signal
 import socket
 import sys
 import threading
+import traceback
 
 # A Wayland client cannot place a window in a screen corner, so the indicator
 # is drawn through XWayland.
@@ -1020,6 +1021,25 @@ def _shutdown_signals():
                  if hasattr(signal, name))
 
 
+def install_excepthook():
+    """Own the uncaught-exception hook before the event loop starts.
+
+    An exception nobody caught inside a Qt slot does not unwind to any try
+    block of ours: PyQt6 hands it to sys.excepthook, and the default one it
+    finds makes it call qFatal - abort() - which ends the process on the spot
+    and skips atexit, the thing that shuts a started transcription server
+    down. A hook of our own is the other path PyQt6 offers: the exception is
+    said on stderr like every other note and dropped, and the event loop
+    carries on past the slot that raised.
+    """
+    def note_uncaught(kind, value, tb):
+        print("dikte: unhandled exception, the app continues:",
+              file=sys.stderr)
+        traceback.print_exception(kind, value, tb, file=sys.stderr)
+
+    sys.excepthook = note_uncaught
+
+
 def install_signal_handlers(app):
     """Quit properly on the signals a session sends, rather than dying where we stand.
 
@@ -1095,6 +1115,10 @@ def run_app(args):
         # being lost - which is what a second click of the shortcut meant.
         ipc.send(command or "settings")
         return 0
+
+    # Before anything Qt runs a slot, so that one which raises is a line on
+    # stderr rather than the end of the process.
+    install_excepthook()
 
     app = QApplication(sys.argv)
     app.setApplicationName("Dikte")

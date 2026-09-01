@@ -6,9 +6,14 @@ each platform, which is exactly the part a port gets wrong quietly.
 """
 
 import contextlib
+import io
 import signal
+import sys
 import unittest
 from unittest import mock
+
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication
 
 import api
 import cleanup
@@ -38,6 +43,65 @@ class ShutdownSignals(unittest.TestCase):
     def test_windows_has_no_sighup_to_hang_a_handler_on(self):
         self.assertEqual(dikte._shutdown_signals(),
                          (signal.SIGINT, signal.SIGTERM))
+
+
+class UncaughtExceptions(unittest.TestCase):
+    """What happens to an exception nobody caught inside a Qt slot.
+
+    PyQt6's default is to print it and call qFatal, which aborts the process:
+    atexit never runs, so a started transcription server is left holding its
+    model. A hook of our own is the other path PyQt6 offers - the exception
+    is handed to it and the event loop carries on - and run_app installs one.
+    """
+
+    def test_the_hook_it_installs_says_the_exception_and_returns(self):
+        original = sys.excepthook
+        self.addCleanup(setattr, sys, "excepthook", original)
+        dikte.install_excepthook()
+        self.assertIsNot(sys.excepthook, original)
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError:
+            kind, value, tb = sys.exc_info()
+        with contextlib.redirect_stderr(io.StringIO()) as captured:
+            self.assertIsNone(sys.excepthook(kind, value, tb))
+        said = captured.getvalue()
+        self.assertIn("dikte:", said)
+        self.assertIn("RuntimeError", said)
+        self.assertIn("boom", said)
+
+    def test_a_slot_that_raises_leaves_the_event_loop_running(self):
+        """Measured here rather than trusted: with a custom hook installed,
+        PyQt6 calls it and keeps going. With the default hook the same slot
+        aborts the process outright, which no in-process test could survive.
+        """
+        app = QApplication.instance() or QApplication([])
+        hooked = []
+        events = []
+        original = sys.excepthook
+
+        def note(kind, value, tb):
+            hooked.append(value)
+
+        sys.excepthook = note
+        self.addCleanup(setattr, sys, "excepthook", original)
+
+        def explode():
+            events.append("boom")
+            raise RuntimeError("slot exploded")
+
+        def quit_soon():
+            # Ran only if the loop survived the slot above.
+            events.append("quit")
+            app.quit()
+
+        QTimer.singleShot(0, explode)
+        QTimer.singleShot(300, quit_soon)
+        app.exec()
+
+        self.assertEqual(events, ["boom", "quit"])
+        self.assertEqual(len(hooked), 1)
+        self.assertIsInstance(hooked[0], RuntimeError)
 
 
 class PasteOverride(unittest.TestCase):
