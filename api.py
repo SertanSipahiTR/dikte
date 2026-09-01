@@ -844,7 +844,13 @@ def _get_json(url, headers, timeout=20):
 
 
 def openrouter_key_status(api_key):
-    """Check the key against OpenRouter's own /key endpoint."""
+    """Check the key against OpenRouter's own /key endpoint.
+
+    Only a 401 or a 403 is a verdict on the key. Anything else - a network
+    that is down, a rate limit - says nothing about the key either way, so
+    it is reported as the endpoint being unavailable rather than as a key
+    that works or a key that is broken.
+    """
     if not api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="OpenRouter"))
@@ -852,7 +858,10 @@ def openrouter_key_status(api_key):
         data = _get_json(f"{OPENROUTER_URL}/key",
                          {"Authorization": f"Bearer {api_key}", "User-Agent": USER_AGENT})
     except ApiError as exc:
-        raise explain(exc, "OpenRouter") from None
+        if exc.status in (401, 403):
+            raise explain(exc, "OpenRouter") from None
+        return t("The key endpoint is unavailable ({error}), so the key was "
+                 "not checked.", error=exc)
     info = data.get("data") or {}
     limit, usage = info.get("limit"), info.get("usage")
     if limit is None:

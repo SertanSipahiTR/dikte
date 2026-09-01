@@ -260,6 +260,8 @@ TR = {
         "Anahtar çalışıyor. {limit} sınırının {usage} kadarı kullanılmış.",
     "The model list is unavailable ({error}), so the key was not checked.":
         "Model listesi şimdilik erişilemiyor ({error}); anahtar denenmedi.",
+    "The key endpoint is unavailable ({error}), so the key was not checked.":
+        "Anahtar uç noktası şimdilik erişilemiyor ({error}); anahtar denenmedi.",
 
     # --- settings: prompt ------------------------------------------------
     "System instruction given to the cleanup model. This is where you decide "

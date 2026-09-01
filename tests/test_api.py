@@ -652,6 +652,37 @@ class KeyStatus(DikteTest):
             api.openrouter_key_status("sk-or-bad")
         self.assertEqual(caught.exception.status, 401)
 
+    def test_a_refused_key_is_explained(self):
+        with fake_urlopen(http_error(403)):
+            with self.assertRaises(api.ApiError) as caught:
+                api.openrouter_key_status("sk-or-bad")
+        self.assertIn("Settings", str(caught.exception))
+
+    def test_the_network_being_down_leaves_the_key_unchecked(self):
+        """A connection that never happened says nothing about the key.
+        The old behavior raised here, calling a working key broken -
+        which is worse than not checking at all."""
+        with fake_urlopen(url_error()):
+            said = api.openrouter_key_status("sk-or-test")
+        self.assertNotIn("Key works", said)
+        self.assertIn("not checked", said)
+
+    def test_an_error_that_is_not_a_verdict_is_not_one(self):
+        """Only a 401 or a 403 is a verdict on the key; anything else is
+        the key endpoint being unavailable, the same rule the models
+        twins follow."""
+        for code in (404, 500):
+            with self.subTest(code=code):
+                with fake_urlopen(http_error(code)):
+                    said = api.openrouter_key_status("sk-or-test")
+                self.assertNotIn("Key works", said)
+                self.assertIn("not checked", said)
+
+    def test_the_success_message_is_unchanged(self):
+        with fake_urlopen({"data": {"limit": 10, "usage": 2.5}}):
+            self.assertEqual(api.openrouter_key_status("sk-or-test"),
+                             "Key works. Used 2.5 of 10.0.")
+
 
 class ModelLists(DikteTest):
     def test_openrouter_returns_sorted_ids(self):
