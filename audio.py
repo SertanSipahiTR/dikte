@@ -175,9 +175,12 @@ class Recorder(QObject):
                 _interrupt(proc)
                 proc.wait(timeout=1.5)
             except (subprocess.TimeoutExpired, OSError):
+                # A kill alone ends the recorder but leaves it unreaped - a
+                # zombie - until this process exits; a short wait collects it.
                 try:
                     proc.kill()
-                except OSError:
+                    proc.wait(timeout=1.5)
+                except (subprocess.TimeoutExpired, OSError):
                     pass
 
     def cancel(self):
@@ -704,9 +707,12 @@ class MeetingRecorder(QObject):
                 _interrupt(proc)
                 proc.wait(timeout=2)
             except (subprocess.TimeoutExpired, OSError):
+                # A kill alone ends the recorder but leaves it unreaped - a
+                # zombie - until this process exits; a short wait collects it.
                 try:
                     proc.kill()
-                except OSError:
+                    proc.wait(timeout=2)
+                except (subprocess.TimeoutExpired, OSError):
                     pass
 
     def _close_file(self):

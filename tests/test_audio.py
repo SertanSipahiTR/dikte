@@ -248,6 +248,34 @@ class FakeProcess:
         self._alive = False
 
 
+class StubbornProcess:
+    """A recorder that ignores the polite stop and has to be killed.
+
+    Records every call made on it, in order, with the wait's timeout.
+    """
+
+    def __init__(self):
+        self.calls = []
+
+    def poll(self):
+        return None  # it never ends on its own
+
+    def send_signal(self, sig):
+        self.calls.append("interrupt")
+
+    def terminate(self):
+        self.calls.append("interrupt")
+
+    def wait(self, timeout=None):
+        self.calls.append(("wait", timeout))
+        if "kill" in self.calls:
+            return 0
+        raise subprocess.TimeoutExpired("pw-record", timeout)
+
+    def kill(self):
+        self.calls.append("kill")
+
+
 class Interrupting(DikteTest):
     """How the capture process is told to stop, which is not the same call on
     both platforms and is on the path every single recording ends through."""
@@ -265,6 +293,26 @@ class Interrupting(DikteTest):
         audio._interrupt_windows(proc)
         self.assertEqual(proc.signals, [])
         self.assertTrue(proc.terminated)
+
+
+class Reaping(DikteTest):
+    """A recorder that had to be killed is also waited for, or it sits
+    unreaped - a zombie - until the whole tray app exits."""
+
+    def ordered_calls(self, recorder):
+        recorder._proc = proc = StubbornProcess()
+        recorder._terminate()
+        return proc, [c if isinstance(c, str) else c[0] for c in proc.calls]
+
+    def test_dictation_waits_for_the_recorder_it_kills(self):
+        proc, kinds = self.ordered_calls(audio.Recorder())
+        self.assertEqual(kinds, ["interrupt", "wait", "kill", "wait"])
+        self.assertIsNotNone(proc.calls[-1][1])  # a bounded wait, not a forever one
+
+    def test_a_meeting_waits_for_the_recorder_it_kills(self):
+        proc, kinds = self.ordered_calls(audio.MeetingRecorder())
+        self.assertEqual(kinds, ["interrupt", "wait", "kill", "wait"])
+        self.assertIsNotNone(proc.calls[-1][1])
 
 
 @linux_only
