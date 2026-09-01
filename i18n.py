@@ -718,6 +718,12 @@ TR = {
     "Settings → Meeting.":
         "Hangi ses çıkışının kaydedileceği anlaşılamadı. Ayarlar → Toplantı "
         "sekmesinden seç.",
+    "The microphone is coming through as silence, so the meeting was not "
+    "started. Check the mute key, the headset, and Settings → Meeting, "
+    "then try again.":
+        "Mikrofon sessizlik olarak geliyor, bu yüzden toplantı "
+        "başlatılmadı. Sessizlik tuşunu, kulaklığı ve Ayarlar → Toplantı'yı "
+        "kontrol et, sonra yeniden dene.",
     "Nothing was recorded: {error}": "Hiçbir şey kaydedilmedi: {error}",
     "Transcribing {side}: {index}/{count}…":
         "{side} yazıya çevriliyor: {index}/{count}…",

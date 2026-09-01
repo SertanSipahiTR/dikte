@@ -718,6 +718,25 @@ class Dikte:
                 "OpenRouter clean up instead, under Settings → API and "
                 "models.", binary=binary), self.overlay)
             return
+        # The last thing asked before the hour is given to it: whether the
+        # microphone is carrying anything at all. One muted at the operating
+        # system records digital silence happily for as long as the meeting
+        # runs - a real recording, found out to be an empty one only with
+        # the minutes. A fraction of a second of the mic the meeting would
+        # use answers beforehand. A probe that merely errors says nothing
+        # either way, so it is stepped over: a meeting that cannot start
+        # for a real reason will say so in its own words when it tries.
+        try:
+            probe = audio.mic_probe(
+                self.conf["meeting_mic_target"] or self.conf["mic_target"])
+        except OSError:
+            probe = None
+        if probe is not None and not probe.ok:
+            self._report(t(
+                "The microphone is coming through as silence, so the "
+                "meeting was not started. Check the mute key, the headset, "
+                "and Settings → Meeting, then try again."), self.overlay)
+            return
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)
         self.meeting_recorder.start(

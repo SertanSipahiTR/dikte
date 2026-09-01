@@ -16,6 +16,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 import api
+import audio
 import cleanup
 import config as cfg
 import dikte
@@ -195,7 +196,9 @@ class MeetingsNeedTimes(unittest.TestCase):
     def start(self, app):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
                 mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
-                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"):
+                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"), \
+                mock.patch.object(audio, "mic_probe",
+                                  return_value=audio.MicProbe(-6.0, -25.0, True)):
             dikte.Dikte.start_meeting(app)
         return report
 
@@ -298,6 +301,82 @@ class MeetingsNeedTimes(unittest.TestCase):
              if hasattr(cfg.Config, f"{name}_key")})
 
 
+class MeetingsNeedAMicrophone(unittest.TestCase):
+    """Whether the microphone is carrying anything, asked before the hour.
+
+    A meeting was once recorded for thirteen minutes with the microphone
+    muted at the operating system: the file came back three quarters
+    digital zeros, and that was found out with the minutes, when nothing
+    could be done about it. Timestamps and keys are already asked about at
+    the start; this is the audio leg of the same asking. A probe that
+    cannot answer is not a refusal - a meeting that cannot start for a
+    real reason says so itself, through the start that fails.
+    """
+
+    DEAD = audio.MicProbe(-11.2, -55.0, False)
+    ALIVE = audio.MicProbe(-6.0, -25.0, True)
+
+    def instance(self, meeting_mic="Mikrofon (Toplantı)", mic="Mikrofon"):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.meeting_state = dikte.M_IDLE
+        app.conf = mock.Mock()
+        app.conf.transcribe_target.return_value = api.Target(
+            "groq", "Groq", "a-key", "https://example", "m")
+        app.conf.openrouter_key.return_value = "sk-or-test"
+        settings = {"meeting_mic_target": meeting_mic, "mic_target": mic}
+        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
+        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
+                     "meeting_ticker"):
+            setattr(app, name, mock.Mock())
+        app.meeting_recorder.active = True
+        return app
+
+    def start(self, app, probe):
+        with mock.patch.object(dikte.Dikte, "_report") as report, \
+                mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
+                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"), \
+                mock.patch.object(audio, "mic_probe", **probe) as listened:
+            dikte.Dikte.start_meeting(app)
+        return report, listened
+
+    def test_a_microphone_coming_through_as_silence_is_refused_before_the_hour(self):
+        app = self.instance()
+        report, _ = self.start(app, {"return_value": self.DEAD})
+        report.assert_called_once()
+        said = report.call_args.args[0]
+        self.assertIn("silence", said)
+        self.assertIn("meeting was not started", said)
+        self.assertFalse(app.meeting_recorder.start.called, "it recorded anyway")
+        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+
+    def test_a_healthy_microphone_starts_the_meeting_as_it_always_did(self):
+        app = self.instance()
+        report, _ = self.start(app, {"return_value": self.ALIVE})
+        self.assertFalse(report.called)
+        app.meeting_recorder.start.assert_called_once()
+        started = app.meeting_recorder.start.call_args.args
+        self.assertEqual(started[1], "Mikrofon (Toplantı)")
+
+    def test_the_probe_listens_to_the_microphone_the_meeting_would_record(self):
+        app = self.instance()
+        _, listened = self.start(app, {"return_value": self.ALIVE})
+        listened.assert_called_once_with("Mikrofon (Toplantı)")
+
+    def test_without_a_meeting_microphone_it_listens_to_the_dictation_one(self):
+        app = self.instance(meeting_mic="")
+        _, listened = self.start(app, {"return_value": self.ALIVE})
+        listened.assert_called_once_with("Mikrofon")
+
+    def test_a_probe_that_could_not_listen_is_not_a_refusal(self):
+        """A device that would not answer the probe is a matter for the
+        start that follows, which has failures and words of its own; being
+        told nothing is not being told the microphone is dead."""
+        app = self.instance()
+        report, _ = self.start(app, {"side_effect": OSError("no such device")})
+        self.assertFalse(report.called)
+        app.meeting_recorder.start.assert_called_once()
+
+
 class SpeculativeWarmup(unittest.TestCase):
     """What the starts do about the local models before the first request.
 
@@ -344,6 +423,9 @@ class SpeculativeWarmup(unittest.TestCase):
                           mock.patch.object(dikte.Dikte, "_set_meeting_state"),
                           mock.patch.object(dikte.Dikte,
                                             "_conceal_meeting_overlay"),
+                          mock.patch.object(audio, "mic_probe",
+                                            return_value=audio.MicProbe(
+                                                -6.0, -25.0, True)),
                           self.warm_synchronously()):
                 stack.enter_context(patch)
             getattr(dikte.Dikte, method)(app)

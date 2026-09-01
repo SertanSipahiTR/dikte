@@ -8,6 +8,7 @@ with each other over an hour.
 """
 
 import array
+import collections
 import json
 import math
 import os
@@ -566,8 +567,13 @@ def _numpy():
     return numpy
 
 
-def _open_capture_windows(mic_target, system_target):
-    """The two streams a meeting is recorded from, wrapped as one process."""
+def _meeting_libraries():
+    """soundcard and numpy, or an OSError naming the one that is missing.
+
+    Asked for here rather than at the top of the file for the reasons their
+    own functions give: only a meeting needs them, and a dictation on a
+    machine without them should start rather than fail to.
+    """
     card = _soundcard()
     if card is None:
         raise OSError(t("Recording a meeting needs the soundcard library. "
@@ -575,6 +581,12 @@ def _open_capture_windows(mic_target, system_target):
     if _numpy() is None:
         raise OSError(t("Recording a meeting needs the numpy library. "
                         "Install it with: pip install numpy"))
+    return card
+
+
+def _open_capture_windows(mic_target, system_target):
+    """The two streams a meeting is recorded from, wrapped as one process."""
+    card = _meeting_libraries()
     speaker = system_target or default_monitor()
     if not speaker:
         raise OSError(t("Could not work out which speaker output to record. "
@@ -607,6 +619,120 @@ def _interleave(mine, theirs):
     out[2::4] = theirs[0::2]
     out[3::4] = theirs[1::2]
     return bytes(out)
+
+
+# Where a microphone stops being quiet and starts being missing. Drawn from
+# the recording that wanted this check: healthy speech peaks at -3..-12 dBFS
+# and its RMS sits well clear of -40, while the channel the operating system
+# had muted showed transients near -11 but an RMS of -55, the samples between
+# them being digital zeros. Over the better part of a second, an RMS below
+# -50 dBFS is zeros with the odd click in them, not a person staying quiet -
+# a whisper is louder than that - and an hour of it cannot be written up.
+DEAD_RMS_DBFS = -50.0
+
+# How long past the asked-for seconds a probe keeps waiting for samples
+# before giving up, so that a device slow to hand anything over cannot hold
+# a meeting start hostage.
+PROBE_SLACK = 0.5
+
+MicProbe = collections.namedtuple("MicProbe", "peak_dbfs rms_dbfs ok")
+
+
+def mic_probe(target="", seconds=0.8):
+    """A short grab of the meeting microphone, read and then thrown away.
+
+    A meeting that records into a microphone the operating system has muted
+    finds that out with its minutes, an hour later; this is the fraction of
+    a second that says so beforehand. The microphone is opened the way the
+    meeting itself opens it, read for `seconds`, and closed again, with
+    nothing reaching a file. What cannot be measured raises the OSError a
+    failed meeting start would, and the caller treats that as no answer
+    rather than as a dead microphone.
+    """
+    grab = _probe_windows if sys.platform == "win32" else _probe_linux
+    return _probe_stats(grab(target, seconds))
+
+
+def _dbfs(level):
+    """A 0..1 level as dBFS, with the floor a digital zero reads as."""
+    return 20.0 * math.log10(level) if level > 0 else -100.0
+
+
+def _probe_stats(pcm):
+    """(peak, rms, alive?) in dBFS from a run of s16 samples."""
+    peak, rms = chunk_levels(pcm)
+    rms_dbfs = _dbfs(rms)
+    return MicProbe(_dbfs(peak), rms_dbfs, rms_dbfs >= DEAD_RMS_DBFS)
+
+
+def _probe_grab(record, seconds):
+    """s16 bytes from a recorder's record() until `seconds` is had.
+
+    The deadline rather than the count is the promise: a probe runs on the
+    way to starting a meeting, and a device slow to hand anything over
+    cannot be allowed to hold that start up for longer than the slack.
+    """
+    wanted = int(seconds * RATE) * SAMPLE_WIDTH
+    out = bytearray()
+    deadline = time.monotonic() + seconds + PROBE_SLACK
+    while len(out) < wanted and time.monotonic() < deadline:
+        block = record(numframes=None)
+        if len(block):
+            out += _to_s16(block)
+        else:
+            # Nothing to be had; the same short sleep the meeting's drain
+            # takes, to keep the wait off the core it would spin on.
+            time.sleep(0.005)
+    return bytes(out)
+
+
+def _probe_windows(target, seconds):
+    """The meeting microphone through WASAPI, read the way a meeting reads
+    it, so that whatever the probe hears is what the hour would have."""
+    card = _meeting_libraries()
+    try:
+        microphone = (card.get_microphone(_wasapi_name(target))
+                      if target else card.default_microphone())
+        # Opened and closed within one `with`, so the device is free again
+        # before the meeting opens it for the real hour.
+        with microphone.recorder(samplerate=RATE, channels=1,
+                                 blocksize=CHUNK_FRAMES) as stream:
+            pcm = _probe_grab(stream.record, seconds)
+    except OSError:
+        raise
+    except Exception as exc:      # noqa: BLE001 - the library raises its own
+        raise OSError(str(exc)) from exc
+    if not pcm:
+        # No samples is no verdict: a probe that could not listen says
+        # nothing about whether the meeting can.
+        raise OSError("the microphone handed over no samples to measure")
+    return pcm
+
+
+def _probe_linux(target, seconds):
+    """The meeting microphone through the pulse input a meeting records
+    with, capped at `seconds` of output so the probe ends itself."""
+    if not shutil.which("ffmpeg"):
+        raise OSError(t("ffmpeg not found. Install it to record a meeting."))
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error",
+        "-f", "pulse", "-thread_queue_size", "4096",
+        "-i", target or "default",
+        "-t", str(seconds),
+        "-f", "s16le", "-ar", str(RATE), "-ac", str(CHANNELS), "-",
+    ]
+    try:
+        done = subprocess.run(
+            cmd, capture_output=True, timeout=seconds + PROBE_SLACK,
+            creationflags=spawn.NO_WINDOW)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise OSError(str(exc)) from exc
+    if not done.stdout:
+        # ffmpeg says why it captured nothing, and the last line is the
+        # reason, the way the meeting's own failures are reported.
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"ffmpeg → {done.returncode}")
+    return done.stdout
 
 
 class MeetingRecorder(QObject):

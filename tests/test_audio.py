@@ -677,6 +677,220 @@ class WindowsMeeting(DikteTest):
         self.assertEqual(audio.list_sources(), [("@device_cm_{a}", "Mikrofon")])
 
 
+@windows_only
+class MicProbeWindows(DikteTest):
+    """The fraction of a second before a meeting starts that listens to the
+    microphone it is about to record an hour of.
+
+    The probe opens the microphone the way a meeting does - WASAPI through
+    soundcard - reads a little of it, and closes it again without anything
+    reaching a file, so a mute the operating system applied is heard before
+    the hour rather than after it.
+    """
+
+    class Microphone:
+        """A microphone as the probe uses it: a recorder handed kwargs."""
+
+        def __init__(self, block):
+            self.block = block
+            self.kwargs = None
+
+        def recorder(self, **kwargs):
+            self.kwargs = kwargs
+            return MicProbeWindows.Stream(self.block)
+
+    class Stream:
+        """record() hands the same block over again and again, the way a
+        microphone hands over whatever keeps arriving."""
+
+        def __init__(self, block):
+            self.block = block
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def record(self, numframes=None):
+            return self.block
+
+    def floats(self, samples):
+        """s16 counts as the float32 samples WASAPI hands over."""
+        import numpy
+        return numpy.asarray(samples, dtype="float32") / 32768.0
+
+    def card(self, block, default=False):
+        microphone = self.Microphone(block)
+        module = mock.Mock()
+        if default:
+            module.default_microphone.return_value = microphone
+        else:
+            module.get_microphone.return_value = microphone
+        self.patch_attr(audio, "_soundcard", lambda: module)
+        self.patch_attr(audio, "list_sources", lambda refresh=False: [])
+        return module, microphone
+
+    def probe(self, block, **kwargs):
+        self.card(block)
+        return audio.mic_probe("Mikrofon", **kwargs)
+
+    def test_a_microphone_with_speech_on_it_reads_as_alive(self):
+        talking = self.floats([9000, -9000] * 512)
+        probe = self.probe(talking, seconds=0.05)
+        self.assertTrue(probe.ok)
+        self.assertAlmostEqual(probe.peak_dbfs, -11.22, delta=0.05)
+        self.assertAlmostEqual(probe.rms_dbfs, -11.22, delta=0.05)
+
+    def test_a_microphone_the_operating_system_muted_reads_as_dead(self):
+        muted = self.floats([0] * 1024)
+        probe = self.probe(muted, seconds=0.05)
+        self.assertFalse(probe.ok)
+        # A digital zero has no level to report; the floor it reads as is
+        # below anything a 16-bit sample can hold.
+        self.assertEqual(probe.peak_dbfs, -100.0)
+        self.assertEqual(probe.rms_dbfs, -100.0)
+
+    def test_the_microphone_is_opened_the_way_a_meeting_opens_it(self):
+        module, microphone = self.card(self.floats([9000, -9000] * 512))
+        audio.mic_probe("Mikrofon", seconds=0.05)
+        module.get_microphone.assert_called_once_with("Mikrofon")
+        self.assertEqual(microphone.kwargs,
+                         {"samplerate": audio.RATE, "channels": 1,
+                          "blocksize": audio.CHUNK_FRAMES})
+
+    def test_a_microphone_chosen_in_the_settings_window_is_translated(self):
+        """The boxes there are filled from list_sources, which names a
+        device the way the recorder that captures dictation does. The probe
+        asks for it under the name the meeting's own open would."""
+        stored = "OpenAL Soft on Kulaklık (AirPods Pro)"
+        module, _ = self.card(self.floats([9000, -9000] * 512))
+        self.patch_attr(audio, "list_sources",
+                        lambda refresh=False: [(stored, "Kulaklık (AirPods Pro)")])
+        audio.mic_probe(stored, seconds=0.05)
+        module.get_microphone.assert_called_once_with("Kulaklık (AirPods Pro)")
+
+    def test_no_target_means_the_default_microphone(self):
+        module, _ = self.card(self.floats([9000, -9000] * 512), default=True)
+        probe = audio.mic_probe("", seconds=0.05)
+        module.get_microphone.assert_not_called()
+        module.default_microphone.assert_called_once_with()
+        self.assertTrue(probe.ok)
+
+    def test_a_microphone_that_is_not_there_raises_the_meeting_error(self):
+        module = mock.Mock()
+        module.get_microphone.side_effect = IndexError("no device with id X")
+        self.patch_attr(audio, "_soundcard", lambda: module)
+        with self.assertRaises(OSError) as raised:
+            audio.mic_probe("Webcam nobody plugged in", seconds=0.05)
+        self.assertIn("no device", str(raised.exception))
+
+    def test_without_the_libraries_it_raises_what_a_meeting_start_would(self):
+        self.patch_attr(audio, "_soundcard", lambda: None)
+        with self.assertRaises(OSError) as missing_card:
+            audio.mic_probe("", seconds=0.05)
+        self.assertIn("soundcard", str(missing_card.exception))
+        self.card(self.floats([9000] * 512))
+        self.patch_attr(audio, "_numpy", lambda: None)
+        with self.assertRaises(OSError) as missing_numpy:
+            audio.mic_probe("", seconds=0.05)
+        self.assertIn("numpy", str(missing_numpy.exception))
+
+    def test_a_microphone_that_hands_over_nothing_is_no_verdict(self):
+        """A capture that never delivered a sample cannot be called silent:
+        silence is samples that say zero, and this is a device that did not
+        answer at all. The probe says it could not tell rather than dead."""
+        with self.assertRaises(OSError):
+            self.probe(self.floats([]), seconds=0.05)
+
+
+class MicProbeLinux(DikteTest):
+    """The same probe where a meeting's microphone is ffmpeg's pulse input.
+
+    The process is faked, so this runs everywhere: what is pinned is the
+    command the probe builds - the meeting's own input, capped at a
+    fraction of a second - and what it reads out of the samples it is
+    handed.
+    """
+
+    def probe(self, target="Mikrofon", stdout=b"", stderr=b""):
+        run = mock.Mock(return_value=FakeCompleted(stdout=stdout, stderr=stderr))
+        with only_these_tools("ffmpeg"), \
+                mock.patch.object(subprocess, "run", run):
+            result = audio._probe_stats(audio._probe_linux(target, 0.05))
+        return result, run.call_args.args[0]
+
+    def test_the_probe_reads_the_input_a_meeting_records_through(self):
+        _, cmd = self.probe(stdout=pcm([9000] * 800))
+        self.assertEqual(cmd[0], "ffmpeg")
+        self.assertEqual(cmd[cmd.index("-f") + 1], "pulse")
+        self.assertIn("Mikrofon", cmd)
+        self.assertIn("0.05", cmd)
+
+    def test_with_no_target_it_reads_the_default_source(self):
+        _, cmd = self.probe(target="", stdout=pcm([9000] * 800))
+        self.assertIn("default", cmd)
+
+    def test_a_microphone_with_speech_on_it_reads_as_alive(self):
+        probe, _ = self.probe(stdout=pcm([9000, -9000] * 400))
+        self.assertTrue(probe.ok)
+
+    def test_a_microphone_the_operating_system_muted_reads_as_dead(self):
+        probe, _ = self.probe(stdout=silence(0.05))
+        self.assertFalse(probe.ok)
+
+    def test_an_ffmpeg_that_captured_nothing_is_an_error_not_a_verdict(self):
+        with self.assertRaises(OSError) as raised:
+            self.probe(stderr=b"[error] No such source\n")
+        self.assertIn("No such source", str(raised.exception))
+
+    def test_an_ffmpeg_that_never_came_back_is_an_error_too(self):
+        run = mock.Mock(side_effect=subprocess.TimeoutExpired("ffmpeg", 1))
+        with only_these_tools("ffmpeg"), \
+                mock.patch.object(subprocess, "run", run):
+            with self.assertRaises(OSError):
+                audio._probe_linux("Mikrofon", 0.05)
+
+    def test_without_ffmpeg_it_raises_what_a_meeting_start_would(self):
+        with only_these_tools():
+            with self.assertRaises(OSError) as raised:
+                audio._probe_linux("Mikrofon", 0.05)
+        self.assertIn("ffmpeg", str(raised.exception))
+
+    @linux_only
+    def test_mic_probe_routes_to_the_pulse_input(self):
+        run = mock.Mock(return_value=FakeCompleted(stdout=pcm([9000] * 800)))
+        with only_these_tools("ffmpeg"), \
+                mock.patch.object(subprocess, "run", run):
+            probe = audio.mic_probe("Mikrofon", seconds=0.05)
+        self.assertTrue(probe.ok)
+        self.assertIn("pulse", run.call_args.args[0])
+
+
+class MicProbeThreshold(unittest.TestCase):
+    """Where quiet stops and dead begins.
+
+    From the recording that wanted the check: healthy speech peaks between
+    -3 and -12 dBFS and its RMS sits well clear of -40, while the channel
+    the operating system had muted showed transients near -11 with an RMS
+    of -55 - zeros between the clicks. The line is drawn at -50 dBFS of
+    RMS, and 16-bit samples land on either side of it one count apart.
+    """
+
+    def test_the_line_is_minus_fifty_dbfs_of_rms(self):
+        self.assertEqual(audio.DEAD_RMS_DBFS, -50.0)
+
+    def test_one_count_under_the_line_is_dead(self):
+        probe = audio._probe_stats(pcm([103] * 1600))
+        self.assertFalse(probe.ok)
+        self.assertAlmostEqual(probe.rms_dbfs, -50.05, delta=0.01)
+
+    def test_one_count_over_the_line_is_alive(self):
+        probe = audio._probe_stats(pcm([104] * 1600))
+        self.assertTrue(probe.ok)
+        self.assertAlmostEqual(probe.rms_dbfs, -49.97, delta=0.01)
+
+
 class WhereTheRecorderComplains(DikteTest):
     """What the capturing program says about itself while it runs, and where.
 
