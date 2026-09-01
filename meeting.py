@@ -197,6 +197,17 @@ class MeetingPipeline(QObject):
     def _transcribe(self, wav_path, workdir):
         conf = self.conf
         mine, theirs = split_channels(wav_path, workdir)
+        # The microphone's copy of the far side through the speakers is
+        # dropped from the transcript anyway; this is what stops it being
+        # paid for. The echo blocks are held down before the silence
+        # machinery reads the channel, so what is uploaded omits them
+        # without a single time moving. Only while that machinery runs -
+        # with it off the channel is sent whole and _is_echo does the
+        # dropping, as it always did.
+        if conf["skip_silent"] and conf["meeting_echo_gate"]:
+            mine = gate_echo(mine, theirs,
+                             os.path.join(workdir, "mine-gated.wav"),
+                             conf["speech_margin_db"], conf["silence_db"])
         target = conf.transcribe_target()
         language = conf["meeting_language"] or conf["language"]
         hint = conf.meeting_hint()
@@ -364,6 +375,47 @@ def rms_series(path):
             total = sum(s * s for s in samples) / len(samples)
             out.append(min(1.0, (total ** 0.5) / 32768.0))
     return out
+
+
+def gate_echo(mine_path, theirs_path, out_path, margin_db, silence_db):
+    """The mic channel with its echo of the far side held down to its floor.
+
+    echo_gated makes the decision on the two channels' shared level grid -
+    both are one recording cut in half, so the blocks line up exactly. This
+    puts it into the file the rest of the chain reads: the silence check
+    then skips a side that was nothing but echo, and the trimming omits the
+    echo regions from what is uploaded. The samples are scaled, never
+    moved, so every time the chain reports stays the recording's own and
+    the kept mapping trim_silence hands back needs no adjusting.
+
+    The channel as it is when nothing in it is echo, so an ordinary meeting
+    pays for no extra pass over its audio.
+    """
+    levels = rms_series(mine_path)
+    masked = vad.echo_gated(levels, rms_series(theirs_path),
+                            margin_db, silence_db)
+    if masked == levels:
+        return mine_path
+    with contextlib.closing(wave.open(mine_path, "rb")) as src, \
+            contextlib.closing(wave.open(out_path, "wb")) as out:
+        out.setnchannels(src.getnchannels())
+        out.setsampwidth(src.getsampwidth())
+        out.setframerate(src.getframerate())
+        for index, target in enumerate(masked):
+            frames = src.readframes(LEVEL_FRAMES)
+            if not frames:
+                break
+            samples = array.array("h")
+            samples.frombytes(frames)
+            # Down and only down: a block the gate left alone is written as
+            # it stands, a masked one lands on the mic's own floor.
+            scale = (target / levels[index]
+                     if target < levels[index] and levels[index] else 1.0)
+            if scale < 1.0:
+                samples = array.array(
+                    "h", (int(value * scale) for value in samples))
+            out.writeframes(samples.tobytes())
+    return out_path
 
 
 def wav_rate(path):

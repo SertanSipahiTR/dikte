@@ -538,6 +538,10 @@ DEFAULTS = {
     "meeting_other_name": "",       # empty -> "Other side"
     "meeting_participants": "",
     "meeting_keep_audio": False,    # a failed run keeps its audio regardless
+    # The mic's copy of the far side through the speakers is dropped from
+    # the transcript anyway; this is what stops it being billed for first.
+    # No row in the settings window - a config flip is the whole switch.
+    "meeting_echo_gate": True,
     "meeting_shortcut": "",         # empty -> tray only
 
     # --- speaking a command to an agent -------------------------------------

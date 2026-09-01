@@ -116,6 +116,60 @@ def voiced_spans(rms_values, chunk_seconds, margin_db=10.0,
     return [(start, end) for start, end in spans]
 
 
+# How far under the far side a block of the microphone has to sit before it
+# is echo rather than somebody talking over them. The speakers playing the
+# far side back land on the loopback some 30 dB above the copy the mic picks
+# up of it (a healthy loopback reads -21.5 dBFS where the echo in the mic
+# reads -55), while a person speaking dominates their own microphone and
+# lands within a few dB of whatever their speakers are playing. Ten dB sits
+# between the two, and being a difference it does not care how either
+# volume knob is set.
+ECHO_ATTEN_DB = 10.0
+
+
+def _their_gate(theirs, margin_db, silence_db):
+    """The level the far side's channel has to reach to count as talking."""
+    ordered = sorted(theirs)
+    noise_db = to_db(_percentile(ordered, 0.10))
+    speech_db = to_db(_percentile(ordered, 0.90))
+    if speech_db - noise_db < margin_db:
+        # A level that never moves is its own floor (voiced_spans does the
+        # same), so only the absolute floor can say whether it is speech.
+        return silence_db if speech_db >= silence_db else math.inf
+    return noise_db + margin_db
+
+
+def echo_gated(mine, theirs, margin_db=10.0, silence_db=-55.0,
+               atten_db=ECHO_ATTEN_DB):
+    """The mic's block levels with its echo of the far side held down.
+
+    A microphone hearing the other side through the speakers puts the same
+    speech on both channels, and both of them are paid for before the
+    transcript drops ours. Energy says which blocks of ours hold nothing
+    but that echo: the far side is talking there, and the mic sits far
+    below it - the same window-plus-copy shape the text-level echo test
+    asks for, read off the levels instead of the words.
+
+    Held down means down to the mic's own floor, not to zero: a floor
+    dragged to zero by the masking would drag the speech gate down with it
+    and let quiet noise back in as speech. Landing on the floor can only
+    lift the percentile, never lower it, so the gate stays a remover.
+    """
+    if not mine or not theirs:
+        return list(mine)
+    floor = _percentile(sorted(mine), 0.10)
+    gate_db = _their_gate(theirs, margin_db, silence_db)
+    out = []
+    for mic_value, their_value in zip(mine, theirs):
+        their_db = to_db(their_value)
+        if (their_db >= gate_db and to_db(mic_value) < their_db - atten_db
+                and mic_value > floor):
+            out.append(floor)
+        else:
+            out.append(mic_value)
+    return out
+
+
 # How much of the recent past the live floor is read from. A few seconds:
 # long enough that a pause between sentences keeps the room's own quiet as
 # the floor, short enough that a room gone quiet for good does not carry

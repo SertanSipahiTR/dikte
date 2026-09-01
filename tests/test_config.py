@@ -856,6 +856,12 @@ class Defaults(unittest.TestCase):
         must not change under anybody who did not ask for it."""
         self.assertEqual(cfg.DEFAULTS["vad_stop_seconds"], 0)
 
+    def test_the_echo_gate_is_on_by_default(self):
+        """It only ever keeps audio out of an upload whose transcript the
+        pipeline drops anyway, so there is nothing to opt into. No row in
+        the settings window either: a config flip is the whole switch."""
+        self.assertIs(cfg.DEFAULTS["meeting_echo_gate"], True)
+
     def test_every_language_specific_prompt_has_both_languages(self):
         for name in ("CLEANUP_PROMPT", "FILE_CLEANUP_PROMPT", "MEETING_PROMPT",
                      "ASSISTANT_PROMPT"):

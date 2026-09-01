@@ -84,6 +84,101 @@ class VoicedSpans(unittest.TestCase):
         self.assertEqual(vad.voiced_spans([], CHUNK), [])
 
 
+def db_level(value):
+    """A block level, straight from its decibels."""
+    return 10 ** (value / 20.0)
+
+
+class EchoGated(unittest.TestCase):
+    """The mic's block levels with its echo of the far side held down.
+
+    A microphone hearing the other side through the speakers puts the same
+    speech on both channels, and both of them are billed for before the
+    transcript drops ours. Energy can say which blocks of ours hold nothing
+    but that echo: the far side is talking there, and the mic sits far below
+    it. The decision mirrors what the text-level echo test asks - the same
+    words at the same time - but it happens before the audio is sent.
+    """
+
+    # The far side as its loopback reads it: quiet, then talking.
+    FAR = [db_level(-80)] * 30 + [db_level(-20)] * 30
+
+    def gated_db(self, mine, theirs=FAR, **kwargs):
+        return [round(vad.to_db(v), 1)
+                for v in vad.echo_gated(mine, theirs, **kwargs)]
+
+    def test_the_echo_of_a_talking_far_side_is_held_to_the_mics_own_floor(self):
+        # The mic's floor here is -60; the echo lands 15 dB under the far
+        # side, which speaker playback leaves in a mic every time.
+        mic = [db_level(-60)] * 30 + [db_level(-35)] * 30
+        self.assertEqual(self.gated_db(mic), [-60.0] * 60)
+
+    def test_ten_db_under_the_far_side_is_where_the_echo_starts(self):
+        # Nine and a half under stays - the boundary is the far side of
+        # quiet speech - and ten and a half under goes. The half decibel
+        # keeps the comparison off the float edge, the same way the
+        # live-silence tests do it.
+        mic = ([db_level(-60)] * 30 + [db_level(-29.5)] * 15
+               + [db_level(-30.5)] * 15)
+        self.assertEqual(self.gated_db(mic),
+                         [-60.0] * 30 + [-29.5] * 15 + [-60.0] * 15)
+
+    def test_talking_over_the_far_side_is_not_suppressed(self):
+        """A person speaking dominates their own microphone - whoever is
+        closest to it wins - so genuine local speech lands within a few dB
+        of the far side at worst. That is what the two conditions together
+        guarantee: a block is held down only when the far side is voiced
+        AND the mic sits ten whole dB under it, and a speaking user is on
+        the wrong side of both."""
+        louder = [db_level(-60)] * 30 + [db_level(-15.0)] * 30
+        self.assertEqual(self.gated_db(louder)[30:], [-15.0] * 30)
+        few_db_under = [db_level(-60)] * 30 + [db_level(-23.0)] * 30
+        self.assertEqual(self.gated_db(few_db_under)[30:], [-23.0] * 30)
+
+    def test_a_far_side_that_is_not_talking_leaves_the_mic_alone(self):
+        # Headphones with the far side quiet: nothing on the loopback is
+        # voiced, so however quiet the mic is there is nothing it could be
+        # an echo of.
+        silent_far = [db_level(-80)] * 60
+        mic = [db_level(-60)] * 30 + [db_level(-45.0)] * 30
+        self.assertEqual(self.gated_db(mic, silent_far),
+                         [-60.0] * 30 + [-45.0] * 30)
+
+    def test_a_quiet_mic_under_a_talking_far_side_masks_nothing_worth_sending(self):
+        """The headphone wearer's mic while the far side talks: held down,
+        but those blocks sat under the absolute floor anyway and would have
+        been trimmed as near-silence. The gate only removes."""
+        mic = [db_level(-60)] * 30 + [db_level(-57.0)] * 30
+        gated = vad.echo_gated(mic, self.FAR)
+        self.assertEqual([round(vad.to_db(v), 1) for v in gated[30:]],
+                         [-60.0] * 30)
+        self.assertEqual(vad.voiced_spans(gated, CHUNK),
+                         vad.voiced_spans(mic, CHUNK))
+
+    def test_a_far_side_that_never_stops_talking_still_counts_as_voiced(self):
+        # Continuous speech leaves the loopback no floor worth the name, so
+        # the absolute floor decides - the same way voiced_spans does for a
+        # channel whose level never moves.
+        nonstop_far = [db_level(-25.0)] * 60
+        mic = [db_level(-60)] * 30 + [db_level(-40.0)] * 30
+        self.assertEqual(self.gated_db(mic, nonstop_far)[30:], [-60.0] * 30)
+
+    def test_the_masking_never_lowers_the_mics_own_floor(self):
+        """Held-down blocks land on the floor, not under it: a floor dragged
+        down would drag the speech gate down with it, and quiet noise would
+        walk in through the front door."""
+        mic = ([db_level(-70)] * 6 + [db_level(-60)] * 14
+               + [db_level(-35)] * 40)
+        gated = vad.echo_gated(mic, [db_level(-20)] * 60)
+        self.assertEqual(vad._percentile(sorted(gated), 0.10),
+                         db_level(-60))
+
+    def test_nothing_in_either_channel(self):
+        self.assertEqual(vad.echo_gated([], []), [])
+        self.assertEqual(vad.echo_gated([db_level(-30)], []),
+                         [db_level(-30)])
+
+
 class Percentile(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(vad._percentile([], 0.5), 0.0)

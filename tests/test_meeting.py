@@ -289,6 +289,126 @@ class TrimmingBeforeUpload(DikteTest):
         self.assertEqual(kept, [])
 
 
+class EchoGate(DikteTest):
+    """The microphone's copy of the far side, kept out of what is paid for.
+
+    A mic hearing the other side through the speakers puts the same speech
+    on both channels, and both of them are billed for before the transcript
+    drops ours. Holding the echo blocks down to the mic's own floor before
+    the silence machinery reads the channel means the audio is never
+    uploaded, rather than uploaded and thrown away.
+    """
+
+    # A far side that talks, pauses, talks again; the mic at a quarter
+    # amplitude is the copy of it a speakerphone leaves in the room.
+    FAR = speech(2.0) + silence(6.0) + speech(2.0)
+
+    def echo(self, amplitude=4000):
+        return (speech(2.0, amplitude=amplitude) + silence(6.0)
+                + speech(2.0, amplitude=amplitude))
+
+    def sides(self, mine, theirs):
+        return (make_wav(self.path("mine.wav"), mine),
+                make_wav(self.path("theirs.wav"), theirs))
+
+    def gate(self, mine, theirs):
+        return meeting.gate_echo(mine, theirs, str(self.path("gated.wav")),
+                                 10.0, -55.0)
+
+    def test_a_mic_that_only_heard_the_speakers_is_silenced_by_the_gate(self):
+        mine, theirs = self.sides(self.echo(), self.FAR)
+        gated = self.gate(mine, theirs)
+        self.assertNotEqual(gated, mine, "a new file was never written")
+        self.assertEqual(set(meeting.rms_series(gated)), {0.0})
+
+    def test_a_mic_that_heard_nothing_of_the_far_side_is_untouched(self):
+        mine, theirs = self.sides(self.FAR, silence(10.0))
+        self.assertEqual(self.gate(mine, theirs), mine)
+        self.assertFalse(self.path("gated.wav").exists())
+
+    def test_talking_over_the_far_side_survives_the_gate(self):
+        mine, theirs = self.sides(self.echo(amplitude=12000), self.FAR)
+        levels = meeting.rms_series(mine)
+        self.assertEqual(self.gate(mine, theirs), mine)
+        self.assertEqual(meeting.rms_series(mine), levels)
+
+
+class PayingForTheEchoOnce(DikteTest):
+    """What the gate does to the bill, end to end.
+
+    The fake transcription is handed the file it would upload; what the
+    tests read is how much of each side that file holds.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.base = "20260801-100000"
+        self.doc, self.wav = cfg.meeting_paths(self.base)
+        self.wav.parent.mkdir(parents=True, exist_ok=True)
+        self.mic = self.echo()
+        cfg.save_meeting(meeting.new_entry(self.base, 10.0))
+
+    def echo(self, amplitude=4000):
+        return (speech(2.0, amplitude=amplitude) + silence(6.0)
+                + speech(2.0, amplitude=amplitude))
+
+    def run_and_measure(self, **settings):
+        """([seconds sent, in call order], the transcript that landed)."""
+        conf = self.config(openrouter_api_key="sk-or-test",
+                           meeting_cleanup=False, **settings)
+        sent = []
+
+        def transcribe(target, path, **kwargs):
+            sent.append(round(ft.wav_seconds(path), 2))
+            return [(0.0, 1.0, "hello")]
+
+        # A run that reaches its end leaves the document behind and throws
+        # the audio away, so the next one starts the meeting over.
+        if self.doc.exists():
+            self.doc.unlink()
+        make_wav(self.wav, stereo(self.mic,
+                                  speech(2.0) + silence(6.0) + speech(2.0)),
+                 channels=2)
+        cfg.update_meeting(self.base, status="recorded", error="")
+        with mock.patch.object(api, "transcribe_segments",
+                               side_effect=transcribe), \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nOk."):
+            meeting.MeetingPipeline(conf)._work(cfg.read_meetings()[0])
+        return sent, meeting.read_transcript(
+            self.doc.read_text(encoding="utf-8"))
+
+    def test_the_microphones_copy_of_the_far_side_is_never_uploaded(self):
+        gated, transcript_on = self.run_and_measure()
+        ungated, transcript_off = self.run_and_measure(meeting_echo_gate=False)
+        # The mic held only echo: with the gate on it is not sent at all -
+        # the silence check, reading the gated channel, skips it outright.
+        self.assertEqual(len(gated), 1)
+        # The far side is uploaded exactly as it always was.
+        self.assertEqual(gated[0], ungated[1])
+        # And with the gate off, that echo is what today pays for twice.
+        self.assertEqual(len(ungated), 2)
+        self.assertGreater(ungated[0], 1.0)
+        # Either way the transcript keeps one copy of the words: _is_echo
+        # still drops whatever echo slips through, as it did before.
+        self.assertEqual(transcript_on, transcript_off)
+
+    def test_somebody_talking_over_the_far_side_is_still_uploaded(self):
+        self.mic = self.echo(amplitude=12000)
+        gated = self.run_and_measure()
+        ungated = self.run_and_measure(meeting_echo_gate=False)
+        self.assertEqual(len(gated[0]), 2)
+        self.assertEqual(gated[0], ungated[0])
+
+    def test_the_gate_off_is_today(self):
+        """Flipped off in the config, nothing about the run changes: both
+        sides are uploaded, the echo included."""
+        sent, _transcript = self.run_and_measure(meeting_echo_gate=False)
+        self.assertEqual(len(sent), 2)
+        self.assertGreater(sent[0], 1.0)
+        self.assertGreater(sent[1], 1.0)
+
+
 class Pipeline(DikteTest):
     """The chain, with the transcription and the two cleanup calls faked."""
 
