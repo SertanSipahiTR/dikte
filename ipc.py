@@ -2,8 +2,8 @@
 
 A command typed at a terminal is answered rather than only obeyed: the reply
 carries the transcript, the agent's answer, or the reason nothing happened,
-which is what lets a script wait for a dictation instead of guessing when it is
-done. One JSON object goes each way per connection. A bare verb is still
+which is what lets a script wait for a dictation instead of guessing when it
+is done. One JSON object goes each way per connection. A bare verb is still
 understood, because that is what earlier versions sent and what a stale KDE
 shortcut may still send.
 """
@@ -215,6 +215,41 @@ def send(cmd, wait=False, timeout=0, **args):
     except json.JSONDecodeError:
         return {"ok": True, "legacy": True}
     return reply if isinstance(reply, dict) else {"ok": True, "legacy": True}
+
+
+def subscribe(on_line):
+    """Listen to the running instance rather than ask it one thing.
+
+    Connects, says "subscribe", and hands every line that comes back to
+    `on_line` until the instance goes away, which is the only ending: the
+    stream is one-way, nothing is sent after the request, and there is no
+    reply to it - the events are the answer. An instance from before
+    subscribing existed answers with its unknown-command error and closes,
+    which the lines say for themselves. Comes back None when nothing is
+    running, the way send() does.
+
+    The waits are bounded rather than endless so that a Ctrl+C lands between
+    two of them; an empty one while still connected is a quiet moment, not
+    an ending.
+    """
+    sock = QLocalSocket()
+    sock.connectToServer(SERVER_NAME)
+    if not sock.waitForConnected(CONNECT_MS):
+        return None
+
+    # The bare word, which is what send() sends a verb carrying nothing and
+    # what an older instance parses the same either way.
+    sock.write(b"subscribe\n")
+    sock.flush()
+    sock.waitForBytesWritten(CONNECT_MS)
+
+    reader = LineReader()
+    while sock.state() == QLocalSocket.LocalSocketState.ConnectedState:
+        if not sock.waitForReadyRead(250):
+            continue
+        for line in reader.feed(sock.readAll()):
+            on_line(line.decode("utf-8", "replace").strip())
+    return True
 
 
 # ---- what the server reads ----------------------------------------------

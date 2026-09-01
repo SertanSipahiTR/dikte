@@ -391,5 +391,87 @@ class ReadingLines(unittest.TestCase):
         self.assertEqual(reader.feed(b"x" * 16), [])
 
 
+class Subscribing(unittest.TestCase):
+    """The other shape of a connection: one that listens rather than asks.
+
+    A subscribe request is the one not answered with an object and a goodbye.
+    The connection stays open and the lines keep coming, so the client is a
+    loop rather than a read: a wait that comes back empty while the socket
+    is still connected is only a quiet moment, not an ending, and the ending
+    itself is the instance going away.
+    """
+
+    class Stream(FakeSocket):
+        """QLocalSocket as the listening side reads it: events, then an end.
+
+        `quiet` is how many waits come back empty before the first event, to
+        stand for the stretches where nothing is happening.
+        """
+
+        def __init__(self, *events, connected=True, interrupt_after=None,
+                     quiet=0):
+            super().__init__(connected=connected)
+            self.events = list(events)
+            self.interrupt_after = interrupt_after
+            self.quiet = quiet
+            self._waits = 0
+            self.gone = False
+
+        def waitForReadyRead(self, ms):
+            self._waits += 1
+            if (self.interrupt_after is not None
+                    and self._waits > self.interrupt_after):
+                raise KeyboardInterrupt
+            if self.quiet:
+                self.quiet -= 1
+                return False
+            if self.events:
+                return True
+            self.gone = self.interrupt_after is None
+            return False
+
+        def readAll(self):
+            return self.events.pop(0) if self.events else b""
+
+        def state(self):
+            return (ipc.QLocalSocket.LocalSocketState.UnconnectedState
+                    if self.gone
+                    else ipc.QLocalSocket.LocalSocketState.ConnectedState)
+
+    def listen(self, socket):
+        heard = []
+        with mock.patch.object(ipc, "QLocalSocket", return_value=socket):
+            ended = ipc.subscribe(heard.append)
+        return ended, heard
+
+    def test_the_request_goes_as_the_bare_verb(self):
+        """The one word an instance from before subscribing existed parses
+        the same way it parses every other verb it never heard of."""
+        sock = self.Stream(b'{"event": "state"}\n')
+        self.listen(sock)
+        self.assertEqual(sock.written, b"subscribe\n")
+
+    def test_every_line_is_handed_over_as_it_arrives(self):
+        sock = self.Stream(b'{"event": "state"}\n', b'{"event": "stage"}\n')
+        ended, heard = self.listen(sock)
+        self.assertEqual(heard, ['{"event": "state"}', '{"event": "stage"}'])
+        self.assertIs(ended, True)
+
+    def test_nobody_running_is_reported_the_way_send_reports_it(self):
+        ended, heard = self.listen(self.Stream(connected=False))
+        self.assertIsNone(ended)
+        self.assertEqual(heard, [])
+
+    def test_a_quiet_moment_is_waited_out_rather_than_taken_for_an_end(self):
+        sock = self.Stream(b'{"event": "state"}\n', quiet=3)
+        ended, heard = self.listen(sock)
+        self.assertEqual(heard, ['{"event": "state"}'])
+        self.assertIs(ended, True)
+
+    def test_a_ctrl_c_between_the_waits_comes_out_to_be_handled(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.listen(self.Stream(interrupt_after=0))
+
+
 if __name__ == "__main__":
     unittest.main()

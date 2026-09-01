@@ -184,8 +184,8 @@ class Parser(unittest.TestCase):
         for verb in ("record", "toggle", "start", "stop", "cancel", "ask",
                      "session", "transcribe", "meeting", "meetings", "history",
                      "config", "prompt", "devices", "models", "test-key",
-                     "doctor", "shortcut", "status", "settings", "restart",
-                     "quit", "help"):
+                     "doctor", "shortcut", "status", "subscribe", "settings",
+                     "restart", "quit", "help"):
             with self.subTest(verb=verb):
                 argv = [verb]
                 if verb == "transcribe":
@@ -241,6 +241,10 @@ class Parser(unittest.TestCase):
     def test_a_flag_that_falls_back_to_the_setting(self):
         self.assertIs(cli._pick(None, True), True)
         self.assertIs(cli._pick(False, True), False)
+
+    def test_the_listening_verb_is_in_the_help(self):
+        """A waybar or a script cannot subscribe to a verb it cannot see."""
+        self.assertIn("subscribe", cli.build_parser().format_help())
 
     def test_the_version_is_said_and_that_is_all(self):
         """A packager's first question, answerable with nothing running."""
@@ -714,6 +718,85 @@ class Replies(DikteTest):
         with mock.patch.object(ipc, "send", return_value={"ok": True, "legacy": True}), \
                 captured():
             self.assertEqual(cli.run(["cancel"]), 0)
+
+
+class Listening(DikteTest):
+    """dikte subscribe: the running instance telling this terminal what it is
+    doing, one line at a time, for as long as it does.
+
+    The lines are printed verbatim - each one is already a JSON object, so
+    --json is tolerated with nothing to add - and the only two endings are
+    quiet ones: the instance going away, or a Ctrl+C.
+    """
+
+    class Stream:
+        """QLocalSocket as the listening verb reads it."""
+
+        def __init__(self, *events, connected=True, interrupt_after=None):
+            self.connected = connected
+            self.events = list(events)
+            self.interrupt_after = interrupt_after
+            self.written = b""
+            self.disconnected = False
+            self._waits = 0
+            self.gone = False
+
+        def connectToServer(self, name):
+            pass
+
+        def waitForConnected(self, ms):
+            return self.connected
+
+        def write(self, data):
+            self.written += bytes(data)
+
+        def flush(self):
+            pass
+
+        def waitForBytesWritten(self, ms):
+            return True
+
+        def waitForReadyRead(self, ms):
+            self._waits += 1
+            if (self.interrupt_after is not None
+                    and self._waits > self.interrupt_after):
+                raise KeyboardInterrupt
+            if self.events:
+                return True
+            self.gone = self.interrupt_after is None
+            return False
+
+        def readAll(self):
+            return self.events.pop(0) if self.events else b""
+
+        def state(self):
+            return (ipc.QLocalSocket.LocalSocketState.UnconnectedState
+                    if self.gone
+                    else ipc.QLocalSocket.LocalSocketState.ConnectedState)
+
+    def run_verb(self, socket):
+        with captured() as (out, err):
+            with mock.patch.object(ipc, "QLocalSocket", return_value=socket):
+                code = cli.cmd_subscribe(Options(verb="subscribe"))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_events_are_printed_as_they_come(self):
+        code, out, err = self.run_verb(self.Stream(
+            b'{"event": "state", "kind": "dictation", "state": "recording"}\n'))
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            out,
+            '{"event": "state", "kind": "dictation", "state": "recording"}\n')
+        self.assertEqual(err, "")
+
+    def test_no_instance_running_is_the_usual_not_running(self):
+        code, out, err = self.run_verb(self.Stream(connected=False))
+        self.assertEqual(code, cli.NOT_RUNNING)
+        self.assertIn("not running", err)
+
+    def test_a_ctrl_c_ends_the_stream_cleanly(self):
+        code, out, err = self.run_verb(self.Stream(interrupt_after=1))
+        self.assertEqual(code, 0)
 
 
 if __name__ == "__main__":

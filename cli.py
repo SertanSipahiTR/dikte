@@ -760,6 +760,23 @@ def cmd_status(opts):
     return out(opts, reply, "\n".join(lines))
 
 
+def cmd_subscribe(opts):
+    """Stream what the running instance is doing, one line per event.
+
+    The lines are printed verbatim - each is a JSON object already, so --json
+    has nothing to add - and the two endings are both quiet: the instance
+    going away, or a Ctrl+C that is taken as a clean stop rather than a
+    failure to be reported.
+    """
+    try:
+        listened = ipc.subscribe(lambda line: print(line, flush=True))
+    except KeyboardInterrupt:
+        return 0
+    if listened is None:
+        return _not_running(opts)
+    return 0
+
+
 def cmd_doctor(opts):
     """What the settings window checks behind its buttons, in one pass."""
     conf = cfg.Config()
@@ -1036,6 +1053,8 @@ def build_parser():
 
     # --- the application --------------------------------------------------
     leaf(subs, "status", "what it is doing right now").set_defaults(func=cmd_status)
+    leaf(subs, "subscribe",
+         "stream what it is doing, live").set_defaults(func=cmd_subscribe)
     for name, help_text in (("settings", "open the settings window"),
                             ("restart", "reload the running instance"),
                             ("quit", "shut it down")):

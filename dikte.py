@@ -22,7 +22,8 @@ import traceback
 if os.environ.get("XDG_SESSION_TYPE") == "wayland" and os.environ.get("DISPLAY"):
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
-from PyQt6.QtCore import QTimer, QElapsedTimer, QSocketNotifier  # noqa: E402
+from PyQt6.QtCore import (QObject, QElapsedTimer, QSocketNotifier, QTimer,  # noqa: E402
+                          pyqtSignal)
 from PyQt6.QtGui import QAction  # noqa: E402
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon  # noqa: E402
@@ -80,7 +81,54 @@ _MINUTES_KEY_PROVIDERS = {
 }
 
 
+class EventBus(QObject):
+    """The running instance telling whoever listens what it is doing.
+
+    A waybar or a script has nothing to poll: it subscribes once and reads a
+    line per event for as long as the instance lives. The events start in
+    worker threads - a pipeline's stages, a meeting being written up - and a
+    QLocalSocket must not be written from a thread it does not belong to,
+    so announce() only emits a signal, and publish(), the slot that signal
+    lands in on the GUI thread, is the one place that ever writes.
+    """
+
+    announced = pyqtSignal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.announced.connect(self.publish)
+        self._listeners = []
+
+    def add(self, conn):
+        """One more listener. A connection already listening is left as it
+        is, so a subscriber saying so twice does not hear everything twice."""
+        if conn not in self._listeners:
+            self._listeners.append(conn)
+
+    def announce(self, event):
+        """Say it from any thread; it is published where it belongs."""
+        self.announced.emit(event)
+
+    def publish(self, event):
+        """One JSON line to every live listener, and a listener that is no
+        longer there is dropped without a word, which is all a listener
+        going away ever says."""
+        line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        for conn in list(self._listeners):
+            try:
+                if conn.state() != QLocalSocket.LocalSocketState.ConnectedState:
+                    raise OSError("the listener is gone")
+                conn.write(line)
+                conn.flush()
+            except (OSError, RuntimeError):
+                self._listeners.remove(conn)
+
+
 class Dikte:
+    # Nobody listening until the socket side is built, and a state change
+    # without a listener is still a state change.
+    bus = None
+
     def __init__(self, app):
         self.app = app
         self.conf = cfg.Config()
@@ -106,6 +154,9 @@ class Dikte:
         # Which recording is the current one, so a timer set for the run that
         # started it cannot stop the one that came after.
         self._run_id = 0
+        # What a subscriber is told, carried over from the worker threads the
+        # events start in and written only on this one.
+        self.bus = EventBus()
 
         self.overlay = Overlay(self.conf["overlay_corner"])
         # The agent's indicator sits on top of the dictation one when both are
@@ -141,6 +192,16 @@ class Dikte:
         self.meetings.failed.connect(self._on_meeting_failed)
         self.evdev.triggered.connect(self._on_evdev)
         self.evdev.failed.connect(self._on_error)
+        # What a subscriber hears: the runs' progress lines and the meeting's
+        # steps. Said through the bus, so a stage reached inside a worker
+        # thread is still written on this one.
+        self.pipeline.stage.connect(
+            lambda message: self._announce_stage(DICTATION, message))
+        self.ask_pipeline.stage.connect(
+            lambda message: self._announce_stage(ASK, message))
+        self.meetings.progress.connect(self._announce_meeting_progress)
+        self.meetings.finished.connect(self._announce_meeting_finished)
+        self.meetings.failed.connect(self._announce_meeting_failed)
 
         self.elapsed = QElapsedTimer()
         self.meeting_elapsed = QElapsedTimer()
@@ -258,10 +319,12 @@ class Dikte:
 
     def _set_state(self, state):
         self.state = state
+        self._announce({"event": "state", "kind": DICTATION, "state": state})
         self._refresh_tray()
 
     def _set_ask_state(self, state):
         self.ask_state = state
+        self._announce({"event": "state", "kind": ASK, "state": state})
         self._refresh_tray()
 
     def _set_meeting_state(self, state):
@@ -271,7 +334,31 @@ class Dikte:
             # for a late answer to match itself against.
             self._working_base = ""
             self.meeting_message = ""
+        self._announce({"event": "state", "kind": MEETING, "state": state})
         self._refresh_tray()
+
+    def _announce(self, event):
+        """Say it to whoever subscribed; there is often nobody."""
+        if self.bus is not None:
+            self.bus.announce(event)
+
+    def _announce_stage(self, mode, message):
+        """One of the two runs' progress lines, tagged with which run it is,
+        because the two go side by side and a listener cannot tell a
+        dictation's "Transcribing…" from an answer's without the tag."""
+        self._announce({"event": "stage", "mode": mode, "message": message})
+
+    def _announce_meeting_progress(self, base, message):
+        self._announce({"event": "meeting", "phase": "progress",
+                        "base": base, "message": message})
+
+    def _announce_meeting_finished(self, base, title):
+        self._announce({"event": "meeting", "phase": "finished",
+                        "base": base, "title": title})
+
+    def _announce_meeting_failed(self, base, error):
+        self._announce({"event": "meeting", "phase": "failed",
+                        "base": base, "error": error})
 
     def _refresh_tray(self):
         labels = {
@@ -403,8 +490,20 @@ class Dikte:
     # makes a terminal, or something driving one, able to use this at all rather
     # than only able to press its buttons.
 
-    def handle(self, request, reply):
+    def handle(self, request, reply, subscribe=None):
         cmd = str(request.get("cmd") or "settings").strip()
+        if cmd == "subscribe":
+            # The one request that is obeyed rather than answered: the
+            # connection is registered for events and stays open, and a
+            # subscriber never gets the one-shot reply the other verbs do.
+            # What it gets instead is one JSON line per event, for as long
+            # as the instance lives, and nothing is ever asked of it again.
+            # Called with nobody to register with - the way an instance from
+            # before this existed would be - the request falls through to
+            # the unknown-command answer at the bottom.
+            if subscribe is not None:
+                subscribe()
+                return
         if cmd in ("toggle", "start", "stop", "record"):
             self._dictation_request(cmd, request, reply)
         elif cmd == "ask":
@@ -1231,8 +1330,14 @@ def run_app(args):
             conn.flush()
             conn.disconnectFromServer()
 
+        def subscribe():
+            """The other outcome a connection can be given: kept, and spoken
+            to from here on rather than answered once."""
+            dikte.bus.add(conn)
+
         conn.readyRead.connect(
-            make_reader(conn, lambda request: dikte.handle(request, reply)))
+            make_reader(conn, lambda request: dikte.handle(request, reply,
+                                                           subscribe)))
 
     server.newConnection.connect(on_connection)
     app.aboutToQuit.connect(dikte.shutdown)

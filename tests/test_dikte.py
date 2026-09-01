@@ -7,8 +7,10 @@ each platform, which is exactly the part a port gets wrong quietly.
 
 import contextlib
 import io
+import json
 import signal
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -888,3 +890,207 @@ class ReadingTheSocket(unittest.TestCase):
         conn, requests = self.deliver([b"x" * ((1 << 20) + 1)])
         self.assertTrue(conn.disconnected)
         self.assertEqual(requests, [])
+
+
+class Subscribing(unittest.TestCase):
+    """The running instance telling whoever listens what it is doing.
+
+    A subscribe request is obeyed rather than answered: the connection is
+    registered for events and never sees the one-shot reply the other verbs
+    get. What it sees instead is one JSON line per event - a state change, a
+    pipeline's stage, a meeting's step - written from the GUI thread alone,
+    because the events start in worker threads and a socket must not be
+    written from one of those.
+    """
+
+    class Conn:
+        """QLocalSocket, as much of it as a publisher ever touches."""
+
+        def __init__(self, alive=True, broken=False):
+            self.alive = alive
+            self.broken = broken
+            self.written = b""
+            self.disconnected = False
+
+        def state(self):
+            return (dikte.QLocalSocket.LocalSocketState.ConnectedState
+                    if self.alive
+                    else dikte.QLocalSocket.LocalSocketState.UnconnectedState)
+
+        def write(self, data):
+            if self.broken:
+                raise RuntimeError("wrapped C/C++ object has been deleted")
+            self.written += bytes(data)
+            return len(data)
+
+        def flush(self):
+            pass
+
+        def disconnectFromServer(self):
+            self.disconnected = True
+
+    def bus(self, *conns):
+        bus = dikte.EventBus()
+        for conn in conns:
+            bus.add(conn)
+        return bus
+
+    def instance(self, *conns):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.app = mock.Mock()
+        app.bus = self.bus(*conns)
+        app.state = dikte.IDLE
+        app.ask_state = dikte.IDLE
+        app.meeting_state = dikte.M_IDLE
+        return app
+
+    def dispatch(self, app, conn, request):
+        """The wiring run_app gives one connection, as close as a test gets."""
+        def reply(payload):
+            if conn.state() != dikte.QLocalSocket.LocalSocketState.ConnectedState:
+                return
+            conn.write((json.dumps(payload, ensure_ascii=False) + "\n")
+                       .encode("utf-8"))
+            conn.flush()
+            conn.disconnectFromServer()
+
+        dikte.Dikte.handle(app, request, reply, lambda: app.bus.add(conn))
+
+    def heard(self, conn):
+        return [json.loads(line)
+                for line in conn.written.decode("utf-8").splitlines()]
+
+    def test_a_subscriber_is_registered_rather_than_answered(self):
+        conn = self.Conn()
+        app = self.instance()
+        self.dispatch(app, conn, {"cmd": "subscribe"})
+        self.assertIn(conn, app.bus._listeners)
+        self.assertEqual(conn.written, b"")
+        self.assertFalse(conn.disconnected)
+
+    def test_an_older_instance_knew_no_such_command(self):
+        """An instance from before subscribing existed answers with the
+        unknown-command error, and a handle() called the way the tests call
+        it - with nobody to register with - keeps giving that answer."""
+        app = self.instance()
+        replies = []
+        dikte.Dikte.handle(app, {"cmd": "subscribe"}, replies.append)
+        self.assertEqual(replies,
+                         [{"ok": False, "error": "unknown command: subscribe"}])
+
+    def test_a_verb_that_is_not_subscribing_is_answered_once_and_let_go(self):
+        """The pin on the one-shot flow: nothing about the new request
+        changes what every other verb has always gotten."""
+        conn = self.Conn()
+        app = self.instance()
+        app.meetings = mock.Mock()
+        app._waiters = {}
+        self.dispatch(app, conn, {"cmd": "meeting-work-cancel"})
+        app.meetings.stop.assert_called_once_with()
+        self.assertEqual(conn.written.count(b"\n"), 1)
+        self.assertTrue(conn.written.endswith(b"\n"))
+        self.assertTrue(conn.disconnected)
+
+    def test_one_event_is_one_json_line_with_an_end(self):
+        conn = self.Conn()
+        self.bus(conn).publish({"event": "state", "kind": "dictation",
+                                "state": "recording"})
+        self.assertEqual(
+            conn.written,
+            json.dumps({"event": "state", "kind": "dictation",
+                        "state": "recording"},
+                       ensure_ascii=False).encode("utf-8") + b"\n")
+
+    def test_a_connection_that_never_subscribed_hears_nothing(self):
+        quiet, listening = self.Conn(), self.Conn()
+        self.bus(listening).publish({"event": "stage", "mode": "dictation",
+                                     "message": "Transcribing…"})
+        self.assertEqual(quiet.written, b"")
+        self.assertNotEqual(listening.written, b"")
+
+    def test_a_dead_listener_is_dropped_without_a_word(self):
+        dead, live = self.Conn(alive=False), self.Conn()
+        bus = self.bus(dead, live)
+        bus.publish({"event": "state", "kind": "meeting",
+                     "state": "working"})
+        self.assertEqual(dead.written, b"")
+        self.assertNotIn(dead, bus._listeners)
+        # Dropped is dropped: coming back to life writes nothing more.
+        dead.alive = True
+        bus.publish({"event": "state", "kind": "meeting", "state": "idle"})
+        self.assertEqual(dead.written, b"")
+        self.assertIn(live, bus._listeners)
+
+    def test_a_listener_that_died_under_the_pen_is_dropped(self):
+        """A socket whose C++ side is gone raises rather than answers, and a
+        publisher has nobody left to tell about it."""
+        broken = self.Conn(broken=True)
+        bus = self.bus(broken)
+        bus.publish({"event": "stage", "mode": "ask", "message": "Thinking…"})
+        self.assertNotIn(broken, bus._listeners)
+
+    def test_an_event_from_a_worker_thread_is_written_on_this_one(self):
+        """The stages of a run are said from inside its thread; the line is
+        written only once the event loop has carried it over."""
+        conn = self.Conn()
+        bus = self.bus(conn)
+        worker = threading.Thread(
+            target=lambda: bus.announce({"event": "stage", "mode": "dictation",
+                                         "message": "Transcribing…"}))
+        worker.start()
+        worker.join(timeout=5)
+        self.assertEqual(conn.written, b"",
+                         "the line was written before the event loop ran")
+        app = QApplication.instance() or QApplication([])
+        app.processEvents()
+        self.assertEqual(
+            conn.written,
+            json.dumps({"event": "stage", "mode": "dictation",
+                        "message": "Transcribing…"},
+                       ensure_ascii=False).encode("utf-8") + b"\n")
+
+    def test_a_state_change_is_told_as_it_happens(self):
+        conn = self.Conn()
+        app = self.instance(conn)
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            app._set_state(dikte.RECORDING)
+            app._set_ask_state(dikte.BUSY)
+            app._set_meeting_state(dikte.M_WORKING)
+        self.assertEqual(self.heard(conn), [
+            {"event": "state", "kind": "dictation", "state": "recording"},
+            {"event": "state", "kind": "ask", "state": "busy"},
+            {"event": "state", "kind": "meeting", "state": "working"},
+        ])
+
+    def test_a_stage_carries_which_of_the_two_runs_it_is(self):
+        conn = self.Conn()
+        app = self.instance(conn)
+        app._announce_stage(dikte.ASK, "Transcribing…")
+        self.assertEqual(self.heard(conn),
+                         [{"event": "stage", "mode": "ask",
+                           "message": "Transcribing…"}])
+
+    def test_the_meeting_steps_carry_the_run_they_are_about(self):
+        conn = self.Conn()
+        app = self.instance(conn)
+        app._announce_meeting_progress("20260901-120000",
+                                       "Transcribing the meeting…")
+        app._announce_meeting_finished("20260901-120000", "Kickoff")
+        app._announce_meeting_failed("20260901-120000", "the CLI died")
+        self.assertEqual(self.heard(conn), [
+            {"event": "meeting", "phase": "progress",
+             "base": "20260901-120000",
+             "message": "Transcribing the meeting…"},
+            {"event": "meeting", "phase": "finished",
+             "base": "20260901-120000", "title": "Kickoff"},
+            {"event": "meeting", "phase": "failed",
+             "base": "20260901-120000", "error": "the CLI died"},
+        ])
+
+    def test_a_dikte_built_bare_still_changes_state(self):
+        """The tests build theirs straight out of __new__, with none of the
+        socket side; a state change must not need a listener to be there."""
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            app._set_state(dikte.RECORDING)
+        self.assertEqual(app.state, dikte.RECORDING)
