@@ -145,9 +145,9 @@ class Pipeline(QObject):
                 if wants_paste:
                     self.stage.emit(t("Pasting…"))
                     paste.press(conf["paste_shortcut"])
-                    if previous is not None:
-                        time.sleep(0.35)
-                        paste.copy_bytes(previous)
+                    # Only when the clipboard still holds what we copied:
+                    # paste.restore looks before it puts anything back.
+                    paste.restore(previous, text)
 
             cfg.append_history({
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),

@@ -233,6 +233,69 @@ class X11(DesktopContract, DikteTest):
         self.assertNotIn("ydotoold", str(caught.exception))
 
 
+class Restore(DikteTest):
+    """What putting the old clipboard back is allowed to write over.
+
+    The paste key having gone in says nothing about the target having read
+    the text yet, and nothing about the clipboard still being ours: a
+    clipboard manager, or whoever was pasted into, may have taken it while
+    the key was going in. The old contents go back only when the clipboard
+    still holds the transcript, so the restore cannot eat another
+    application's copy.
+    """
+
+    def restore(self, read):
+        """One restore with the clipboard reading back `read`, and the
+        three things it touches as mocks. `read` is bytes the clipboard
+        holds, or an exception for the read-back to raise."""
+        def reading():
+            if isinstance(read, BaseException):
+                raise read
+            return read
+
+        with mock.patch.object(paste.time, "sleep") as sleep, \
+                mock.patch.object(paste, "read_clipboard",
+                                  side_effect=reading) as read_clipboard, \
+                mock.patch.object(paste, "copy_bytes") as copy_bytes:
+            paste.restore(b"what was there before", "Book it.")
+        return sleep, read_clipboard, copy_bytes
+
+    def test_the_old_contents_go_back_when_it_is_still_ours(self):
+        _sleep, _read, copy_bytes = self.restore("Book it.".encode())
+        copy_bytes.assert_called_once_with(b"what was there before")
+
+    def test_nothing_goes_back_when_somebody_else_took_the_clipboard(self):
+        """The old code restored blindly, over whatever was there."""
+        _sleep, _read, copy_bytes = self.restore(b"copied from elsewhere")
+        copy_bytes.assert_not_called()
+
+    def test_a_read_back_that_cannot_be_made_puts_nothing_back(self):
+        """An unreadable clipboard says nothing about whose it is, and the
+        restore must not undo the paste by failing loudly either."""
+        _sleep, _read, copy_bytes = self.restore(OSError("nope"))
+        copy_bytes.assert_not_called()
+
+    def test_there_is_nothing_to_restore(self):
+        with mock.patch.object(paste.time, "sleep") as sleep, \
+                mock.patch.object(paste, "read_clipboard") as read, \
+                mock.patch.object(paste, "copy_bytes") as copy_bytes:
+            paste.restore(None, "Book it.")
+        sleep.assert_not_called()
+        read.assert_not_called()
+        copy_bytes.assert_not_called()
+
+    def test_the_wait_happens_before_the_read_back(self):
+        """The target application reads the clipboard some time after the
+        key press, not at the instant of it."""
+        sleep, _read, _copy = self.restore("Book it.".encode())
+        sleep.assert_called_once_with(paste.RESTORE_DELAY)
+
+    def test_the_two_waits_are_pinned(self):
+        """Named rather than magic, and their values unchanged."""
+        self.assertEqual(paste.PRESS_DELAY, 0.12)
+        self.assertEqual(paste.RESTORE_DELAY, 0.35)
+
+
 class WindowsKeyEvents(DikteTest):
     """The order a combination is sent in, which is the whole of a paste.
 

@@ -40,7 +40,9 @@ class Chain(DikteTest):
                   transcript="uh, book it for Thursday",
                   cleaned="Book it for Thursday.",
                   cleanup_error=None, answer=("Booked.", ""), rms=None,
-                  clipboard=b"what was there before"):
+                  clipboard=b"what was there before", stolen=None):
+        """`stolen` is text another application puts on the clipboard while
+        the paste key is going in: the restore must not write over it."""
         pipeline = worker.Pipeline(self.conf)
         done, failures, stages, cancels = [], [], [], []
         pipeline.finished.connect(lambda *args: done.append(args))
@@ -50,6 +52,9 @@ class Chain(DikteTest):
 
         cleanup = (mock.Mock(side_effect=cleanup_error) if cleanup_error
                    else mock.Mock(return_value=cleaned))
+        # The clipboard as the chain sees it: what was there before, then
+        # whatever copy puts there, and `stolen` from the press on.
+        board = [clipboard]
         calls = {}
         # The chain reports its own failures on stderr, which a test run has no
         # use for.
@@ -57,10 +62,16 @@ class Chain(DikteTest):
                 mock.patch.object(api, "transcribe", return_value=transcript) as tr, \
                 mock.patch.object(api, "cleanup", cleanup), \
                 mock.patch.object(assistant, "ask", return_value=answer) as ask_call, \
-                mock.patch.object(paste, "copy") as copy, \
+                mock.patch.object(paste, "copy",
+                                  side_effect=lambda text:
+                                      board.append(text.encode("utf-8"))) as copy, \
                 mock.patch.object(paste, "copy_bytes") as copy_bytes, \
-                mock.patch.object(paste, "press") as press, \
-                mock.patch.object(paste, "read_clipboard", return_value=clipboard), \
+                mock.patch.object(paste, "press",
+                                  side_effect=lambda *a, **kw:
+                                      board.append(stolen) if stolen is not None
+                                      else None) as press, \
+                mock.patch.object(paste, "read_clipboard",
+                                  side_effect=lambda: board[-1]) as read, \
                 mock.patch.object(worker.time, "sleep", lambda seconds: None):
             calls = {"transcribe": tr, "cleanup": cleanup, "ask": ask_call,
                      "copy": copy, "copy_bytes": copy_bytes, "press": press}
@@ -105,6 +116,13 @@ class Chain(DikteTest):
         self.conf["restore_clipboard"] = True
         run = self.run_chain()
         run["copy_bytes"].assert_called_once_with(b"what was there before")
+
+    def test_nothing_goes_back_when_the_clipboard_was_taken_over(self):
+        """Another application took ownership while the paste key was going
+        in; a blind restore would write over its copy, not ours."""
+        self.conf["restore_clipboard"] = True
+        run = self.run_chain(stolen=b"copied from elsewhere")
+        run["copy_bytes"].assert_not_called()
 
     def test_nothing_is_put_back_when_the_setting_is_off(self):
         self.conf["restore_clipboard"] = False

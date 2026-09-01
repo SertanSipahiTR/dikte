@@ -398,7 +398,44 @@ def copy_bytes(data):
             else _copy_bytes_linux(data))
 
 
+# How long to wait after the paste key before looking at the clipboard
+# again. The target application reads the clipboard some time after the key
+# press, not at the instant of it, so restoring sooner can put the old
+# contents back before the paste has been read.
+RESTORE_DELAY = 0.35
+
+
+def restore(previous, expected):
+    """Put the old clipboard back, only if it is still ours to replace.
+
+    Never raises: the paste has already gone in, and failing here must not
+    undo that. `expected` is the text this run copied, and the clipboard is
+    read back after the wait: a clipboard manager, or whoever was pasted
+    into, may have taken ownership while the key was going in, and writing
+    the old contents over theirs is how a dictation eats somebody else's
+    copy. When ownership moved - or nobody can say, because the read-back
+    itself failed - the clipboard is left alone, which loses the user's old
+    text but cannot destroy anyone's.
+    """
+    if previous is None:
+        return
+    time.sleep(RESTORE_DELAY)
+    try:
+        still_ours = read_clipboard() == expected.encode("utf-8")
+    except OSError:
+        still_ours = False
+    if still_ours:
+        copy_bytes(previous)
+
+
 # --- the key press ---------------------------------------------------------
+
+# How long to wait before the key goes in. The press lands in whatever has
+# focus at that moment, and focus takes a moment to come back to the window
+# being pasted into after the dictation started; too soon and the text is
+# typed into the wrong window.
+PRESS_DELAY = 0.12
+
 
 def paste_ready():
     """Windows has nothing to install for this and nothing to find on a PATH:
@@ -451,7 +488,7 @@ def _press_linux(shortcut, delay):
                          else message)
 
 
-def press(shortcut="ctrl+v", delay=0.12):
+def press(shortcut="ctrl+v", delay=PRESS_DELAY):
     """Press a key combination, e.g. 'ctrl+v'."""
     return (_press_windows(shortcut, delay) if sys.platform == "win32"
             else _press_linux(shortcut, delay))
