@@ -499,6 +499,9 @@ DEFAULTS = {
     "restore_clipboard": False,
     "mic_target": "",
     "max_seconds": 300,
+    # 0 -> off: the keypress stays the only thing that ends a recording,
+    # until the user opts into silence doing it.
+    "vad_stop_seconds": 0.0,
     "skip_silent": True,
     "silence_db": -55.0,          # absolute floor; below this it is never speech
     "speech_margin_db": 10.0,     # how far speech must rise above the noise floor

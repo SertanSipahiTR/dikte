@@ -39,6 +39,7 @@ CHANGED = {
     "restore_clipboard": True,
     "overlay_corner": "top-right",
     "max_seconds": 120,
+    "vad_stop_seconds": 2.5,
     "skip_silent": False,
     "silence_db": -42.0,
     "filter_hallucinations": False,

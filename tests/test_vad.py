@@ -170,6 +170,75 @@ class IsSilent(unittest.TestCase):
         self.assertTrue(vad.is_silent(stats, min_voiced_seconds=999.0))
 
 
+class SilenceWatch(unittest.TestCase):
+    """When a recording still running is allowed to end itself.
+
+    is_silent and voiced_spans answer for a recording that has already
+    been stopped. Hands-free dictation needs the same relative test live:
+    the user said everything they wanted, and the quiet after the last
+    word is the second keypress they did not have to press.
+    """
+
+    STEP = CHUNK  # one sample per chunk, the cadence the meter pushes
+
+    def run_in(self, watch, level, seconds):
+        watch.feed(level, seconds)
+        return seconds + self.STEP
+
+    def quiet_then_speech(self, watch, quiet=0.0005, loud=0.2):
+        """A room's noise settling, then the user talking; returns when the
+        last word ended."""
+        t = 0.0
+        for _ in range(50):
+            t = self.run_in(watch, quiet, t)
+        for _ in range(30):
+            t = self.run_in(watch, loud, t)
+        return t - self.STEP
+
+    def test_quiet_noise_then_speech_then_silence_fires_after_the_gap(self):
+        """The floor settles on the quiet noise first, so the speech rises a
+        clear margin above it and the silence that follows counts as the
+        end of what was said."""
+        watch = vad.SilenceWatch(stop_seconds=1.0)
+        speech_ended = self.quiet_then_speech(watch)
+        self.assertFalse(watch.should_stop(speech_ended + 0.5))
+        self.assertTrue(watch.should_stop(speech_ended + 1.5))
+
+    def test_a_level_that_never_moves_never_counts_as_voice(self):
+        """A fan, a hiss: constant noise, however long it runs."""
+        watch = vad.SilenceWatch(stop_seconds=1.0)
+        t = 0.0
+        for _ in range(200):
+            t = self.run_in(watch, 0.0025, t)
+        self.assertFalse(watch.should_stop(t + 60.0))
+
+    def test_silence_from_the_start_never_fires(self):
+        """A recording with no word in it is the silence check's to discard,
+        not this one's to stop."""
+        watch = vad.SilenceWatch(stop_seconds=1.0)
+        t = 0.0
+        for _ in range(100):
+            t = self.run_in(watch, 0.0005, t)
+        self.assertFalse(watch.should_stop(t + 60.0))
+
+    def test_a_level_just_under_the_margin_does_not_count_as_voice(self):
+        watch = vad.SilenceWatch(stop_seconds=1.0)
+        just_under = 0.0005 * 10 ** (9.5 / 20)   # 9.5 dB over the floor
+        t = 0.0
+        for _ in range(50):
+            t = self.run_in(watch, 0.0005, t)
+        for _ in range(50):
+            t = self.run_in(watch, just_under, t)
+        for _ in range(50):
+            t = self.run_in(watch, 0.0005, t)
+        self.assertFalse(watch.should_stop(t + 60.0))
+
+    def test_a_watch_set_to_zero_never_stops_anything(self):
+        watch = vad.SilenceWatch(stop_seconds=0)
+        speech_ended = self.quiet_then_speech(watch)
+        self.assertFalse(watch.should_stop(speech_ended + 3600.0))
+
+
 class Hallucinations(DikteTest):
     def test_a_stock_phrase_from_a_short_clip(self):
         self.assertTrue(vad.looks_like_hallucination("Altyazı M.K.", 2.0))

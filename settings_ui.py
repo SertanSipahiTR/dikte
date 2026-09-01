@@ -8,7 +8,8 @@ from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -608,6 +609,19 @@ class SettingsWindow(QDialog):
         self.max_seconds.setRange(10, 3600)
         self.max_seconds.setSuffix(t(" s"))
         form.addRow(t("Longest recording"), self.max_seconds)
+
+        self.vad_stop_seconds = QDoubleSpinBox()
+        self.vad_stop_seconds.setRange(0.0, 10.0)
+        self.vad_stop_seconds.setDecimals(1)
+        self.vad_stop_seconds.setSingleStep(0.1)
+        self.vad_stop_seconds.setSuffix(t(" s"))
+        self.vad_stop_seconds.setSpecialValueText(t("Off"))
+        self.vad_stop_seconds.setToolTip(t(
+            "Counting starts only after you have spoken, so a recording that "
+            "never had a word in it does not stop itself. 0 keeps the "
+            "keypress in charge."
+        ))
+        form.addRow(t("Stop after silence"), self.vad_stop_seconds)
 
         self.skip_silent = QCheckBox(t("Skip silent recordings (don't call the API)"))
         form.addRow("", self.skip_silent)
@@ -1484,6 +1498,7 @@ class SettingsWindow(QDialog):
         self.restore_clipboard.setChecked(conf["restore_clipboard"])
         self._select_data(self.corner, conf["overlay_corner"])
         self.max_seconds.setValue(conf["max_seconds"])
+        self.vad_stop_seconds.setValue(float(conf["vad_stop_seconds"]))
         self.skip_silent.setChecked(conf["skip_silent"])
         self.silence_db.setValue(int(conf["silence_db"]))
         self.filter_hallucinations.setChecked(conf["filter_hallucinations"])
@@ -1591,6 +1606,7 @@ class SettingsWindow(QDialog):
         entered["restore_clipboard"] = self.restore_clipboard.isChecked()
         entered["overlay_corner"] = self.corner.currentData() or "bottom-left"
         entered["max_seconds"] = self.max_seconds.value()
+        entered["vad_stop_seconds"] = float(self.vad_stop_seconds.value())
         entered["skip_silent"] = self.skip_silent.isChecked()
         entered["silence_db"] = float(self.silence_db.value())
         entered["filter_hallucinations"] = self.filter_hallucinations.isChecked()

@@ -437,6 +437,101 @@ class SpeculativeWarmup(unittest.TestCase):
         self.assertEqual(llm.served, 0)
 
 
+class HandsFreeStopping(unittest.TestCase):
+    """A recording that ends itself when the silence says it is over.
+
+    The second keypress is the one thing every other dictation tool had
+    that this one did not: their users press once, talk, and the tool
+    stops on its own. Here the recording watches the level the meter
+    already pushes, and once the user has spoken and then gone quiet for
+    the gap they chose, it takes the same road the keypress would have.
+    """
+
+    def instance(self, **settings):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.state = dikte.IDLE
+        app.ask_state = dikte.IDLE
+        app._run_id = 0
+        app.recorder_owner = None
+        for name in ("overlay", "ask_overlay", "recorder", "ticker"):
+            setattr(app, name, mock.Mock())
+        app.recorder.active = False   # no models warmed, no real capture
+        app.elapsed = mock.Mock()
+        app.elapsed.elapsed.return_value = 0.0
+        base = {"mic_target": "", "max_seconds": 300,
+                "meeting_max_seconds": 14400,
+                "speech_margin_db": 10.0, "vad_stop_seconds": 0.0}
+        base.update(settings)
+        app.conf = mock.Mock()
+        app.conf.__getitem__ = lambda _self, key: base.get(key, "")
+        return app
+
+    def start(self, app, asking=False):
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            dikte.Dikte.start_ask(app) if asking else dikte.Dikte.start(app)
+
+    def heard(self, app, seconds, level):
+        """One level sample at seconds into the recording, as _on_level gets it."""
+        app.elapsed.elapsed.return_value = seconds * 1000.0
+        dikte.Dikte._on_level(app, level)
+
+    def tick(self, app, seconds):
+        app.elapsed.elapsed.return_value = seconds * 1000.0
+        # The real stop path runs here, and it ends by redrawing the tray,
+        # which a Dikte built with __new__ does not have.
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
+            dikte.Dikte._tick(app)
+
+    def dictated(self, app):
+        """Two seconds of quiet, one of speech, then the room goes quiet."""
+        for step in range(20):
+            self.heard(app, step * 0.1, 0.0005)
+        for step in range(20, 30):
+            self.heard(app, step * 0.1, 0.2)
+        return 3.0   # when the last word ended
+
+    def test_the_recording_ends_itself_once_the_user_has_gone_quiet(self):
+        app = self.instance(vad_stop_seconds=1.0)
+        self.start(app)
+        speech_ended = self.dictated(app)
+        self.tick(app, speech_ended + 0.5)
+        self.assertEqual(app.state, dikte.RECORDING)
+        self.assertFalse(app.recorder.stop.called)
+        self.tick(app, speech_ended + 1.5)
+        self.assertEqual(app.state, dikte.BUSY)
+        self.assertTrue(app.recorder.stop.called)
+
+    def test_with_the_setting_at_zero_nothing_stops_early(self):
+        app = self.instance()
+        self.start(app)
+        speech_ended = self.dictated(app)
+        self.tick(app, speech_ended + 120.0)
+        self.assertEqual(app.state, dikte.RECORDING)
+        self.assertFalse(app.recorder.stop.called)
+
+    def test_the_agent_recording_ends_itself_the_same_way(self):
+        app = self.instance(vad_stop_seconds=1.0)
+        self.start(app, asking=True)
+        speech_ended = self.dictated(app)
+        self.tick(app, speech_ended + 1.5)
+        self.assertEqual(app.ask_state, dikte.BUSY)
+        self.assertTrue(app.recorder.stop.called)
+
+    def test_a_meeting_is_not_ended_by_the_silence(self):
+        """An hour of meeting is half somebody else talking, so the watch
+        that ends a dictation on quiet has no business with one."""
+        app = self.instance(vad_stop_seconds=1.0)
+        app.meeting_state = dikte.M_RECORDING
+        app.meeting_elapsed = mock.Mock()
+        app.meeting_elapsed.elapsed.return_value = 120.0 * 1000.0
+        app.meeting_recorder = mock.Mock()
+        app.tray = mock.Mock()
+        dikte.Dikte._on_meeting_levels(app, 0.2, 0.0005)
+        dikte.Dikte._meeting_tick(app)
+        self.assertEqual(app.meeting_state, dikte.M_RECORDING)
+        self.assertFalse(app.meeting_recorder.stop.called)
+
+
 class StoppingTheMinutes(unittest.TestCase):
     """Writing the minutes up is the one job long enough to be called off.
 

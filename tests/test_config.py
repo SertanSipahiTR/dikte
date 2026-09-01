@@ -851,6 +851,11 @@ class Defaults(unittest.TestCase):
     def test_the_cleanup_provider_default_is_left_alone(self):
         self.assertEqual(cfg.DEFAULTS["cleanup_provider"], "openrouter")
 
+    def test_ending_a_recording_on_silence_is_off_until_it_is_asked_for(self):
+        """Press-to-talk is what the whole interface is built around, and it
+        must not change under anybody who did not ask for it."""
+        self.assertEqual(cfg.DEFAULTS["vad_stop_seconds"], 0)
+
     def test_every_language_specific_prompt_has_both_languages(self):
         for name in ("CLEANUP_PROMPT", "FILE_CLEANUP_PROMPT", "MEETING_PROMPT",
                      "ASSISTANT_PROMPT"):

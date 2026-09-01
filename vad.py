@@ -116,6 +116,54 @@ def voiced_spans(rms_values, chunk_seconds, margin_db=10.0,
     return [(start, end) for start, end in spans]
 
 
+# How much of the recent past the live floor is read from. A few seconds:
+# long enough that a pause between sentences keeps the room's own quiet as
+# the floor, short enough that a room gone quiet for good does not carry
+# the last sentence's level around with it.
+FLOOR_WINDOW_SECONDS = 3.0
+
+
+class SilenceWatch:
+    """Decides, while a recording is still going, when the silence is final.
+
+    Everything else in this module answers after the fact, on a recording
+    that was already stopped. Hands-free dictation needs the same relative
+    test live: the user said everything they wanted, and the quiet after
+    the last word is the second keypress they did not have to press.
+
+    The floor is the quietest of the last few seconds - a minimum, the
+    same trick analyse() uses, because a window speech passed through says
+    nothing about how quiet the room is - and voice is a level rising the
+    margin above it. A recording where nothing ever rose that far is not
+    this class's to stop: it holds no speech, and is_silent already
+    discards those once they end on their own.
+
+    Each sample carries its own time, so nothing here cares how often the
+    meter pushes a level.
+    """
+
+    def __init__(self, margin_db=10.0, stop_seconds=0.0):
+        self.margin_db = margin_db
+        self.stop_seconds = stop_seconds
+        self._recent = []       # (seconds, dB) inside the floor window
+        self._last_voiced = None
+
+    def feed(self, level, seconds):
+        """One level sample, 0..1 as the meter pushes it, at seconds in."""
+        db = to_db(level)
+        self._recent = [(stamp, value) for stamp, value in self._recent
+                        if seconds - stamp <= FLOOR_WINDOW_SECONDS]
+        self._recent.append((seconds, db))
+        if db >= min(value for _stamp, value in self._recent) + self.margin_db:
+            self._last_voiced = seconds
+
+    def should_stop(self, elapsed_seconds):
+        """True when the gap since the last voiced moment is long enough."""
+        if self.stop_seconds <= 0 or self._last_voiced is None:
+            return False
+        return elapsed_seconds - self._last_voiced >= self.stop_seconds
+
+
 def is_silent(stats, silence_db=-55.0, margin_db=10.0, min_voiced_seconds=0.3):
     """True when the recording holds no speech worth sending to the API.
 

@@ -215,6 +215,13 @@ TR = {
     "top-right": "sağ-üst",
     "Longest recording": "En uzun kayıt",
     " s": " sn",
+    "Stop after silence": "Sessizlikten sonra durdur",
+    "Counting starts only after you have spoken, so a recording that never "
+    "had a word in it does not stop itself. 0 keeps the keypress in charge.":
+        "Sayım yalnızca konuştuktan sonra başlar; bu yüzden içinde hiç söz "
+        "geçmeyen kayıt kendi kendine durmaz. 0'da durdurma tuşu söz sahibi "
+        "kalır.",
+    "Off": "Kapalı",
     "Skip silent recordings (don't call the API)":
         "Sessiz kayıtları atla (API'ye gönderme)",
     "Silence threshold": "Sessizlik eşiği",

@@ -39,6 +39,7 @@ import i18n  # noqa: E402
 import ipc  # noqa: E402
 import meeting  # noqa: E402
 import trayicon  # noqa: E402
+import vad  # noqa: E402
 from i18n import t  # noqa: E402
 from meeting import MeetingPipeline  # noqa: E402
 from overlay import Overlay  # noqa: E402
@@ -561,6 +562,12 @@ class Dikte:
         self._run_id += 1
         self.elapsed.restart()
         self.ticker.start()
+        # A fresh watch per recording: the last one's floor says nothing
+        # about this one's room. Meetings are left out on purpose - an hour
+        # of one is half the other side talking, which is not silence to
+        # anybody who wants the minutes.
+        self.silence = vad.SilenceWatch(self.conf["speech_margin_db"],
+                                        self.conf["vad_stop_seconds"])
         self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"])
 
     def _prewarm_for_recording(self):
@@ -653,11 +660,15 @@ class Dikte:
 
     def _on_level(self, level):
         self._recording_overlay().push_level(level)
+        self.silence.feed(level, self.elapsed.elapsed() / 1000.0)
 
     def _tick(self):
         seconds = self.elapsed.elapsed() / 1000.0
         self._recording_overlay().set_seconds(seconds)
-        if seconds >= self.conf["max_seconds"]:
+        # The second way a recording ends, alongside the longest-it-may-be
+        # one above: the user said everything they wanted, and the silence
+        # said so.
+        if seconds >= self.conf["max_seconds"] or self.silence.should_stop(seconds):
             (self.stop_ask if self.recorder_owner == ASK else self.stop)()
 
     # ---- meetings ---------------------------------------------------------
