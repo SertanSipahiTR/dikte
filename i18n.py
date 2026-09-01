@@ -316,6 +316,10 @@ TR = {
     "Subtitle files": "Altyazı dosyaları",
     "Converting audio…": "Ses dönüştürülüyor…",
     "Splitting into {count} chunks…": "{count} parçaya bölünüyor…",
+    "{service} gives segment times only through {model}, "
+    "so it is doing the hearing instead of {selected}.":
+        "{service} zaman damgalarını yalnızca {model} üzerinden veriyor, "
+        "bu yüzden dinlemeyi {selected} yerine {model} yapıyor.",
     "Transcribing chunk {index}/{count}…": "{index}/{count} parça yazıya çevriliyor…",
     "Done: {chars} characters.": "Bitti: {chars} karakter.",
     "Stopped.": "Durduruldu.",

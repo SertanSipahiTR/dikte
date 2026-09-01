@@ -200,6 +200,12 @@ class MeetingPipeline(QObject):
         target = conf.transcribe_target()
         language = conf["meeting_language"] or conf["language"]
         hint = conf.meeting_hint()
+        # Said once, not per chunk: the times a meeting needs are kept to one
+        # model on two of the providers, and a model standing in for the one
+        # chosen is a change the user is shown rather than left to feel.
+        standing_in = api.timestamp_model_note(target)
+        if standing_in:
+            self._say(standing_in)
 
         segments = []
         for path, speaker in ((mine, "mine"), (theirs, "theirs")):

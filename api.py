@@ -99,6 +99,27 @@ def timestamp_model(provider, selected=""):
     return "openai/whisper-1" if provider == "openrouter" else "whisper-1"
 
 
+def timestamp_model_note(target):
+    """The note a timestamps run owes the user when the hearing changes hands.
+
+    Meetings and subtitles need the times, and where a provider keeps them to
+    one model, that model hears the audio whatever the setting says. The swap
+    is felt in the bill and in the result, and nothing else in the interface
+    mentions it, so the runs that take the times say it once before their
+    first chunk. '' when the chosen model is the one listening.
+    """
+    if not target.model:
+        # Nothing was chosen, so the model filled in below is a default
+        # rather than a substitution: no choice was overruled.
+        return ""
+    standing_in = timestamp_model(target.provider, target.model)
+    if standing_in == target.model:
+        return ""
+    return t("{service} gives segment times only through {model}, "
+             "so it is doing the hearing instead of {selected}.",
+             service=target.service, model=standing_in, selected=target.model)
+
+
 class ApiError(Exception):
     def __init__(self, message, status=None):
         super().__init__(message)

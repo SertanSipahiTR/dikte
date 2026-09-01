@@ -304,9 +304,11 @@ class Pipeline(DikteTest):
     def run_pipeline(self, entry=None, segments=None, minutes="# Kickoff\n\nAgreed.",
                      cleanup_fails=False):
         worker = meeting.MeetingPipeline(self.conf)
-        done, failures = [], []
+        done, failures, self.progress = [], [], []
         worker.finished.connect(lambda *args: done.append(args))
         worker.failed.connect(lambda *args: failures.append(args))
+        worker.progress.connect(
+            lambda _base, message: self.progress.append(message))
 
         def cleanup(text, *args, **kwargs):
             if cleanup_fails:
@@ -326,6 +328,27 @@ class Pipeline(DikteTest):
         self.assertEqual(failures, [])
         self.assertEqual(done[0], (self.base, "Kickoff"))
         self.assertIn("Agreed.", self.doc.read_text(encoding="utf-8"))
+
+    def test_a_stand_in_model_says_so_once_through_the_whole_run(self):
+        """A meeting needs the times, and where a provider keeps them to one
+        model that model hears every chunk whatever the setting says. A swap
+        the user pays for and can feel in the result is said once per run,
+        alongside the transcribing lines, not once per chunk."""
+        self.conf["transcribe_provider"] = "openrouter"
+        self.run_pipeline()
+        said = [line for line in self.progress if "whisper-1" in line]
+        self.assertEqual(len(said), 1)
+        self.assertIn("openai/gpt-4o-transcribe", said[0])
+        self.assertLess(self.progress.index(said[0]),
+                        self.progress.index("Writing the minutes…"))
+
+    def test_a_provider_whose_models_all_give_times_says_nothing(self):
+        """Groq transcribes with whispers only, so the chosen model is the one
+        that listens and there is nothing to warn about."""
+        self.conf["transcribe_provider"] = "groq"
+        self.run_pipeline()
+        self.assertFalse([line for line in self.progress
+                          if "whisper-large-v3-turbo" in line])
 
     def test_the_row_ends_up_done_with_its_title(self):
         self.run_pipeline()

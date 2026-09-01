@@ -80,6 +80,38 @@ class TimestampModel(unittest.TestCase):
                                 f"{provider} would be sent {chosen}")
 
 
+class TimestampModelNote(unittest.TestCase):
+    """What a run that takes the times says when another model hears them."""
+
+    def test_nothing_is_said_when_the_chosen_model_is_the_one_listening(self):
+        for target in (GROQ, SCRIBE,
+                       api.Target("openai", "OpenAI", "sk-test",
+                                  api.OPENAI_URL, "whisper-1")):
+            with self.subTest(provider=target.provider):
+                self.assertEqual(api.timestamp_model_note(target), "")
+
+    def test_nothing_is_said_when_no_model_was_chosen(self):
+        """The model filled in there is a default, not a substitution: there
+        is no choice to tell the user was overruled."""
+        for target in (api.Target("openai", "OpenAI", "sk-test",
+                                  api.OPENAI_URL, ""),
+                       api.Target("groq", "Groq", "gsk-test",
+                                  api.GROQ_URL, "")):
+            with self.subTest(provider=target.provider):
+                self.assertEqual(api.timestamp_model_note(target), "")
+
+    def test_the_note_names_the_service_the_stand_in_and_the_choice(self):
+        note = api.timestamp_model_note(OPENAI)
+        self.assertIn("OpenAI", note)
+        self.assertIn("whisper-1", note)
+        self.assertIn("gpt-4o-transcribe", note)
+
+    def test_openrouter_names_its_namespaced_stand_in(self):
+        note = api.timestamp_model_note(OPENROUTER)
+        self.assertIn("openai/whisper-1", note)
+        self.assertIn("openai/gpt-4o-transcribe", note)
+
+
 class Explain(DikteTest):
     def error(self, status):
         return api.explain(api.ApiError("HTTP", status), "OpenAI")

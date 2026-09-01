@@ -102,6 +102,14 @@ class FileTranscriber(QObject):
 
             target = conf.transcribe_target()
             self._local = ggml.whisper if target.provider == "local" else None
+            # The same note the meeting pipeline says over its chunks: a run
+            # that takes the times is heard by another model on two of the
+            # providers, and progress is where this says so - the command line
+            # turns it into a stderr line, the window into a status message.
+            if timestamps:
+                standing_in = api.timestamp_model_note(target)
+                if standing_in:
+                    self.progress.emit(standing_in)
             chunks = self._chunks(wav_path, workdir, target, timestamps)
             if len(chunks) > 1:
                 self.progress.emit(t("Splitting into {count} chunks…", count=len(chunks)))

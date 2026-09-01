@@ -419,6 +419,31 @@ class Transcriber(DikteTest):
         self.assertEqual(text, "[00:00] one\n[00:02] two")
         self.assertEqual(len(segments), 2)
 
+    def test_a_stand_in_model_says_so_once_before_the_chunks(self):
+        """A --srt run needs the times, and where a provider keeps them to one
+        model that model hears the file whatever the setting says. The note
+        goes out on progress - which the command line turns into a stderr
+        line - once per run, before the first chunk, not once per chunk."""
+        self.conf["transcribe_provider"] = "openrouter"
+        _, _, progress, _ = self.run_chain(timestamps=True)
+        said = [line for line in progress if "whisper-1" in line]
+        self.assertEqual(len(said), 1)
+        self.assertIn("openai/gpt-4o-transcribe", said[0])
+        self.assertLess(progress.index(said[0]),
+                        progress.index("Transcribing…"))
+
+    def test_a_plain_run_says_nothing_even_where_the_model_would_differ(self):
+        """Without the times there is no swap: the chosen model hears it."""
+        self.conf["transcribe_provider"] = "openrouter"
+        _, _, progress, _ = self.run_chain(timestamps=False)
+        self.assertFalse([line for line in progress if "whisper-1" in line])
+
+    def test_a_provider_whose_models_all_give_times_says_nothing(self):
+        self.conf["transcribe_provider"] = "groq"
+        _, _, progress, _ = self.run_chain(timestamps=True)
+        self.assertFalse([line for line in progress
+                          if "whisper-large-v3-turbo" in line])
+
     def test_no_ffmpeg_installed(self):
         worker = ft.FileTranscriber(self.conf)
         failures = []
