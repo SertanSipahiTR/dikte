@@ -19,7 +19,8 @@ import api
 import cleanup
 import config as cfg
 import dikte
-from tests.support import linux_only, windows_only
+import i18n
+from tests.support import DikteTest, linux_only, windows_only
 
 
 class ShutdownSignals(unittest.TestCase):
@@ -403,7 +404,7 @@ class TheLateAnswerOfAStoppedRun(unittest.TestCase):
         self.assertTrue(app._settle.call_args.args[1]["ok"])
 
 
-class EchoSuppression(unittest.TestCase):
+class EchoSuppression(DikteTest):
     """What a verb off the socket means when the listener just saw the key.
 
     A KDE shortcut fires by sending its verb down that socket, so one arriving
@@ -414,14 +415,22 @@ class EchoSuppression(unittest.TestCase):
     Nothing echoes anything where the listener is the only thing catching keys,
     so the same arrival means somebody typed `dikte toggle`, and retiring for
     it would turn the shortcuts off until the next start.
+
+    The retire is a guess from timing, so it lasts the session and no longer:
+    nothing is written, and a Dikte that starts fresh off the same file finds
+    the listener on. A script firing the verb right behind a real press looks
+    exactly like the desktop echoing it, and must not cost the user the
+    setting.
     """
 
-    def instance(self, since_the_press):
+    def instance(self, since_the_press, conf=None):
         timer = mock.Mock()
         timer.elapsed.return_value = since_the_press
         app = dikte.Dikte.__new__(dikte.Dikte)
         app.evdev = mock.Mock(running=True)
         app.last_evdev = {"toggle": timer}
+        app.conf = conf if conf is not None else mock.MagicMock()
+        app.tray = mock.Mock()
         return app
 
     def external(self, app):
@@ -430,6 +439,14 @@ class EchoSuppression(unittest.TestCase):
         with mock.patch.object(dikte.Dikte, "_retire_listener") as retire:
             dikte.Dikte._external(app, "toggle", lambda: handled.append(True))
         return retire.called, bool(handled)
+
+    def fire(self, app):
+        """Run _external for real, the way the socket would deliver it."""
+        handled = []
+        with mock.patch.object(dikte.hotkey, "listener_required",
+                               return_value=False):
+            dikte.Dikte._external(app, "toggle", lambda: handled.append(True))
+        return bool(handled)
 
     def test_a_desktop_register_catching_up_retires_the_listener(self):
         with mock.patch.object(dikte.hotkey, "listener_required",
@@ -452,6 +469,49 @@ class EchoSuppression(unittest.TestCase):
                 self.instance(since_the_press=dikte.ECHO_MS + 1))
         self.assertFalse(retired)
         self.assertTrue(acted)
+
+    def test_an_echo_suspicion_turns_the_listener_off_without_writing(self):
+        """The session keeps the fix: the setting in memory flips, so nothing
+        downstream starts the listener again. The file on disk is untouched,
+        which is what makes a wrong guess survivable."""
+        self.write_config({"evdev_hotkey": True})
+        before = cfg.CONFIG_FILE.read_bytes()
+        app = self.instance(10, conf=cfg.Config())
+        acted = self.fire(app)
+        self.assertFalse(acted)
+        app.evdev.stop.assert_called_once()
+        self.assertIs(app.conf["evdev_hotkey"], False)
+        self.assertEqual(cfg.CONFIG_FILE.read_bytes(), before)
+
+    def test_the_retire_says_so_through_the_tray(self):
+        app = self.instance(10, conf=cfg.Config())
+        i18n.set_language("en")
+        self.fire(app)
+        app.tray.showMessage.assert_called_once()
+        title, message = app.tray.showMessage.call_args.args[:2]
+        self.assertEqual(title, "Dikte")
+        self.assertEqual(
+            message,
+            "The shortcut seems to be echoing, so the built-in listener is "
+            "off until Dikte restarts.")
+
+    def test_a_fresh_dikte_off_the_same_file_starts_the_listener(self):
+        """Nothing was written, so a restart is all the way back: the new
+        instance reads the file, finds the setting on, and starts."""
+        self.write_config({"evdev_hotkey": True})
+        self.fire(self.instance(10, conf=cfg.Config()))
+        fresh = dikte.Dikte.__new__(dikte.Dikte)
+        fresh.conf = cfg.Config()
+        fresh.evdev = mock.Mock()
+        fresh.overlay = mock.Mock()
+        fresh.ask_overlay = mock.Mock()
+        with mock.patch.object(dikte.Dikte, "_apply_local"), \
+             mock.patch.object(dikte.Dikte, "_build_tray"), \
+             mock.patch.object(dikte.Dikte, "_refresh_tray"), \
+             mock.patch.object(dikte.hotkey, "listener_required",
+                               return_value=False):
+            dikte.Dikte._apply_settings(fresh)
+        fresh.evdev.start.assert_called_once()
 
 
 class ReadingTheSocket(unittest.TestCase):

@@ -382,13 +382,16 @@ class Dikte:
         handlers.get(name, self._toggle)()
 
     def _retire_listener(self):
+        # For this session only, and nothing written: the echo is a guess from
+        # timing, and a guess that fired at a script's second toggle must not
+        # take the setting away for good. A restart brings the listener back;
+        # the setting in Settings is the one thing that turns it off for good.
         self.evdev.stop()
         self.conf["evdev_hotkey"] = False
-        self.conf.save()
         self.tray.showMessage(
             "Dikte",
-            t("The KDE shortcut is live now, so the built-in listener has been "
-              "turned off. It was doubling every key press."),
+            t("The shortcut seems to be echoing, so the built-in listener is "
+              "off until Dikte restarts."),
             QSystemTrayIcon.MessageIcon.Information, 8000,
         )
 
