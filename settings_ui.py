@@ -955,6 +955,14 @@ class SettingsWindow(QDialog):
         for label, value in PERMISSION_MODES:
             self.assistant_permission.addItem(t(label), value)
         claude_form.addRow(t("Permissions"), self.assistant_permission)
+        self.assistant_disallowed_tools = QLineEdit()
+        self.assistant_disallowed_tools.setToolTip(t(
+            "Tools Claude Code may not touch, by the names it gives them "
+            "and separated by commas — “Bash, WebFetch” for example. Left "
+            "empty, the agent keeps its own defaults. Codex is held by its "
+            "sandbox instead: this does nothing there."
+        ))
+        claude_form.addRow(t("Disallow tools"), self.assistant_disallowed_tools)
         layout.addWidget(self.claude_box)
 
         self.codex_box = QGroupBox(t("Codex"))
@@ -1540,6 +1548,7 @@ class SettingsWindow(QDialog):
         self._select_data(self.assistant_provider, conf["assistant_provider"])
         self.assistant_model.setCurrentText(conf["assistant_model"])
         self._select_data(self.assistant_permission, conf["assistant_permission_mode"])
+        self.assistant_disallowed_tools.setText(conf["assistant_disallowed_tools"])
         self.assistant_codex_model.setCurrentText(conf["assistant_codex_model"])
         self._select_data(self.assistant_codex_sandbox, conf["assistant_codex_sandbox"])
         self.assistant_openrouter_model.setCurrentText(conf["assistant_openrouter_model"])
@@ -1661,6 +1670,8 @@ class SettingsWindow(QDialog):
                                       or cfg.DEFAULTS["assistant_model"])
         entered["assistant_permission_mode"] = (self.assistant_permission.currentData()
                                                 or "auto")
+        entered["assistant_disallowed_tools"] = (
+            self.assistant_disallowed_tools.text().strip())
         # The editable box shows a label for "no choice", which must not be
         # stored as if it were a model id.
         codex_model = self.assistant_codex_model.currentText().strip()

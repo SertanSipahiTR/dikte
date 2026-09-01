@@ -215,6 +215,17 @@ def working_dir(conf):
     return os.path.expanduser("~")
 
 
+def _disallowed_tools(conf):
+    """The tools the agent may not touch, in the order they were listed.
+
+    Commas and spaces both separate, whichever the hand that filled the
+    setting reached for. The string is stored as typed and split only here,
+    so the config and the command line keep saying the same thing.
+    """
+    return [word for word in
+            conf["assistant_disallowed_tools"].replace(",", " ").split() if word]
+
+
 def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
     """Run the prompt through the configured agent. Returns (answer, warning).
 
@@ -319,6 +330,9 @@ def _ask_claude(prompt, conf, session, on_stage, should_stop):
         cmd += ["--effort", effort]
     if session:
         cmd += ["--resume", session]
+    disallowed = _disallowed_tools(conf)
+    if disallowed:
+        cmd += ["--disallowedTools", *disallowed]
 
     found = {"answer": "", "warning": "", "session": "", "failure": ""}
 
@@ -371,6 +385,10 @@ def _ask_codex(prompt, conf, session, on_stage, should_stop):
     # Codex takes no system prompt of its own, so the instruction rides along in
     # front of the command, kept apart from it so the two are not read as one.
     body = f"{conf.assistant_prompt()}\n\n---\n\n{prompt}"
+    # Nothing is made of the disallowed-tools setting here: Codex has no flag
+    # like --disallowedTools, and the sandbox mode and the never-approve
+    # policy below are the containment. Passing the list in under some other
+    # spelling would only be an error out of its CLI.
     settings = [
         "-c", f'sandbox_mode="{conf["assistant_codex_sandbox"]}"',
         "-c", 'approval_policy="never"',   # there is nobody here to approve

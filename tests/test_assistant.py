@@ -468,6 +468,22 @@ class AskClaude(DikteTest):
         _, cmd, _ = self.run_ask()
         self.assertNotIn("--resume", cmd)
 
+    def test_the_tools_it_may_not_touch_are_passed_on_in_the_order_given(self):
+        _, cmd, _ = self.run_ask(self.config(
+            assistant_disallowed_tools="Bash, WebFetch Read"))
+        at = cmd.index("--disallowedTools")
+        self.assertEqual(cmd[at + 1:], ["Bash", "WebFetch", "Read"])
+
+    def test_the_disallowed_list_is_split_on_commas_and_spaces_alike(self):
+        _, cmd, _ = self.run_ask(self.config(
+            assistant_disallowed_tools=" Bash,WebFetch ,  WebSearch ,,"))
+        at = cmd.index("--disallowedTools")
+        self.assertEqual(cmd[at + 1:], ["Bash", "WebFetch", "WebSearch"])
+
+    def test_no_disallowed_tools_means_no_flag(self):
+        _, cmd, _ = self.run_ask()
+        self.assertNotIn("--disallowedTools", cmd)
+
     def test_every_tool_it_picks_up_is_named_in_the_corner(self):
         _, _, stages = self.run_ask(events=[
             {"type": "assistant", "message": {"content": [
@@ -566,6 +582,17 @@ class AskCodex(DikteTest):
     def test_a_fresh_conversation(self):
         _, cmd, _ = self.run_ask()
         self.assertEqual(cmd[:2], ["/usr/bin/codex", "exec"])
+
+    def test_the_command_line_is_the_same_whether_anything_is_disallowed(self):
+        """Codex has no --disallowedTools of its own, and inventing one would
+        only be an error out of its CLI: the sandbox mode and the
+        never-approve policy already on the line are the containment, so
+        the list stops at the setting."""
+        _, plain, _ = self.run_ask()
+        _, with_list, _ = self.run_ask(
+            self.config(assistant_provider="codex",
+                        assistant_disallowed_tools="Bash, WebFetch"))
+        self.assertEqual(plain, with_list)
 
     def test_the_closing_message_is_the_answer(self):
         (answer, _), _, _ = self.run_ask(events=[

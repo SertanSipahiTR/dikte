@@ -79,6 +79,7 @@ CHANGED = {
     "assistant_provider": "codex",
     "assistant_model": "opus",
     "assistant_permission_mode": "manual",
+    "assistant_disallowed_tools": "Bash, WebFetch",
     "assistant_codex_model": "gpt-5",
     "assistant_codex_sandbox": "read-only",
     "assistant_openrouter_model": "some/agent-model",
@@ -537,6 +538,15 @@ class Settings(DikteTest):
         window.zai_key.setText("zk-typed")
         window._save()
         self.assertEqual(self.read_config_file()["zai_api_key"], "zk-typed")
+
+    def test_the_disallowed_tools_row_is_round_tripped_like_the_others(self):
+        self.write_config({"assistant_disallowed_tools": "Bash"})
+        window = self.window(cfg.Config())
+        self.assertEqual(window.assistant_disallowed_tools.text(), "Bash")
+        window.assistant_disallowed_tools.setText("Bash, WebFetch")
+        window._save()
+        self.assertEqual(self.read_config_file()["assistant_disallowed_tools"],
+                         "Bash, WebFetch")
 
     def test_cleaning_up_here_says_that_nothing_leaves(self):
         window = self.window(self.config(cleanup_provider="local"))

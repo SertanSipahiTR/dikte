@@ -549,6 +549,15 @@ DEFAULTS = {
     "assistant_provider": "claude",  # claude | codex | openrouter
     "assistant_model": "sonnet",    # Claude Code: an alias, or a full model id
     "assistant_permission_mode": "auto",
+    # A deny list rather than an allow list: it composes with whatever the
+    # CLI permits by default, the way claude's own --disallowedTools does,
+    # so a tool nobody thought of stays reachable instead of silently
+    # dropped. It ships empty on purpose - the fence, the nonce and the
+    # audit log are already holding the line, and flipping it to deny Bash
+    # before anyone has run the real CLIs end to end would break voice
+    # workflows that were never asked about it. This setting is the one
+    # flip the owner makes when they want it.
+    "assistant_disallowed_tools": "",    # empty -> the CLI's own defaults
     "assistant_codex_model": "",    # empty -> whatever Codex is set to
     "assistant_codex_sandbox": "workspace-write",
     "assistant_openrouter_model": "google/gemini-3.5-flash",

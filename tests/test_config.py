@@ -15,6 +15,7 @@ from unittest import mock
 
 import api
 import cleanup
+import cli
 import config as cfg
 import ggml
 import i18n
@@ -834,6 +835,19 @@ class Defaults(unittest.TestCase):
     def test_the_keys_ship_empty(self):
         self.assertEqual(cfg.DEFAULTS["openai_api_key"], "")
         self.assertEqual(cfg.DEFAULTS["openrouter_api_key"], "")
+
+    def test_the_disallowed_tools_ship_empty(self):
+        """The fence, the nonce and the audit log are already holding the
+        line, and flipping this to deny Bash before anyone has run the real
+        CLIs end to end would break voice workflows that were never asked
+        about it. The setting is the one flip the owner makes."""
+        self.assertEqual(cfg.DEFAULTS["assistant_disallowed_tools"], "")
+
+    def test_the_disallowed_tools_stay_the_string_they_were_typed(self):
+        """The separators are split where the list is used, not where it is
+        stored, so a value off the command line keeps its commas."""
+        self.assertEqual(cli._coerce("assistant_disallowed_tools", "Bash, WebFetch"),
+                         "Bash, WebFetch")
 
     def test_the_google_cleanup_model_has_a_default(self):
         """It is a name Google answers to rather than an OpenRouter id, so

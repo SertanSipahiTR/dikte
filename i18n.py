@@ -619,6 +619,15 @@ TR = {
         "çok düşünür ve daha geç cevaplar; bu da en çok burada hissedilir, "
         "çünkü ekranın başında bekliyorsun.",
     "Permissions": "İzinler",
+    "Disallow tools": "Dokunmayacağı araçlar",
+    "Tools Claude Code may not touch, by the names it gives them and "
+    "separated by commas — “Bash, WebFetch” for example. Left empty, the "
+    "agent keeps its own defaults. Codex is held by its sandbox instead: "
+    "this does nothing there.":
+        "Claude Code'un dokunmayacağı araçlar, onların kendi adlarıyla ve "
+        "virgülle ayrılmış — örneğin “Bash, WebFetch”. Boş bırakılırsa ajan "
+        "kendi varsayılanlarında kalır. Codex'i tutan kum havuzudur: bu ayar "
+        "orada bir şey yapmaz.",
     "Decide on its own, with the safety checks on":
         "Kendi karar versin, güvenlik denetimleri açık",
     "Allow everything": "Her şeye izin ver",
