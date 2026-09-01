@@ -128,6 +128,8 @@ TR = {
     "Could not start recording: {error}": "Kayıt başlatılamadı: {error}",
     "No audio recorder found. Install pulseaudio-utils or pipewire-audio.":
         "Ses kayıt aracı bulunamadı. pulseaudio-utils ya da pipewire-audio kur.",
+    "No audio recorder found. Install ffmpeg.":
+        "Ses kayıt aracı bulunamadı. ffmpeg kur.",
     "Audio recorder stopped before receiving sound: {error}":
         "Ses kayıt aracı veri alamadan kapandı: {error}",
     "Could not copy to clipboard: {error}": "Panoya kopyalanamadı: {error}",
@@ -139,6 +141,13 @@ TR = {
     "Unknown key: {key}": "Bilinmeyen tuş: {key}",
     "Could not run {tool}: {error}": "{tool} çalıştırılamadı: {error}",
     "{tool} failed: {error}": "{tool} hatası: {error}",
+    "Could not send the key press: {error}": "Tuş vuruşu gönderilemedi: {error}",
+    "The key press was refused (error {code}, {sent} of {total} sent). "
+    "A window running as administrator does not take one from a program "
+    "that is not.":
+        "Tuş vuruşu reddedildi (hata {code}; {total} olayın {sent} tanesi "
+        "gönderildi). Yönetici olarak çalışan bir pencere, sıradan bir "
+        "programdan gelen tuş vuruşunu kabul etmez.",
     "Is ydotoold running? (systemctl --user status ydotool)":
         "ydotoold çalışıyor mu? (systemctl --user status ydotool)",
 
@@ -149,6 +158,24 @@ TR = {
     "The cleanup model returned an empty reply.": "Temizleme modeli boş yanıt döndü.",
     "Could not connect: {reason}": "Bağlantı kurulamadı: {reason}",
     "Could not parse the response: {error}": "Yanıt çözümlenemedi: {error}",
+    "no reason given": "gerekçe belirtilmedi",
+    "Google returned no transcript ({reason}).":
+        "Google transkript döndürmedi ({reason}).",
+    "{service} returns the words without timestamps, so meetings and subtitles "
+    "need one of the other providers.":
+        "{service} kelimeleri zaman damgası olmadan döndürür; toplantı ve "
+        "altyazı için diğer sağlayıcılardan biri gerekir.",
+    "The cleanup model spent its whole reply on thinking. Set Thinking to "
+    "“Off”.":
+        "Temizleme modeli bütün cevabını düşünmeye harcadı. Düşünme'yi "
+        "“Kapalı” yap.",
+    "Local whisper": "Yerel whisper",
+    "Local model": "Yerel model",
+    "Key works. {count} models visible.": "Anahtar çalışıyor. {count} model görünüyor.",
+    "connection works, {count} models visible":
+        "bağlantı çalışıyor, {count} model görünüyor",
+    "connection works, and the key may transcribe":
+        "bağlantı çalışıyor ve anahtar transkript alabiliyor",
 
     # --- settings: tabs and general ------------------------------------
     "Dikte Settings": "Dikte Ayarları",
@@ -204,10 +231,28 @@ TR = {
     "sk-… (falls back to OPENAI_API_KEY)": "sk-… (boşsa OPENAI_API_KEY kullanılır)",
     "gsk_… (falls back to GROQ_API_KEY)": "gsk_… (boşsa GROQ_API_KEY kullanılır)",
     "sk-or-… (falls back to OPENROUTER_API_KEY)": "sk-or-… (boşsa OPENROUTER_API_KEY kullanılır)",
+    "AIza… (falls back to GOOGLE_API_KEY)": "AIza… (boşsa GOOGLE_API_KEY kullanılır)",
+    "sk_… (falls back to ELEVENLABS_API_KEY)": "sk_… (boşsa ELEVENLABS_API_KEY kullanılır)",
     "… (falls back to ZAI_API_KEY)": "… (boşsa ZAI_API_KEY kullanılır)",
     "Test": "Test et",
     "Trying…": "Deneniyor…",
     "Runs on OpenRouter.": "OpenRouter üzerinde çalışır.",
+    "OpenAI": "OpenAI",
+    "Groq": "Groq",
+    "OpenRouter": "OpenRouter",
+    "Google AI Studio": "Google AI Studio",
+    "ElevenLabs": "ElevenLabs",
+    "Z.ai": "Z.ai",
+    "This machine (whisper.cpp)": "Bu bilgisayar (whisper.cpp)",
+    "This machine (llama.cpp)": "Bu bilgisayar (llama.cpp)",
+    "The transcript is sent to OpenRouter, whatever transcribed it.":
+        "Transkript, hangi sağlayıcı yazıya çevirmiş olursa olsun OpenRouter'a "
+        "gönderilir.",
+    "Runs on this machine, on llama.cpp. Nothing is sent anywhere.":
+        "Bu bilgisayarda, llama.cpp üzerinden çalışır. Hiçbir yere bir şey "
+        "gönderilmez.",
+    "Found: {path}. The transcript is sent to whichever service it answers to.":
+        "Bulundu: {path}. Transkript, programın yanıtladığı servise gönderilir.",
     "Connection works. {count} audio models visible.":
         "Bağlantı tamam. {count} ses modeli görünüyor.",
     "Clean the transcript with a model": "Transkripti bir modelle temizle",
@@ -262,6 +307,57 @@ TR = {
         "Model listesi şimdilik erişilemiyor ({error}); anahtar denenmedi.",
     "The key endpoint is unavailable ({error}), so the key was not checked.":
         "Anahtar uç noktası şimdilik erişilemiyor ({error}); anahtar denenmedi.",
+
+    # --- settings: the local programs and their models ------------------
+    "On this machine": "Bu bilgisayarda",
+    "Program": "Program",
+    "Download": "İndir",
+    "A Hugging Face repository of GGUF files. The list is fetched; any other "
+    "one can be typed in.":
+        "GGUF dosyalarını barındıran bir Hugging Face deposu. Liste çekilerek "
+        "doldurulur; başka bir deponun adı da elle yazılabilir.",
+    "Publisher": "Yayıncı",
+    "Delete": "Sil",
+    "Not installed.": "Kurulu değil.",
+    "Installed on the system: {path}": "Sistemde kurulu: {path}",
+    "Downloaded, version {version}.": "İndirildi, sürüm {version}.",
+    "Downloading…": "İndiriliyor…",
+    "Downloading: {done} of {total}{share}": "İndiriliyor: {done} / {total}{share}",
+    "Download stopped.": "İndirme durduruldu.",
+    "downloaded": "indirildi",
+    "not downloaded": "indirilmedi",
+    "Delete model": "Modeli sil",
+    "Delete {name} from this machine?": "{name} bu bilgisayardan silinsin mi?",
+    "Nothing downloaded yet.": "Henüz bir şey indirilmedi.",
+    "Ready: {name}.": "Hazır: {name}.",
+    "{name} has not been downloaded yet.": "{name} henüz indirilmedi.",
+    "not connected": "bağlı değil",
+    "Use the graphics card": "Ekran kartını kullan",
+    "whisper.cpp reaches the card through CUDA, ROCm or Vulkan when the build "
+    "it is running was made with one. A build without any of them runs on the "
+    "processor whatever this says.":
+        "whisper.cpp, elindeki derleme hangisiyle yapıldıysa karta CUDA, ROCm "
+        "ya da Vulkan üzerinden erişir. Bunların hiçbiriyle derlenmemiş bir "
+        "sürüm, bu ayar ne derse desin işlemcide çalışır.",
+    "Load the model when Dikte starts": "Modeli Dikte açılırken yükle",
+    "A large model takes a second or two to load. Loading it up front spends "
+    "that once instead of on the first dictation, at the cost of the memory it "
+    "sits in.":
+        "Büyük bir model bir iki saniyede yüklenir. Önden yüklemek bu süreyi "
+        "ilk dikte sırasında değil açılışta bir kez harcar; bedeli, modelin "
+        "bellekte kapladığı yerdir.",
+    "An LLM is slower to load than a whisper model and sits in more memory. "
+    "Off means it is loaded on the first cleanup instead.":
+        "Bir LLM, whisper modelinden daha yavaş yüklenir ve daha çok bellek "
+        "kaplar. Kapalı olduğunda bunun yerine ilk temizlemede yüklenir.",
+    "Threads": "İş parçacıkları",
+    "Automatic": "Otomatik",
+    "A model trained to think will think unless it is told not to, and "
+    "spending 300 tokens of reasoning on a comma is 300 tokens of waiting. "
+    "Off is what cleanup wants.":
+        "Düşünmek için eğitilmiş bir model, söyletilmedikçe düşünür; bir "
+        "virgüle harcanan 300 token'lık muhakeme, 300 token'lık beklemektir. "
+        "Temizliğin istediği ayar Kapalı'dır.",
 
     # --- settings: prompt ------------------------------------------------
     "System instruction given to the cleanup model. This is where you decide "
@@ -332,6 +428,7 @@ TR = {
     # --- settings: shortcut ------------------------------------------------
     "Install as a KDE shortcut": "KDE kısayolu olarak kur",
     "Install as a global shortcut": "Global kısayol olarak kur",
+    "Install as a {desktop} shortcut": "{desktop} kısayolu olarak kur",
     "Remove": "Kaldır",
     "Registered in KDE: {shortcut}": "KDE'de kayıtlı: {shortcut}",
     "No KDE shortcut installed.": "KDE kısayolu kurulu değil.",
@@ -353,6 +450,8 @@ TR = {
         "GNOME kısayolu kaydedilemedi: {error}",
     "Use the built-in listener (/dev/input), for when the KDE shortcut is not active yet":
         "Yerleşik dinleyici kullan (/dev/input), KDE kısayolu henüz etkin değilken",
+    "The shortcuts are held by Dikte itself while it is running":
+        "Kısayolları Dikte çalışırken kendisi tutar",
     "Works immediately, no session restart. The only difference: the key "
     "combination also reaches the focused application.":
         "Anında çalışır, oturum yenilemek gerekmez. Tek farkı: tuş kombinasyonu "
@@ -375,6 +474,15 @@ TR = {
     "Could not write the desktop file: {error}": "Desktop dosyası yazılamadı: {error}",
     "Could not write kglobalshortcutsrc: {error}": "kglobalshortcutsrc yazılamadı: {error}",
     "Could not parse the shortcut: {shortcut}": "Kısayol çözümlenemedi: {shortcut}",
+    "{shortcut} is not a combination Dikte can listen for here, so nothing "
+    "was saved.":
+        "{shortcut}, Dikte'nin burada dinleyebileceği bir kombinasyon değil; "
+        "hiçbir şey kaydedilmedi.",
+    "{shortcut} is already taken by another program.":
+        "{shortcut} başka bir program tarafından kullanılıyor.",
+    "Held by Dikte while it is running: {shortcut}":
+        "Dikte çalıştığı sürece kısayol onun elinde: {shortcut}",
+    "Not set.": "Ayarlanmadı.",
     "Cannot read /dev/input. Your user needs to be in the 'input' group:\n"
     "  sudo usermod -aG input $USER   (then log out and back in)":
         "/dev/input okunamıyor. Kullanıcının 'input' grubunda olması gerekir:\n"
@@ -572,6 +680,21 @@ TR = {
         "kaydedilen saklanıyor.",
     "ffmpeg not found. Install it to record a meeting.":
         "ffmpeg bulunamadı. Toplantı kaydı için kur.",
+    "{service} returns the words without timestamps, and a meeting needs them "
+    "to tell who said what. Pick another provider under Settings → API and "
+    "models before recording.":
+        "{service} kelimeleri zaman damgası olmadan döndürür; kimin ne "
+        "söylediğini ayırt etmek için toplantının onlara ihtiyacı vardır. Kayda "
+        "başlamadan önce Ayarlar → API ve modeller altından başka bir sağlayıcı "
+        "seç.",
+    "Recording a meeting needs the soundcard library. Install it with: "
+    "pip install soundcard":
+        "Toplantı kaydı için soundcard kitaplığı gerekir. Şöyle kur: "
+        "pip install soundcard",
+    "Recording a meeting needs the numpy library. Install it with: "
+    "pip install numpy":
+        "Toplantı kaydı için numpy kitaplığı gerekir. Şöyle kur: "
+        "pip install numpy",
     "The minutes are written by whoever cleans the transcript up, and "
     "{binary} is not installed. Install it, or have OpenRouter clean up "
     "instead, under Settings → API and models.":
@@ -687,4 +810,48 @@ TR = {
     "This one is being written up right now.": "Bunun tutanağı şu anda çıkarılıyor.",
     "Delete this meeting, its minutes and its recording?":
         "Bu toplantı, tutanağı ve ses kaydı silinsin mi?",
+
+    # --- the downloads: programs and models from GitHub and Hugging Face --
+    "{name} is published without a checksum, so there is no way to tell what "
+    "arrived. Nothing was installed.":
+        "{name} sağlama toplamı olmadan yayınlanmış; gelenin ne olduğunu "
+        "anlamanın yolu yok. Hiçbir şey kurulmadı.",
+    "Could not create {path}: {error}": "{path} oluşturulamadı: {error}",
+    "{name} is longer than it said it would be.": "{name}, bildirilenden uzun çıktı.",
+    "The download stopped early ({done} of {total}).":
+        "İndirme yarım kaldı ({done} / {total}).",
+    "{name} does not match its published checksum. Nothing was installed.":
+        "{name}, yayınlanan sağlama toplamıyla uyuşmuyor. Hiçbir şey kurulmadı.",
+    "Could not download {name}: HTTP {code}": "{name} indirilemedi: HTTP {code}",
+    "Could not download {name}: {error}": "{name} indirilemedi: {error}",
+    "Could not write {name}: {error}": "{name} yazılamadı: {error}",
+    "Could not unpack {name}: {error}": "{name} açılamadı: {error}",
+    "{repo} {tag} has no build for this machine.":
+        "{repo} {tag}, bu makine için bir derleme içermiyor.",
+    "{name} was not in the download.": "İndirilenin içinde {name} yoktu.",
+    "Could not install {name}: {error}": "{name} kurulamadı: {error}",
+    "whisper.cpp is not installed. Settings → API and models → Download.":
+        "whisper.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
+    "No whisper model has been downloaded yet. Settings → API and models → "
+    "Download.":
+        "Henüz bir whisper modeli indirilmedi. Ayarlar → API ve modeller → İndir.",
+    "llama.cpp is not installed. Settings → API and models → Download.":
+        "llama.cpp kurulu değil. Ayarlar → API ve modeller → İndir.",
+    "No local cleanup model has been downloaded yet. Settings → API and "
+    "models → Download.":
+        "Henüz yerel bir temizleme modeli indirilmedi. Ayarlar → API ve "
+        "modeller → İndir.",
+    "{name} did not start: {error}": "{name} başlamadı: {error}",
+    "Could not start {name}: {error}": "{name} başlatılamadı: {error}",
+    "no output": "çıktı yok",
+    "Could not delete the model: {error}": "Model silinemedi: {error}",
+    "{url} answered HTTP {code}.": "{url} HTTP {code} ile yanıt verdi.",
+    "Could not reach {url}: {error}": "{url} adresine ulaşılamadı: {error}",
+    "Could not read the answer from {url}: {error}":
+        "{url} adresinden yanıt okunamadı: {error}",
+    "{repo} has no downloadable release.":
+        "{repo} deposunda indirilebilir bir sürüm yok.",
+    "{repo} did not return a file list.": "{repo} bir dosya listesi döndürmedi.",
+    "Hugging Face did not return a model list.":
+        "Hugging Face bir model listesi döndürmedi.",
 }

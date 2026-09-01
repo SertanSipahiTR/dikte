@@ -5,6 +5,8 @@ whose placeholder was renamed raises KeyError at the moment the message is
 shown, which is exactly when nobody is watching a terminal.
 """
 
+import ast
+import pathlib
 import string
 import unittest
 from unittest import mock
@@ -15,6 +17,27 @@ from tests.support import DikteTest, linux_only, windows_only
 
 def placeholders(text):
     return {name for _, name, _, _ in string.Formatter().parse(text) if name}
+
+
+def t_call_arguments():
+    """(file, line, first-argument node) for every t() call in the modules.
+
+    An ast walk rather than a grep: a string the source writes across two
+    lines is already one string to the parser, and a t( inside a comment or a
+    docstring is not a call. Only src/*.py is read -- the tests hand t()
+    strings of their own that the program never says, and nothing under
+    build/ runs.
+    """
+    root = pathlib.Path(__file__).resolve().parent.parent
+    found = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "t"):
+                found.append((path.name, node.lineno,
+                              node.args[0] if node.args else None))
+    return found
 
 
 class Resolve(unittest.TestCase):
@@ -144,6 +167,49 @@ class Table(unittest.TestCase):
                 continue
             with self.subTest(source=source[:50]):
                 translated.format(**{key: "x" for key in names})
+
+
+class Completeness(unittest.TestCase):
+    """The program's own words against the table.
+
+    A missing string fails no other test: English falls through at the
+    moment of showing it, which is how a window can stay half English for
+    months with nothing going red. This is the test that goes red.
+    """
+
+    def test_every_string_handed_to_t_as_a_literal_is_in_the_table(self):
+        """Only literals can be held against a table of strings. t(label)
+        hands in a name chosen from a fixed list at runtime, and a walk
+        cannot follow it; those lists are few, and were checked by hand.
+        Proper nouns are not translated, but they are listed all the same:
+        a row whose Turkish is the English ("OpenRouter") is the table
+        saying it looked and decided, rather than never having heard of
+        the string.
+        """
+        self.maxDiff = None
+        missing = [f"{file}:{line}: {arg.value!r}"
+                   for file, line, arg in t_call_arguments()
+                   if isinstance(arg, ast.Constant)
+                   and isinstance(arg.value, str)
+                   and arg.value not in i18n.TR]
+        self.assertEqual([], missing,
+                         "strings the program says with nothing behind them "
+                         "in the Turkish table")
+
+    def test_the_string_is_never_stuck_together_at_the_call_site(self):
+        """A message assembled with an f-string, a + or a .format() inside
+        the call itself never appears in the table as written, so it can
+        only ever come out English. t() takes the finished source string,
+        placeholders and all; an argument that is not that, and not a label
+        looked up from a list, is a defect even before anyone translates.
+        """
+        looked_up = (ast.Name, ast.Subscript, ast.Attribute)
+        assembled = [f"{file}:{line}"
+                     for file, line, arg in t_call_arguments()
+                     if arg is None or not (
+                         isinstance(arg, ast.Constant)
+                         or isinstance(arg, looked_up))]
+        self.assertEqual([], assembled, "t() called with a built string")
 
 
 if __name__ == "__main__":
