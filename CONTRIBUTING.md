@@ -53,11 +53,19 @@ forgets fails rather than hangs.
 ## Another platform
 
 Most of what Dikte does is not desktop-specific, and the tests are split along
-that line. 511 of them pass anywhere: transcription, cleanup, the config file,
-the history, the agent, the command line, the timeline of a meeting. The
-remaining 59 cover what Dikte *is* on this desktop, and carry `@linux_only`
-from `tests.support`: PipeWire capture and the pactl device list, wl-clipboard
-and ydotool, KDE's shortcut file and the `/dev/input` listener.
+that line. The ones that pass anywhere cover transcription, cleanup, the
+config file, the history, the agent, the command line, the timeline of a
+meeting. The rest cover what Dikte *is* on a given desktop, and carry
+`@linux_only` or `@windows_only` from `tests.support`: PipeWire capture and
+the pactl device list, wl-clipboard and ydotool, KDE's shortcut file and the
+`/dev/input` listener on one side; dshow capture, the clipboard and SendInput,
+RegisterHotKey and the ACL on the key file on the other. How many of each
+there are today is one command away rather than a number that rots in this
+file; the suite reports the other desktop's share as skipped:
+
+```sh
+python -m unittest discover -v 2>&1 | grep -c "\.\.\. skipped"
+```
 
 Mark a test `@linux_only` when it would fail on a machine that never had those
 programs. Do not mark one because it happens to be convenient: a test that
