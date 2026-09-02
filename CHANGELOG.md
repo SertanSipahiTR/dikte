@@ -64,6 +64,8 @@ is what a minor bump is for.
   one start.
 - A quit in the gap between a stop and the file landing waits the file
   out, so the recording is on disk when Dikte closes.
+- A steady talker is no longer cut off by a silence detector that had stopped
+  hearing them.
 - The listener retired for an echoing shortcut stays retired through a
   reload of the settings.
 - The dead microphone check no longer takes a stream of clicks for
