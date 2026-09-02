@@ -21,6 +21,17 @@ is what a minor bump is for.
 - Every agent run is noted in an audit log, OpenRouter runs included.
 - The interface follows the system's language; Turkish is translated.
 - `dikte --version` says which dikte this is, and this changelog is here to read.
+- Saying the word for a punctuation mark leaves the mark. It is on by
+  default, follows the Speech language setting, and touches dictations
+  only.
+- The agent can be told a list of tools it may not touch.
+- A recording can end itself when the silence says it is over. It applies
+  to dictation and agent prompts alike.
+- A meeting refuses to start into a dead microphone, and says why.
+- The models start loading while you are still talking, so the wait after
+  the recording ends is shorter.
+- `dikte subscribe` streams what the running instance is doing, one line
+  per event, for whoever would rather watch than ask.
 
 ### Changed
 - The Minutes tab shows the OpenRouter controls only when OpenRouter writes the
@@ -40,6 +51,23 @@ is what a minor bump is for.
 - A network down no longer calls a working Google key broken.
 - A model standing in for another says so while it listens.
 - An echo suspicion turns the listener off for the session, not for good.
+- Finishing a recording no longer freezes the interface doing it.
+- An echo is no longer paid for twice before it is dropped.
+- The settings window no longer falls back to English on its newer lines.
+- The spoken words for punctuation stop rewriting words that double as
+  ordinary words of a sentence.
+- The explanation under the spoken punctuation setting now says which
+  words are swapped and which are left alone.
+- A second Save with nothing edited in between keeps a change made
+  outside the window.
+- A recording that could not be saved says so, and still lets the next
+  one start.
+- A quit in the gap between a stop and the file landing waits the file
+  out, so the recording is on disk when Dikte closes.
+- The listener retired for an echoing shortcut stays retired through a
+  reload of the settings.
+- The dead microphone check no longer takes a stream of clicks for
+  speech.
 
 ### Security
 - The fence around a transcript carries a nonce nobody speaking can guess.

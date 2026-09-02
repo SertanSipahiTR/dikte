@@ -19,6 +19,22 @@ def placeholders(text):
     return {name for _, name, _, _ in string.Formatter().parse(text) if name}
 
 
+def tr_keys():
+    """(key, line) for every key written in the TR literal in i18n.py.
+
+    The dict a running program holds cannot say whether a key was written
+    twice: the literal keeps the last one and says nothing about it. The
+    source can, which is why this reads the file and not i18n.TR.
+    """
+    path = pathlib.Path(__file__).resolve().parent.parent / "i18n.py"
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Assign) and any(
+                getattr(target, "id", None) == "TR" for target in node.targets):
+            return [(key.value, key.lineno) for key in node.value.keys
+                    if isinstance(key, ast.Constant)]
+    return []
+
+
 def t_call_arguments():
     """(file, line, first-argument node) for every t() call in the modules.
 
@@ -167,6 +183,101 @@ class Table(unittest.TestCase):
                 continue
             with self.subTest(source=source[:50]):
                 translated.format(**{key: "x" for key in names})
+
+    def test_no_key_is_written_twice(self):
+        """A dict literal keeps the last of two same-named keys without a
+        word, so a second "Off" shadows the first and the table still
+        looks healthy from the inside. The duplicate has to be caught in
+        the source, where both lines are still visible.
+        """
+        first = {}
+        duplicates = []
+        for key, line in tr_keys():
+            if key in first:
+                duplicates.append(f"{key!r}: lines {first[key]} and {line}")
+            else:
+                first[key] = line
+        self.assertEqual([], duplicates,
+                         "keys written more than once in the TR literal")
+
+
+class DynamicLabels(unittest.TestCase):
+    """The lists a label is chosen from at runtime, against the table.
+
+    The completeness test above holds only literals: t(label) hands the
+    table a string picked from a list, and a label the table never heard
+    of comes out English with nothing going red. Every closed list is
+    pinned here, so a new label fails the moment it is added rather than
+    the moment somebody running Turkish reads it. Proper nouns may map
+    to themselves; existence, not wording, is the assertion.
+    """
+
+    def test_tray_and_meeting_menu_labels(self):
+        """_refresh_tray builds its label dictionaries inline in dikte.py,
+        next to the icons they travel with, so the strings it hands t()
+        are held here by hand.
+        """
+        for label in ("Start recording", "Stop and transcribe", "Working…",
+                      "Dikte: ready", "Dikte: recording", "Dikte: working",
+                      "Dikte: recording for Claude", "Dikte: talking to Claude",
+                      "Record a meeting", "End the meeting and write it up",
+                      "Writing the meeting up…"):
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+
+    def test_every_provider_label_offered_is_in_the_table(self):
+        import settings_ui
+        offered = (settings_ui.TRANSCRIBE_PROVIDERS
+                   + settings_ui.CLEANUP_PROVIDERS
+                   + settings_ui.ASSISTANT_PROVIDERS)
+        for label, _ in offered:
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+
+    def test_permission_and_sandbox_labels(self):
+        import settings_ui
+        for label, _ in (settings_ui.PERMISSION_MODES
+                         + settings_ui.CODEX_SANDBOXES):
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+
+    def test_reasoning_level_labels(self):
+        import settings_ui
+        for label, _ in settings_ui.REASONING_LEVELS:
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+
+    def test_language_and_corner_labels(self):
+        import settings_ui
+        for label, _ in settings_ui.UI_LANGUAGES + settings_ui.LANGUAGES:
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+        for corner in settings_ui.CORNERS:
+            with self.subTest(corner=corner):
+                self.assertIn(corner, i18n.TR)
+
+    def test_meeting_status_labels(self):
+        import settings_ui
+        for label in settings_ui.MEETING_STATUS.values():
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+
+    def test_tool_progress_labels(self):
+        import assistant
+        for label in (*assistant.CLAUDE_TOOLS.values(),
+                      *assistant.CODEX_ITEMS.values()):
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
+
+    def test_paste_failure_hints(self):
+        """The extra line said when the key press fails, per desktop; the
+        empty hint is the desktop with nothing more to say.
+        """
+        import paste
+        for desk in (paste.WAYLAND, paste.X11):
+            if desk.key_hint:
+                with self.subTest(hint=desk.key_hint[:50]):
+                    self.assertIn(desk.key_hint, i18n.TR)
 
 
 class Completeness(unittest.TestCase):
