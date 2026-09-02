@@ -231,6 +231,20 @@ class Recorder(QObject):
             target=self._finish, args=(proc, pump, log), daemon=True)
         self._finisher.start()
 
+    def wait_finished(self, timeout=5):
+        """Wait out whatever a stop left finishing, bounded.
+
+        Quit is the one caller that cannot hear the `stopped` a finisher
+        queues: the event loop it would arrive through is on its way out,
+        and the WAV the finisher is still writing is the recording. What
+        quit waits for instead is the file landing, and that needs the
+        finisher done; anything past `timeout` is abandoned as it always
+        was, rather than hanging the exit on it.
+        """
+        finisher = self._finisher
+        if finisher is not None:
+            finisher.join(timeout=timeout)
+
     def _finish(self, proc, pump, log):
         """The rest of a stop: collect the recorder, take what it captured,
         write the WAV, and say where it is."""
@@ -260,13 +274,22 @@ class Recorder(QObject):
         if self._cancelled:
             return
 
-        frames = len(pcm) // (SAMPLE_WIDTH * CHANNELS)
-        if frames < MIN_FRAMES:  # a stray keypress, not speech
-            self.failed.emit(t("Recording too short, speak for at least 0.3 s"))
-            return
+        try:
+            frames = len(pcm) // (SAMPLE_WIDTH * CHANNELS)
+            if frames < MIN_FRAMES:  # a stray keypress, not speech
+                self.failed.emit(t("Recording too short, speak for at least 0.3 s"))
+                return
 
-        path = write_wav(pcm)
-        self.stopped.emit(path, frames / RATE, rms)
+            path = write_wav(pcm)
+            self.stopped.emit(path, frames / RATE, rms)
+        except Exception as exc:      # noqa: BLE001 - said out loud, not swallowed
+            # This runs on a daemon thread nobody catches for, so what it
+            # raises used to kill it between the buffer copy and the
+            # announcement: neither `stopped` nor `failed` was ever emitted
+            # and the app stayed BUSY for good, a start needing IDLE and a
+            # cancel needing a recording. The failure is said instead,
+            # through the one door that returns the machine to IDLE.
+            self.failed.emit(t("Could not save the recording: {error}", error=exc))
 
 
 def write_wav(pcm, rate=RATE, channels=CHANNELS, width=SAMPLE_WIDTH):
@@ -630,6 +653,20 @@ def _interleave(mine, theirs):
 # a whisper is louder than that - and an hour of it cannot be written up.
 DEAD_RMS_DBFS = -50.0
 
+# The other half of the same check, because an RMS is an average: one
+# full-scale click in a grab of zeros carries enough energy for -41 dBFS of
+# it, over the bar above, while the channel that carried it was mostly
+# exact zeros with nothing but those clicks in between. A voice - any
+# voice, a whisper included - has thousands of samples in a row above a
+# quiet level, so the probe also asks what share of the grab that is. The
+# level is 16 counts (about -66 dBFS): above the one- and two-count dither
+# a muted device still hands over, far below any speech. The share is 2%:
+# the clicks in the channel that wanted this were a fraction of a percent
+# of it, and speech that is half pauses still had half the grab above the
+# level.
+PROBE_LIVE_SAMPLE = 16
+PROBE_MIN_LIVE_FRACTION = 0.02
+
 # How long past the asked-for seconds a probe keeps waiting for samples
 # before giving up, so that a device slow to hand anything over cannot hold
 # a meeting start hostage.
@@ -662,7 +699,20 @@ def _probe_stats(pcm):
     """(peak, rms, alive?) in dBFS from a run of s16 samples."""
     peak, rms = chunk_levels(pcm)
     rms_dbfs = _dbfs(rms)
-    return MicProbe(_dbfs(peak), rms_dbfs, rms_dbfs >= DEAD_RMS_DBFS)
+    ok = (rms_dbfs >= DEAD_RMS_DBFS
+          and _live_share(pcm) >= PROBE_MIN_LIVE_FRACTION)
+    return MicProbe(_dbfs(peak), rms_dbfs, ok)
+
+
+def _live_share(pcm):
+    """The share of samples above the quiet level a voice cannot stay under."""
+    samples = array.array("h")
+    usable = len(pcm) - (len(pcm) % 2)
+    if usable <= 0:
+        return 0.0
+    samples.frombytes(pcm[:usable])
+    above = sum(1 for s in samples if abs(s) >= PROBE_LIVE_SAMPLE)
+    return above / len(samples)
 
 
 def _probe_grab(record, seconds):

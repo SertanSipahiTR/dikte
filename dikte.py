@@ -128,6 +128,12 @@ class Dikte:
     # Nobody listening until the socket side is built, and a state change
     # without a listener is still a state change.
     bus = None
+    # Whether the built-in listener has been retired for this session. The
+    # retire writes nothing, so a reload reads the setting back on from the
+    # file, and without remembering that here the reload would start the
+    # listener again and undo the promise the tray showed. Only a fresh
+    # instance of the application starts clear of it.
+    _listener_retired = False
 
     def __init__(self, app):
         self.app = app
@@ -476,6 +482,10 @@ class Dikte:
         # the setting in Settings is the one thing that turns it off for good.
         self.evdev.stop()
         self.conf["evdev_hotkey"] = False
+        # Remembered apart from the setting, which a reload reads back on
+        # from the file: the promise is "off until Dikte restarts", and the
+        # reload must not be what breaks it.
+        self._listener_retired = True
         self.tray.showMessage(
             "Dikte",
             t("The shortcut seems to be echoing, so the built-in listener is "
@@ -1121,7 +1131,8 @@ class Dikte:
         self._apply_local()
         self._build_tray()
         self._refresh_tray()
-        if self.conf["evdev_hotkey"] or hotkey.listener_required():
+        if not self._listener_retired and (
+                self.conf["evdev_hotkey"] or hotkey.listener_required()):
             self.evdev.start({name: self.conf[spec.setting]
                               for name, spec in hotkey.SHORTCUTS.items()})
         else:
@@ -1140,6 +1151,13 @@ class Dikte:
         self.evdev.stop()
         if self.recording:
             self.recorder.cancel()
+        elif self.state == BUSY or self.ask_state == BUSY:
+            # A stop has been asked for and its finishing is still running on
+            # the daemon thread: the WAV it is writing is the dictation, and
+            # the loop the announcement of it was queued for is about to be
+            # gone. Waited for here, bounded, so the file lands on disk even
+            # though nobody is left to hear about it.
+            self.recorder.wait_finished()
         # A meeting in progress is closed properly rather than thrown away: the
         # WAV ends up valid and listed, ready to be written up after the restart.
         if self.meeting_state == M_RECORDING:

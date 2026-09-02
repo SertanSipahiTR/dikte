@@ -30,6 +30,7 @@ from tests.support import (
     only_these_tools,
     pcm,
     silence,
+    speech,
     stereo,
     tone,
     windows_only,
@@ -839,6 +840,13 @@ class MicProbeLinux(DikteTest):
         probe, _ = self.probe(stdout=silence(0.05))
         self.assertFalse(probe.ok)
 
+    def test_clicks_in_zeros_read_as_dead_through_the_command(self):
+        """The probe that passed a muted channel as alive: a full-scale
+        click carries enough energy for the RMS bar on its own."""
+        clicks = pcm([0] * 6400 + [32767] + [0] * 6399)
+        probe, _ = self.probe(stdout=clicks)
+        self.assertFalse(probe.ok)
+
     def test_an_ffmpeg_that_captured_nothing_is_an_error_not_a_verdict(self):
         with self.assertRaises(OSError) as raised:
             self.probe(stderr=b"[error] No such source\n")
@@ -889,6 +897,53 @@ class MicProbeThreshold(unittest.TestCase):
         probe = audio._probe_stats(pcm([104] * 1600))
         self.assertTrue(probe.ok)
         self.assertAlmostEqual(probe.rms_dbfs, -49.97, delta=0.01)
+
+
+class MicProbeClicks(unittest.TestCase):
+    """The other half of the dead-microphone line: what an RMS of clicks is.
+
+    A single full-scale sample in a grab of zeros reads -41 dBFS of RMS -
+    over the bar above, so the muted channel that carried nothing but
+    sparse clicks passed the probe as a live microphone. A voice, any
+    voice, has thousands of samples in a row above a whisper-quiet level,
+    so the probe also asks what share of the grab that is.
+    """
+
+    def test_a_single_full_scale_click_in_zeros_is_not_a_voice(self):
+        click = pcm([0] * 6400 + [32767] + [0] * 6399)      # 0.8 s
+        probe = audio._probe_stats(click)
+        self.assertGreater(probe.rms_dbfs, audio.DEAD_RMS_DBFS)
+        self.assertFalse(probe.ok)
+
+    def test_a_few_sparse_clicks_are_not_a_voice_either(self):
+        samples = [0] * 12800
+        for start in (1000, 5000, 9000):
+            samples[start] = 32767
+            samples[start + 1] = -32767
+        probe = audio._probe_stats(pcm(samples))
+        self.assertGreater(probe.rms_dbfs, audio.DEAD_RMS_DBFS)
+        self.assertFalse(probe.ok)
+
+    def test_real_speech_has_the_share_of_live_samples_a_voice_has(self):
+        """Half of `speech` is zeros - the pauses between words - and the
+        share over the line is still half the grab, nothing like clicks."""
+        self.assertTrue(audio._probe_stats(speech(0.8)).ok)
+
+    def test_the_live_share_bar_is_two_percent(self):
+        self.assertEqual(audio.PROBE_MIN_LIVE_FRACTION, 0.02)
+
+    def test_a_sample_counts_as_live_from_sixteen_counts(self):
+        """Above the one- and two-count dither a muted device still hands
+        over, and far below any speech: 16 counts is about -66 dBFS."""
+        self.assertEqual(audio.PROBE_LIVE_SAMPLE, 16)
+
+    def test_the_bar_is_reached_at_two_percent_of_the_grab(self):
+        exactly = [0] * 1568 + [8000] * 32          # 2.0% of 1600
+        self.assertTrue(audio._probe_stats(pcm(exactly)).ok)
+
+    def test_just_under_the_bar_is_dead(self):
+        just_under = [0] * 1569 + [8000] * 31       # 1.94% of 1600
+        self.assertFalse(audio._probe_stats(pcm(just_under)).ok)
 
 
 class WhereTheRecorderComplains(DikteTest):
@@ -1210,6 +1265,96 @@ class FinishingOffTheInterfaceThread(DikteTest):
         settle(recorder)
         self.assertEqual(len(results), 1)
         self.addCleanup(os.unlink, results[0][0])
+
+    def test_a_quit_waits_out_a_finisher_still_holding_the_recording(self):
+        """The one caller that cannot hear the `stopped` a finisher queues
+        is quit: the event loop it would arrive through is on its way out,
+        so what a quit waits for instead is the file, which is the whole
+        point of the recording anyway."""
+        proc = SlowToLeaveProcess(tone(1.0))
+        recorder = self.recorder_with(proc)
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.stop()
+        self.assertTrue(recorder._finisher.is_alive())
+        proc.released.set()
+        recorder.wait_finished(timeout=5)
+        self.assertFalse(recorder._finisher.is_alive())
+        _app.processEvents()
+        self.assertEqual(len(results), 1)
+        self.addCleanup(os.unlink, results[0][0])
+        self.assertTrue(os.path.exists(results[0][0]))
+
+    def test_waiting_on_a_recorder_with_nothing_finishing_returns(self):
+        recorder = audio.Recorder()
+        recorder.wait_finished(timeout=0.1)
+        self.assertIsNone(recorder._finisher)
+
+
+class WhenTheWavCannotBeSaved(DikteTest):
+    """What a stop's finishing does when the save itself fails.
+
+    The finishing runs on a daemon thread nobody catches for, so an OSError
+    out of the WAV write used to kill it between the buffer copy and the
+    announcement: neither `stopped` nor `failed` was ever emitted, and the
+    app stayed BUSY for good - a start needs IDLE and a cancel needs a
+    recording, and neither was reachable again. The save failing is said
+    through the failure door instead, which is the one that returns the
+    machine to IDLE.
+    """
+
+    def pumped(self, proc):
+        """A recorder that has pumped `proc` dry and is waiting to be stopped."""
+        recorder = audio.Recorder()
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", return_value=proc):
+            recorder.start()
+        recorder._thread.join(timeout=5)
+        return recorder
+
+    def test_a_failed_save_is_said_as_a_failure_and_not_as_a_stop(self):
+        recorder = self.pumped(FakeProcess(tone(1.0)))
+        results, failures = [], []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.failed.connect(failures.append)
+        with mock.patch.object(audio, "write_wav",
+                               side_effect=OSError("disk full")):
+            recorder.stop()
+            settle(recorder)
+        self.assertEqual(results, [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Could not save the recording", failures[0])
+        self.assertIn("disk full", failures[0])
+
+    def test_the_recorder_works_again_once_the_disk_has_room(self):
+        made = iter([FakeProcess(tone(1.0)), FakeProcess(tone(0.5))])
+        recorder = audio.Recorder()
+        results, failures = [], []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.failed.connect(failures.append)
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen",
+                               side_effect=lambda *a, **k: next(made)):
+            recorder.start()
+            recorder._thread.join(timeout=5)
+            with mock.patch.object(audio, "write_wav",
+                                   side_effect=OSError("disk full")):
+                recorder.stop()
+                settle(recorder)
+            self.assertEqual(results, [])
+            recorder.start()
+            recorder._thread.join(timeout=5)
+            recorder.stop()
+            settle(recorder)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Could not save the recording", failures[0])
+        self.assertEqual(len(results), 1)
+        path, duration, _ = results[0]
+        self.addCleanup(os.unlink, path)
+        self.assertAlmostEqual(duration, 0.5, places=2)
+        self.assertTrue(os.path.exists(path))
 
 
 if __name__ == "__main__":

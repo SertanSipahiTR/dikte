@@ -8,6 +8,7 @@ each platform, which is exactly the part a port gets wrong quietly.
 import contextlib
 import io
 import json
+import os
 import signal
 import sys
 import threading
@@ -24,7 +25,7 @@ import config as cfg
 import dikte
 import ggml
 import i18n
-from tests.support import DikteTest, linux_only, windows_only
+from tests.support import DikteTest, linux_only, tone, windows_only
 
 
 class ShutdownSignals(unittest.TestCase):
@@ -831,6 +832,124 @@ class EchoSuppression(DikteTest):
                                return_value=False):
             dikte.Dikte._apply_settings(fresh)
         fresh.evdev.start.assert_called_once()
+
+    class FakeListener:
+        """One whose `running` tells the truth about start and stop, which
+        is what the retire's promise and the status line are both read off."""
+
+        def __init__(self):
+            self.running = False
+            self.starts = 0
+
+        def start(self, shortcuts):
+            self.running = True
+            self.starts += 1
+
+        def stop(self):
+            self.running = False
+
+    def reloadable_instance(self):
+        timer = mock.Mock()
+        timer.elapsed.return_value = 10
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.evdev = self.FakeListener()
+        app.evdev.running = True    # running, or there is nothing to retire
+        app.last_evdev = {"toggle": timer}
+        app.conf = cfg.Config()
+        app.tray = mock.Mock()
+        app.overlay = mock.Mock()
+        app.ask_overlay = mock.Mock()
+        app.state = dikte.IDLE
+        app.ask_state = dikte.IDLE
+        app.meeting_state = dikte.M_IDLE
+        app.meeting_base = ""
+        app.meeting_message = ""
+        app.meetings = mock.Mock()
+        return app
+
+    def test_a_reload_after_a_retire_keeps_the_listener_off(self):
+        """A `dikte config set` in the middle of a session reloads the
+        file, where the retire wrote nothing and the setting is still on.
+        Reading it back started the listener again, which is the one thing
+        the tray message promised would not happen until a restart."""
+        self.write_config({"evdev_hotkey": True})
+        app = self.reloadable_instance()
+        with mock.patch.object(dikte.hotkey, "listener_required",
+                               return_value=False):
+            self.fire(app)
+        self.assertFalse(app.evdev.running)
+        with mock.patch.object(dikte.Dikte, "_apply_local"), \
+             mock.patch.object(dikte.Dikte, "_build_tray"), \
+             mock.patch.object(dikte.Dikte, "_refresh_tray"), \
+             mock.patch.object(dikte.hotkey, "listener_required",
+                               return_value=False), \
+             mock.patch.object(dikte.assistant, "display_name",
+                               return_value="Claude"), \
+             mock.patch.object(dikte.assistant, "provider",
+                               return_value="anthropic"):
+            app.reload_settings()
+            listener = app.status()["listener"]
+        self.assertEqual(app.evdev.starts, 0,
+                         "the reload started the listener again")
+        self.assertFalse(app.evdev.running)
+        self.assertIs(listener, False)
+
+
+class QuittingWhileTheStopFinishes(DikteTest):
+    """What quit does in the gap between a stop and the WAV landing.
+
+    The stop has been asked for, so the state is BUSY and there is nothing
+    left to cancel; the finishing is running on its daemon thread, writing
+    the WAV the dictation was for. Quitting there used to kill that thread
+    along with the loop - the recording had been taken, and nothing
+    anywhere had it. A quit now waits the finishing out, bounded, before
+    the loop goes, so the file is on disk even though nobody is left to be
+    told about it.
+
+    The transcription pipeline is a daemon thread the app has never waited
+    on at quit either; the recording in hand is what this fix saves.
+    """
+
+    def mid_stop(self):
+        """An app in BUSY whose recorder is still finishing a stop."""
+        import subprocess
+
+        from tests.test_audio import SlowToLeaveProcess
+        proc = SlowToLeaveProcess(tone(1.0))
+        recorder = audio.Recorder()
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", return_value=proc):
+            recorder.start()
+        recorder._thread.join(timeout=5)
+        recorder.stop()
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.evdev = mock.Mock()
+        app.state = dikte.BUSY
+        app.ask_state = dikte.IDLE
+        app.recorder = recorder
+        app.meeting_state = dikte.M_IDLE
+        app.overlay = mock.Mock()
+        app.ask_overlay = mock.Mock()
+        app.tray = mock.Mock()
+        return app, proc, results
+
+    def test_the_wav_is_on_disk_when_shutdown_returns(self):
+        app, proc, results = self.mid_stop()
+        self.assertTrue(app.recorder._finisher.is_alive())
+        # The recorder is let go only once the quit is already under way -
+        # not before it, or there would be nothing left for the quit to
+        # have to wait out.
+        threading.Timer(0.2, proc.released.set).start()
+        with mock.patch.object(dikte.ggml, "stop_all"):
+            dikte.Dikte.shutdown(app)
+        self.assertFalse(app.recorder._finisher.is_alive())
+        (QApplication.instance() or QApplication([])).processEvents()
+        self.assertEqual(len(results), 1)
+        self.addCleanup(os.unlink, results[0][0])
+        self.assertTrue(os.path.exists(results[0][0]))
 
 
 class ReadingTheSocket(unittest.TestCase):
