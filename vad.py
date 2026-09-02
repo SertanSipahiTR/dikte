@@ -154,11 +154,22 @@ def echo_gated(mine, theirs, margin_db=10.0, silence_db=-55.0,
     dragged to zero by the masking would drag the speech gate down with it
     and let quiet noise back in as speech. Landing on the floor can only
     lift the percentile, never lower it, so the gate stays a remover.
+
+    The trade the rule makes: a quiet talker sitting more than ten dB
+    under a talking far side reads as echo, is held to the floor and so
+    ends up absent from the minutes - flip meeting_echo_gate off to keep
+    them.
     """
     if not mine or not theirs:
         return list(mine)
-    floor = _percentile(sorted(mine), 0.10)
     gate_db = _their_gate(theirs, margin_db, silence_db)
+    # The floor is the mic's own quiet, and the blocks that show it are the
+    # ones where the far side is not talking: a mostly-echo mic never gets
+    # ten quiet percent of the whole channel, so a global percentile lands
+    # on the echo itself and holds the gate open. Where the far side never
+    # stops, no such block exists and the whole channel stands in.
+    quiet = [mic for mic, their in zip(mine, theirs) if to_db(their) < gate_db]
+    floor = _percentile(sorted(quiet or mine), 0.10)
     out = []
     for mic_value, their_value in zip(mine, theirs):
         their_db = to_db(their_value)
@@ -176,6 +187,23 @@ def echo_gated(mine, theirs, margin_db=10.0, silence_db=-55.0,
 # the last sentence's level around with it.
 FLOOR_WINDOW_SECONDS = 3.0
 
+# The same floor window has a blind spot: a talker who does not pause fills
+# it with nothing but their own voice, the floor rises to the speech, and
+# the margin test stops passing - which would stop the recording on the
+# middle of a sentence. So a level also counts as voice while it stays
+# this close to the loudest recent voiced level: a talker holding a
+# sentence together keeps within a few dB of their own peak, while the
+# room after the last word drops thirty and more under it. The half dB
+# over six keeps the comparison off the float edge, the way the tests'
+# half-dB margins do.
+SUSTAIN_DB = 6.5
+SUSTAIN_WINDOW_SECONDS = 8.0
+
+# How long the absolute floor stands in for a floor the recording has not
+# shown yet: speech from the very first sample leaves no quiet to measure,
+# and without a stand-in the first word would never count.
+SEED_SECONDS = 1.0
+
 
 class SilenceWatch:
     """Decides, while a recording is still going, when the silence is final.
@@ -188,18 +216,23 @@ class SilenceWatch:
     The floor is the quietest of the last few seconds - a minimum, the
     same trick analyse() uses, because a window speech passed through says
     nothing about how quiet the room is - and voice is a level rising the
-    margin above it. A recording where nothing ever rose that far is not
-    this class's to stop: it holds no speech, and is_silent already
-    discards those once they end on their own.
+    margin above it, or holding within SUSTAIN_DB of the loudest voice
+    the recent past still remembers: a talker who never pauses fills the
+    floor window with their own voice, and the margin alone would cut
+    them off mid-sentence. A recording where nothing ever rose that far
+    is not this class's to stop: it holds no speech, and is_silent
+    already discards those once they end on their own.
 
     Each sample carries its own time, so nothing here cares how often the
     meter pushes a level.
     """
 
-    def __init__(self, margin_db=10.0, stop_seconds=0.0):
+    def __init__(self, margin_db=10.0, stop_seconds=0.0, silence_db=-55.0):
         self.margin_db = margin_db
         self.stop_seconds = stop_seconds
+        self.silence_db = silence_db
         self._recent = []       # (seconds, dB) inside the floor window
+        self._voiced = []       # (seconds, dB) of voice, inside its window
         self._last_voiced = None
 
     def feed(self, level, seconds):
@@ -208,8 +241,19 @@ class SilenceWatch:
         self._recent = [(stamp, value) for stamp, value in self._recent
                         if seconds - stamp <= FLOOR_WINDOW_SECONDS]
         self._recent.append((seconds, db))
-        if db >= min(value for _stamp, value in self._recent) + self.margin_db:
+        floor_db = min(value for _stamp, value in self._recent)
+        if seconds <= SEED_SECONDS:
+            # Speech from the very start leaves the window no quiet to be
+            # its floor; the absolute one stands in until some can exist,
+            # and only by going under it, never over a quiet already there.
+            floor_db = min(floor_db, self.silence_db)
+        self._voiced = [(stamp, value) for stamp, value in self._voiced
+                        if seconds - stamp <= SUSTAIN_WINDOW_SECONDS]
+        sustained = bool(self._voiced) and db >= max(
+            value for _stamp, value in self._voiced) - SUSTAIN_DB
+        if db >= floor_db + self.margin_db or sustained:
             self._last_voiced = seconds
+            self._voiced.append((seconds, db))
 
     def should_stop(self, elapsed_seconds):
         """True when the gap since the last voiced moment is long enough."""

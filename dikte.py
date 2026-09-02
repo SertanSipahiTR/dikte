@@ -676,7 +676,8 @@ class Dikte:
         # of one is half the other side talking, which is not silence to
         # anybody who wants the minutes.
         self.silence = vad.SilenceWatch(self.conf["speech_margin_db"],
-                                        self.conf["vad_stop_seconds"])
+                                        self.conf["vad_stop_seconds"],
+                                        self.conf["silence_db"])
         self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"])
 
     def _prewarm_for_recording(self):

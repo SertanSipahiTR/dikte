@@ -545,7 +545,8 @@ class HandsFreeStopping(unittest.TestCase):
         app.elapsed.elapsed.return_value = 0.0
         base = {"mic_target": "", "max_seconds": 300,
                 "meeting_max_seconds": 14400,
-                "speech_margin_db": 10.0, "vad_stop_seconds": 0.0}
+                "speech_margin_db": 10.0, "vad_stop_seconds": 0.0,
+                "silence_db": -55.0}
         base.update(settings)
         app.conf = mock.Mock()
         app.conf.__getitem__ = lambda _self, key: base.get(key, "")

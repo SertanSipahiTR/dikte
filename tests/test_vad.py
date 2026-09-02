@@ -173,6 +173,22 @@ class EchoGated(unittest.TestCase):
         self.assertEqual(vad._percentile(sorted(gated), 0.10),
                          db_level(-60))
 
+    def test_a_mic_that_is_nearly_all_echo_still_finds_its_own_floor(self):
+        """Mostly echo: the far side talks 95% of the meeting, so the mic's
+        global p10 lands on the echo itself and the gate holds open. The
+        floor has to come from the blocks where the far side was quiet -
+        those hold the mic's own noise, whatever else the channel does."""
+        mine = [db_level(-60)] * 3 + [db_level(-35)] * 57
+        theirs = [db_level(-80)] * 3 + [db_level(-20)] * 57
+        self.assertEqual(self.gated_db(mine, theirs), [-60.0] * 60)
+
+    def test_a_mic_with_plenty_of_far_side_silence_is_unchanged(self):
+        # Thirty quiet percent already puts the global p10 under the echo;
+        # the floor placement must not move it.
+        mine = [db_level(-60)] * 18 + [db_level(-35)] * 42
+        theirs = [db_level(-80)] * 18 + [db_level(-20)] * 42
+        self.assertEqual(self.gated_db(mine, theirs), [-60.0] * 60)
+
     def test_nothing_in_either_channel(self):
         self.assertEqual(vad.echo_gated([], []), [])
         self.assertEqual(vad.echo_gated([db_level(-30)], []),
@@ -332,6 +348,52 @@ class SilenceWatch(unittest.TestCase):
         watch = vad.SilenceWatch(stop_seconds=0)
         speech_ended = self.quiet_then_speech(watch)
         self.assertFalse(watch.should_stop(speech_ended + 3600.0))
+
+    def test_speech_still_ongoing_is_not_cut_off_once_the_leading_silence_washes_out(self):
+        """A steady talker: half a second of room, then ten straight seconds
+        of voice at one level. Three seconds in, the floor window holds
+        nothing but the speech, so the margin test alone would call the rest
+        of the sentence silence and stop the recording mid-word."""
+        watch = vad.SilenceWatch(stop_seconds=2.0)
+        t = 0.0
+        for _ in range(int(round(0.5 / self.STEP))):
+            t = self.run_in(watch, db_level(-60), t)
+        for _ in range(int(round(10.0 / self.STEP))):
+            t = self.run_in(watch, db_level(-20), t)
+            self.assertFalse(watch.should_stop(t))
+        speech_ended = t - self.STEP
+        for _ in range(int(round(3.0 / self.STEP))):
+            t = self.run_in(watch, db_level(-60), t)
+        self.assertFalse(watch.should_stop(speech_ended + 1.5))
+        self.assertTrue(watch.should_stop(speech_ended + 2.5))
+
+    def test_a_steady_talker_who_varies_a_few_db_is_not_cut_off_either(self):
+        """Real speech holds together within a few dB of its own peak; the
+        worst pair of a +/-3 dB talker still counts as talking."""
+        watch = vad.SilenceWatch(stop_seconds=2.0)
+        t = 0.0
+        for _ in range(int(round(0.5 / self.STEP))):
+            t = self.run_in(watch, db_level(-60), t)
+        for index in range(int(round(10.0 / self.STEP))):
+            t = self.run_in(watch, db_level(-17 if index % 2 else -23), t)
+            self.assertFalse(watch.should_stop(t))
+        for _ in range(int(round(3.0 / self.STEP))):
+            t = self.run_in(watch, db_level(-60), t)
+        self.assertTrue(watch.should_stop(t))
+
+    def test_speech_from_the_very_start_still_ends_the_recording(self):
+        """A user already talking when the recording starts leaves no quiet
+        for a floor; the absolute one stands in until some can exist, so
+        the first word counts and the silence after it still stops things."""
+        watch = vad.SilenceWatch(stop_seconds=1.0, silence_db=-55.0)
+        t = 0.0
+        for _ in range(30):
+            t = self.run_in(watch, 0.2, t)
+        speech_ended = t - self.STEP
+        for _ in range(50):
+            t = self.run_in(watch, 0.0005, t)
+        self.assertFalse(watch.should_stop(speech_ended + 0.5))
+        self.assertTrue(watch.should_stop(speech_ended + 1.5))
 
 
 class Hallucinations(DikteTest):
