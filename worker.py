@@ -115,7 +115,8 @@ class Pipeline(QObject):
             # through "comma" without help.
             if not ask and conf["spoken_punctuation"]:
                 text = cleanup.spoken_punctuation(
-                    text, conf["spoken_punctuation_extra"])
+                    text, conf["spoken_punctuation_extra"],
+                    language=conf["language"])
             # Claude reads through “eee” and “hani” without help, so a dictation
             # on its way there is normally sent as it was heard, one API call and
             # a second or two lighter.

@@ -384,25 +384,73 @@ class SpokenPunctuation(unittest.TestCase):
             ("nokta", "."), ("virgül", ","), ("soru işareti", "?"),
             ("ünlem", "!"), ("iki nokta", ":"), ("noktalı virgül", ";"),
             ("açık parantez", "("), ("kapat parantezi", ")"),
-            ("tire", "—"), ("yeni satır", "\n"), ("yeni paragraf", "\n\n"),
+            ("yeni satır", "\n"), ("yeni paragraf", "\n\n"),
         ):
             with self.subTest(word=word):
-                out = cleanup.spoken_punctuation(f"Söyle {word} ve geç")
+                out = cleanup.spoken_punctuation(f"Söyle {word} ve geç",
+                                                 language="tr")
                 self.assertIn(mark, out)
                 self.assertNotIn(word, out)
 
     def test_each_english_word_leaves_its_mark(self):
         for word, mark in (
             ("period", "."), ("comma", ","), ("question mark", "?"),
-            ("exclamation mark", "!"), ("colon", ":"),
-            ("semicolon", ";"), ("open parenthesis", "("),
-            ("close parenthesis", ")"), ("dash", "—"),
+            ("exclamation mark", "!"), ("semicolon", ";"),
+            ("open parenthesis", "("), ("close parenthesis", ")"),
             ("new line", "\n"), ("new paragraph", "\n\n"),
         ):
             with self.subTest(word=word):
-                out = cleanup.spoken_punctuation(f"say {word} and go")
+                out = cleanup.spoken_punctuation(f"say {word} and go",
+                                                 language="en")
                 self.assertIn(mark, out)
                 self.assertNotIn(word, out)
+
+    # ---- the words follow the speech language ---------------------------
+
+    def test_a_turkish_dictation_hears_only_the_turkish_words(self):
+        self.assertEqual(cleanup.spoken_punctuation("bir nokta iki",
+                                                    language="tr"),
+                         "bir. iki")
+        self.assertEqual(cleanup.spoken_punctuation("a period of adjustment",
+                                                    language="tr"),
+                         "a period of adjustment")
+
+    def test_an_english_dictation_hears_only_the_english_words(self):
+        self.assertEqual(cleanup.spoken_punctuation("one period two",
+                                                    language="en"),
+                         "one. two")
+        self.assertEqual(cleanup.spoken_punctuation("önemli bir nokta bu",
+                                                    language="en"),
+                         "önemli bir nokta bu")
+
+    def test_a_language_nobody_lists_hears_both_sets(self):
+        for code in ("", "auto", "de"):
+            with self.subTest(language=code):
+                self.assertEqual(cleanup.spoken_punctuation(
+                    "bir nokta period iki", language=code), "bir.. iki")
+
+    def test_the_words_that_are_just_words_never_become_marks(self):
+        """The words for a dash and the English word for a colon are ordinary
+        words in a sentence as well - a tire goes flat, a soup takes a dash
+        of salt, cancer of the colon - so no language default swaps them."""
+        for language in ("tr", "en", "", "auto"):
+            for text in ("the tire was flat", "a dash of salt",
+                         "colon cancer"):
+                with self.subTest(language=language, text=text):
+                    self.assertEqual(
+                        cleanup.spoken_punctuation(text, language=language),
+                        text)
+
+    def test_period_and_comma_are_the_accepted_trade(self):
+        """Kept on purpose, the way every dictation tool keeps them: whoever
+        says the word for a mark almost always means the mark, and only the
+        words of the other speech language are spared."""
+        self.assertEqual(cleanup.spoken_punctuation("a period of adjustment",
+                                                    language="en"),
+                         "a. of adjustment")
+        self.assertEqual(cleanup.spoken_punctuation("önemli bir nokta bu",
+                                                    language="tr"),
+                         "önemli bir. bu")
 
     def test_the_words_work_in_any_case(self):
         self.assertEqual(cleanup.spoken_punctuation("bir nokta iki"),
@@ -455,7 +503,10 @@ class SpokenPunctuation(unittest.TestCase):
             "Paraşüt (kelime)")
 
     def test_a_dash_keeps_a_space_on_each_side(self):
-        self.assertEqual(cleanup.spoken_punctuation("kelime tire kelime"),
+        """The word for it is one an ordinary sentence uses, so no default
+        offers it; as an extra rule of your own it keeps its spacing."""
+        self.assertEqual(cleanup.spoken_punctuation("kelime tire kelime",
+                                                    extra="tire=—"),
                          "kelime — kelime")
 
     def test_two_word_marks_win_over_their_single_word_parts(self):

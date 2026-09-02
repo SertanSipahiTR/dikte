@@ -71,24 +71,60 @@ def model(conf):
 # press the key, and a second of model time and a fraction of a cent is a
 # high price for the words to keep being words. This is the local pass that
 # swaps them: no call, no latency, done before any model sees the transcript.
-# Exact words only, in either language and any case. Turkish suffixes are
-# out of scope on purpose — deciding where a spoken word ends and a suffix
-# begins is the transcriber's job, not a regex's — so "noktalamadı" stays
-# "noktalamadı" and only a whole "nokta" becomes a period.
+# Exact words only, in any case. Turkish suffixes are out of scope on
+# purpose — deciding where a spoken word ends and a suffix begins is the
+# transcriber's job, not a regex's — so "noktalamadı" stays "noktalamadı"
+# and only a whole "nokta" becomes a period.
+#
+# Two tables, one per language, and the dictation's speech language decides
+# which one is heard: a Turkish dictation hears only the Turkish words, an
+# English one only the English words, and a language nobody listed (empty,
+# "auto") hears both. A word of the wrong language is spared — "period" in a
+# Turkish dictation is a word somebody said, not a mark they asked for.
+#
+# The words for the dash, and the English word for the colon, are left out
+# of both tables on purpose: each is also an ordinary word in a sentence
+# ("the tire was flat", "a dash of salt", "colon cancer"), and a pass this
+# blind cannot tell the two apart. "nokta", "period" and "comma" are
+# ordinary words too — every dictation tool swaps them regardless, and that
+# trade is accepted. An extra line in the config can bring any of them back.
 
-SPOKEN_PUNCTUATION = {
-    "nokta": ".", "period": ".",
-    "virgül": ",", "comma": ",",
-    "soru işareti": "?", "question mark": "?",
-    "ünlem": "!", "exclamation mark": "!",
-    "iki nokta": ":", "colon": ":",
-    "noktalı virgül": ";", "semicolon": ";",
-    "açık parantez": "(", "open parenthesis": "(",
-    "kapat parantezi": ")", "close parenthesis": ")",
-    "tire": "—", "dash": "—",
-    "yeni satır": "\n", "new line": "\n",
-    "yeni paragraf": "\n\n", "new paragraph": "\n\n",
+SPOKEN_PUNCTUATION_TR = {
+    "nokta": ".",
+    "virgül": ",",
+    "soru işareti": "?",
+    "ünlem": "!",
+    "iki nokta": ":",
+    "noktalı virgül": ";",
+    "açık parantez": "(",
+    "kapat parantezi": ")",
+    "yeni satır": "\n",
+    "yeni paragraf": "\n\n",
 }
+
+SPOKEN_PUNCTUATION_EN = {
+    "period": ".",
+    "comma": ",",
+    "question mark": "?",
+    "exclamation mark": "!",
+    "semicolon": ";",
+    "open parenthesis": "(",
+    "close parenthesis": ")",
+    "new line": "\n",
+    "new paragraph": "\n\n",
+}
+
+
+def _spoken_table(language):
+    """The word table a dictation transcribed as `language` is heard in."""
+    code = (language or "").lower()
+    if code.startswith("tr"):
+        return dict(SPOKEN_PUNCTUATION_TR)
+    if code.startswith("en"):
+        return dict(SPOKEN_PUNCTUATION_EN)
+    # Neither, or nothing said: Turkish is the primary language, and the
+    # English words that survive the pruning above are safe to hear too.
+    return {**SPOKEN_PUNCTUATION_TR, **SPOKEN_PUNCTUATION_EN}
 
 # How a replacement is spaced. Everything attaches to the word before it,
 # except an opening parenthesis, which belongs to what follows it, and the
@@ -130,17 +166,21 @@ def _extra_rules(extra):
     return rules
 
 
-def spoken_punctuation(text, extra=""):
+def spoken_punctuation(text, extra="", language=""):
     """The transcript with every word for a punctuation mark swapped for it.
 
-    Turkish and English words alike, case-insensitive, whole words only (a
-    word inside a larger word is left alone). A mark attaches to the word
-    before it and keeps one space after itself where text follows; "yeni
-    satır" and "yeni paragraf" leave a line break and a blank line, with
-    whatever whitespace followed them folded in. `extra` is word=replacement
-    lines of your own, parsed defensively: malformed lines are ignored.
+    Which words those are follows `language`, the dictation's speech
+    language: "tr" hears the Turkish words only, "en" the English ones, and
+    anything else (empty, "auto", a code nobody listed) hears both tables.
+    Whole words only, any case: a word inside a larger word is left alone.
+    A mark attaches to the word before it and keeps one space after itself
+    where text follows; "yeni satır" and "new paragraph" leave a line break
+    and a blank line, with whatever whitespace followed them folded in.
+    `extra` is word=replacement lines of your own, parsed defensively:
+    malformed lines are ignored, and the lines add to and override whichever
+    table the language chose.
     """
-    table = dict(SPOKEN_PUNCTUATION)
+    table = _spoken_table(language)
     table.update(_extra_rules(extra))
     if not text:
         return text

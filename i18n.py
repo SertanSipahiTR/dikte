@@ -126,6 +126,7 @@ TR = {
 
     # --- audio / paste errors -----------------------------------------
     "Could not start recording: {error}": "Kayıt başlatılamadı: {error}",
+    "Could not save the recording: {error}": "Kayıt kaydedilemedi: {error}",
     "No audio recorder found. Install pulseaudio-utils or pipewire-audio.":
         "Ses kayıt aracı bulunamadı. pulseaudio-utils ya da pipewire-audio kur.",
     "No audio recorder found. Install ffmpeg.":
@@ -217,10 +218,11 @@ TR = {
     " s": " sn",
     "Stop after silence": "Sessizlikten sonra durdur",
     "Counting starts only after you have spoken, so a recording that never "
-    "had a word in it does not stop itself. 0 keeps the keypress in charge.":
+    "had a word in it does not stop itself. It applies to dictation and "
+    "agent prompts alike. 0 keeps the keypress in charge.":
         "Sayım yalnızca konuştuktan sonra başlar; bu yüzden içinde hiç söz "
-        "geçmeyen kayıt kendi kendine durmaz. 0'da durdurma tuşu söz sahibi "
-        "kalır.",
+        "geçmeyen kayıt kendi kendine durmaz. Dikteye de ajan isteklerine de "
+        "aynı şekilde uygulanır. 0'da durdurma tuşu söz sahibi kalır.",
     "Off": "Kapalı",
     "Skip silent recordings (don't call the API)":
         "Sessiz kayıtları atla (API'ye gönderme)",
@@ -264,25 +266,37 @@ TR = {
         "Bağlantı tamam. {count} ses modeli görünüyor.",
     "Clean the transcript with a model": "Transkripti bir modelle temizle",
     "Turn spoken words into punctuation": "Söylenen sözcükleri noktalamaya çevir",
-    "Saying the word for a mark leaves the mark: nokta, virgül, soru "
-    "işareti, ünlem, iki nokta, noktalı virgül, tire, yeni satır, "
-    "yeni paragraf, açık parantez, kapat parantezi — and their English "
-    "counterparts period, comma, question mark, exclamation mark, "
-    "colon, semicolon, dash, new line, new paragraph, open and close "
-    "parenthesis. The swap happens on this machine, before the "
-    "cleanup model runs, and costs nothing. Off means the words stay "
-    "words. Words of your own can be added in the config file, as "
-    "spoken_punctuation_extra lines.":
-        "İşaretin sözcüğünü söylemek işaretin kendisini bırakır: nokta, "
-        "virgül, soru işareti, ünlem, iki nokta, noktalı virgül, tire, "
-        "yeni satır, yeni paragraf, açık parantez, kapat parantezi — ve "
-        "İngilizce karşılıkları period, comma, question mark, exclamation "
-        "mark, colon, semicolon, dash, new line, new paragraph, open and "
-        "close parenthesis. Bu değişim temizleme modeli çalışmadan önce, "
-        "bu bilgisayarda yapılır ve hiçbir şeye mal olmaz. Kapalı "
-        "olduğunda sözcükler sözcük olarak kalır. Kendi sözcüklerin "
-        "config dosyasına spoken_punctuation_extra satırları olarak "
-        "eklenebilir.",
+    "Saying the word for a mark leaves the mark. A Turkish dictation "
+    "hears nokta, virgül, soru işareti, ünlem, iki nokta, noktalı "
+    "virgül, açık parantez, kapat parantezi, yeni satır, yeni "
+    "paragraf; an English one period, comma, question mark, "
+    "exclamation mark, semicolon, open and close parenthesis, new "
+    "line, new paragraph. Which of the two is heard follows the "
+    "Speech language setting; a language not listed hears both. The "
+    "words for a dash and the English word for a colon are ordinary "
+    "words in a sentence as well, so they are never swapped; nokta, "
+    "period and comma are swapped anyway, which is the trade every "
+    "dictation tool makes. Dictations only — meetings, files and the "
+    "agent are untouched. The swap happens on this machine, before "
+    "the cleanup model runs, and costs nothing. Off means the words "
+    "stay words. Words of your own can be added in the config file, "
+    "as spoken_punctuation_extra lines.":
+        "İşaretin sözcüğünü söylemek işaretin kendisini bırakır. Türkçe "
+        "dikte nokta, virgül, soru işareti, ünlem, iki nokta, noktalı "
+        "virgül, açık parantez, kapat parantezi, yeni satır, yeni paragraf "
+        "duyar; İngilizce dikte period, comma, question mark, exclamation "
+        "mark, semicolon, open and close parenthesis, new line, new "
+        "paragraph. İkisinden hangisinin duyulacağını Konuşma dili ayarı "
+        "belirler; listelenmeyen bir dil ikisini de duyar. Uzun çizginin "
+        "sözcükleri (tire, dash) ve İngilizce colon sözcüğü cümle içinde de "
+        "sıradan sözcükler oldukları için hiçbir zaman değiştirilmez; "
+        "nokta, period ve comma yine de değiştirilir — bu, her dikte "
+        "aracının kabul ettiği takastır. Yalnızca diktelere uygulanır — "
+        "toplantılara, dosyalara ve ajana dokunulmaz. Bu değişim temizleme "
+        "modeli çalışmadan önce, bu bilgisayarda yapılır ve hiçbir şeye mal "
+        "olmaz. Kapalı olduğunda sözcükler sözcük olarak kalır. Kendi "
+        "sözcüklerin config dosyasına spoken_punctuation_extra satırları "
+        "olarak eklenebilir.",
     "OpenRouter is the quickest and the only one that needs nothing installed. "
     "Google AI Studio cleans up on the key speech to text already uses, "
     "and Z.ai on the key a GLM coding plan opens. "

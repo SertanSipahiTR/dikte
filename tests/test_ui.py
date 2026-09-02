@@ -248,6 +248,37 @@ class Settings(DikteTest):
         window._save()
         self.assertEqual(self.read_config_file()["silence_db"], -70.0)
 
+    def test_a_second_save_with_no_further_edits_keeps_the_later_change(self):
+        """The snapshot was never refreshed, so the edit the first Save wrote
+        counted as new again on the second: a change made outside the window
+        in between - the command line, say - was reverted by a Save that
+        touched nothing. Every Save that lands refreshes the snapshot, so an
+        edit only counts once."""
+        conf = cfg.Config()
+        window = self.window(conf)
+        window.max_seconds.setValue(120)    # the window's own edit
+        window._save()
+        outside = cfg.Config()
+        outside["max_seconds"] = 600        # what `dikte config set` leaves
+        outside.save()
+        window._save()                      # nothing further edited
+        self.assertEqual(self.read_config_file()["max_seconds"], 600)
+
+    def test_the_spoken_words_tooltip_names_the_trade_and_the_reach(self):
+        """The words swapped depend on the speech language, the price of the
+        swap is said out loud, and so is the fact that nothing but dictation
+        is touched."""
+        window = self.window(cfg.Config())
+        tip = window.spoken_punctuation.toolTip()
+        self.assertIn("Speech language", tip)
+        self.assertIn("ordinary words", tip)
+        self.assertIn("dictation tool", tip)
+        self.assertIn("Dictations only", tip)
+
+    def test_the_silence_stop_tooltip_names_what_it_reaches(self):
+        window = self.window(cfg.Config())
+        self.assertIn("agent prompts", window.vad_stop_seconds.toolTip())
+
     def test_a_setting_without_a_widget_survives_a_save(self):
         """Base URLs and the finer recording thresholds have no boxes, and
         were reverted wholesale by any Save: the CLI-set, stale-window

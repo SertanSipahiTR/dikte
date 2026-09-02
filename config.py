@@ -480,11 +480,18 @@ DEFAULTS = {
     # The words for the marks ("nokta", "comma"), swapped for the marks
     # themselves on this machine, before any cleanup model runs. On because
     # it is local, instant and free, and the words are a habit carried over
-    # from every other dictation tool; off is the opt-out.
+    # from every other dictation tool; off is the opt-out. Which words are
+    # heard follows the speech language: "tr" the Turkish ones, "en" the
+    # English ones, anything else both. The words for the dash and the
+    # English "colon" are left out - each is also an ordinary word in a
+    # sentence ("the tire was flat", "colon cancer") - while "nokta",
+    # "period" and "comma" staying swapped is the trade every dictation
+    # tool makes.
     "spoken_punctuation": True,
     # word=replacement lines of your own, one per line; they add to the
-    # built-in words and override them. No row in the settings window - a
-    # config flip is the whole switch.
+    # built-in words and override them, including the ones left out above -
+    # a "tire=—" line brings the dash back. No row in the settings window -
+    # a config flip is the whole switch.
     "spoken_punctuation_extra": "",
 
     # --- llama.cpp, on this machine -----------------------------------------

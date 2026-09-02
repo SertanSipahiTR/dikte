@@ -618,8 +618,9 @@ class SettingsWindow(QDialog):
         self.vad_stop_seconds.setSpecialValueText(t("Off"))
         self.vad_stop_seconds.setToolTip(t(
             "Counting starts only after you have spoken, so a recording that "
-            "never had a word in it does not stop itself. 0 keeps the "
-            "keypress in charge."
+            "never had a word in it does not stop itself. It applies to "
+            "dictation and agent prompts alike. 0 keeps the keypress in "
+            "charge."
         ))
         form.addRow(t("Stop after silence"), self.vad_stop_seconds)
 
@@ -843,15 +844,21 @@ class SettingsWindow(QDialog):
         self.spoken_punctuation = QCheckBox(
             t("Turn spoken words into punctuation"))
         self.spoken_punctuation.setToolTip(t(
-            "Saying the word for a mark leaves the mark: nokta, virgül, soru "
-            "işareti, ünlem, iki nokta, noktalı virgül, tire, yeni satır, "
-            "yeni paragraf, açık parantez, kapat parantezi — and their English "
-            "counterparts period, comma, question mark, exclamation mark, "
-            "colon, semicolon, dash, new line, new paragraph, open and close "
-            "parenthesis. The swap happens on this machine, before the "
-            "cleanup model runs, and costs nothing. Off means the words stay "
-            "words. Words of your own can be added in the config file, as "
-            "spoken_punctuation_extra lines."))
+            "Saying the word for a mark leaves the mark. A Turkish dictation "
+            "hears nokta, virgül, soru işareti, ünlem, iki nokta, noktalı "
+            "virgül, açık parantez, kapat parantezi, yeni satır, yeni "
+            "paragraf; an English one period, comma, question mark, "
+            "exclamation mark, semicolon, open and close parenthesis, new "
+            "line, new paragraph. Which of the two is heard follows the "
+            "Speech language setting; a language not listed hears both. The "
+            "words for a dash and the English word for a colon are ordinary "
+            "words in a sentence as well, so they are never swapped; nokta, "
+            "period and comma are swapped anyway, which is the trade every "
+            "dictation tool makes. Dictations only — meetings, files and the "
+            "agent are untouched. The swap happens on this machine, before "
+            "the cleanup model runs, and costs nothing. Off means the words "
+            "stay words. Words of your own can be added in the config file, "
+            "as spoken_punctuation_extra lines."))
         layout.addWidget(self.spoken_punctuation)
 
         # Two jobs, two sets of rules: dictation is rewritten for reading, an
@@ -1761,12 +1768,18 @@ class SettingsWindow(QDialog):
         # command line, say - survives this Save. The shared conf ends up
         # holding the merged state.
         conf = self.conf
-        conf.merge(self._entered(), self._snapshot)
+        entered = self._entered()
+        conf.merge(entered, self._snapshot)
         # The line on the Meeting tab names the model that writes the
         # minutes, which what was just saved may have changed. Reads only:
         # nothing here decides what a Save writes.
         self._cleanup_provider_changed()
         conf.save()
+        # The edits this Save wrote are on disk now, so they are what the
+        # window was filled with as far as the next Save is concerned: read
+        # against them, and a Save that touches nothing further leaves a
+        # change made outside the window in between alone.
+        self._snapshot = entered
         # A lowered limit should bite now, not on the next dictation.
         try:
             cfg.trim_history(conf["history_limit"])

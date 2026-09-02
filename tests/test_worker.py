@@ -300,6 +300,19 @@ class Chain(DikteTest):
         run = self.run_chain(transcript="tamam bitti", cleaned="Tamam.")
         self.assertEqual(run["cleanup"].call_args.args[0], "tamam.")
 
+    def test_the_spoken_words_follow_the_speech_language(self):
+        """Which words are swapped is decided by the speech language the
+        dictation is transcribed as, not by the interface language."""
+        self.conf["language"] = "en"
+        self.conf["cleanup_enabled"] = False
+        run = self.run_chain(transcript="randevu yarın nokta")
+        run["copy"].assert_called_once_with("randevu yarın nokta")
+        self.conf["language"] = "auto"      # not a listed language: both sets
+        self.conf["cleanup_enabled"] = True
+        run = self.run_chain(transcript="randevu yarın nokta",
+                             cleaned="Randevu yarın.")
+        self.assertEqual(run["cleanup"].call_args.args[0], "randevu yarın.")
+
     def test_a_command_to_the_agent_keeps_its_spoken_words(self):
         run = self.run_chain(ask=True, transcript="hello nokta")
         run["ask"].assert_called_once()
