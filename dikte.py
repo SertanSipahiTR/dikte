@@ -81,6 +81,14 @@ _MINUTES_KEY_PROVIDERS = {
 }
 
 
+# What a listener may owe before it is let go. A subscriber that stays
+# connected but never reads is not gone the way a disconnected socket
+# is: every line written sits in the socket's send buffer - this
+# process's memory - for as long as the instance lives, so past this
+# much owed the listener is dropped rather than fed.
+LISTENER_BACKLOG_CAP = 1 << 20
+
+
 class EventBus(QObject):
     """The running instance telling whoever listens what it is doing.
 
@@ -118,10 +126,39 @@ class EventBus(QObject):
             try:
                 if conn.state() != QLocalSocket.LocalSocketState.ConnectedState:
                     raise OSError("the listener is gone")
+                # A subscriber that never reads must not grow this
+                # process's memory forever: past the cap it owes more
+                # than a listener is kept for, and is let go the same
+                # quiet way a dead connection is.
+                if conn.bytesToWrite() > LISTENER_BACKLOG_CAP:
+                    raise OSError("the listener is not reading")
                 conn.write(line)
                 conn.flush()
             except (OSError, RuntimeError):
                 self._listeners.remove(conn)
+
+
+class _ProbeSignal(QObject):
+    """The probe thread's one way home.
+
+    The probe is the better part of a second of listening, and the
+    first meeting of the day pays the soundcard and numpy imports on
+    top of that; run on the interface thread it held the tray, the
+    overlay and the socket's answers still for the whole of it. So it
+    runs on a thread of its own, which cannot touch Qt - all it does is
+    emit, and the queued connection lands the answer on the thread the
+    meeting is then started from, or not.
+    """
+
+    probed = pyqtSignal(object)
+
+    def __init__(self, arrived, parent=None):
+        super().__init__(parent)
+        self._arrived = arrived
+        self.probed.connect(self._carry)
+
+    def _carry(self, answer):
+        self._arrived(answer)
 
 
 class Dikte:
@@ -134,6 +171,19 @@ class Dikte:
     # listener again and undo the promise the tray showed. Only a fresh
     # instance of the application starts clear of it.
     _listener_retired = False
+    # Whether a microphone probe is out answering for a start_meeting,
+    # so a second start behind it cannot put a second probe - or a
+    # second recorder - on the same microphone. A class default because
+    # the starts are also reached from instances built bare.
+    _meeting_probing = False
+    # The same bare-instance default for the flag shutdown raises: a
+    # probe answered into a shutdown must be dropped, not obeyed.
+    _quitting = False
+
+    # The relay carrying the running probe's answer, held here because
+    # an unreferenced QObject is collected with its queued answer still
+    # in it - and the meeting would then quietly never start.
+    _probe_signal = None
 
     def __init__(self, app):
         self.app = app
@@ -790,7 +840,10 @@ class Dikte:
             self.stop_meeting()
 
     def start_meeting(self):
-        if self.meeting_state != M_IDLE:
+        # A probe already out for a start keeps its place: a second press
+        # while it listens must not put a second probe, or a second
+        # recorder, on the same microphone.
+        if self.meeting_state != M_IDLE or self._meeting_probing:
             return
         # Asked here rather than found out at the end. A meeting is written up
         # by who said what and when, so a provider that answers without times
@@ -836,11 +889,36 @@ class Dikte:
         # use answers beforehand. A probe that merely errors says nothing
         # either way, so it is stepped over: a meeting that cannot start
         # for a real reason will say so in its own words when it tries.
-        try:
-            probe = audio.mic_probe(
-                self.conf["meeting_mic_target"] or self.conf["mic_target"])
-        except OSError:
-            probe = None
+        # The grab takes as long as it listens and the first meeting pays
+        # the soundcard imports besides, so it runs on a thread of its own
+        # and the answer comes back through a queued signal: the tray, the
+        # overlay and the socket's answers stay live while the microphone
+        # is being asked, and the meeting starts the moment it has
+        # answered - and not one moment before.
+        self._meeting_probing = True
+        target = self.conf["meeting_mic_target"] or self.conf["mic_target"]
+        signal = self._probe_signal = _ProbeSignal(self._on_mic_probed)
+
+        def listen():
+            try:
+                probe = audio.mic_probe(target)
+            except OSError:
+                probe = None
+            signal.probed.emit(probe)
+
+        threading.Thread(target=listen, daemon=True).start()
+
+    def _on_mic_probed(self, probe):
+        """The microphone's answer, carried back to the interface thread;
+        the meeting is started here, or refused here, or dropped here."""
+        self._meeting_probing = False
+        self._probe_signal = None  # carried; the relay may go
+        # A stale answer must not start a meeting: while the microphone
+        # was being asked, the state moved on by another road or the
+        # whole instance is on its way out, and either way this answer
+        # is about a start that is no longer anybody's to make.
+        if self._quitting or self.meeting_state != M_IDLE:
+            return
         if probe is not None and not probe.ok:
             self._report(t(
                 "The microphone is coming through as silence, so the "

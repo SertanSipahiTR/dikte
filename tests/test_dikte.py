@@ -166,6 +166,20 @@ class PasteOverride(unittest.TestCase):
         self.assertEqual(app.paste_override, {dikte.DICTATION: True})
 
 
+def threads_that_run_inline():
+    """threading with the wait taken out: a thread's target runs where
+    start() is called, so a test reads its result on the next line
+    rather than sleeping for a thread it cannot join."""
+    class Thread:
+        def __init__(self, target, daemon=False):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    return mock.patch.object(dikte.threading, "Thread", Thread)
+
+
 class MeetingsNeedTimes(unittest.TestCase):
     """A meeting is written up by who said what and when, so its transcription
     asks for segment times. Google is a chat model told to transcribe: it
@@ -200,6 +214,7 @@ class MeetingsNeedTimes(unittest.TestCase):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
                 mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
                 mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"), \
+                threads_that_run_inline(), \
                 mock.patch.object(audio, "mic_probe",
                                   return_value=audio.MicProbe(-6.0, -25.0, True)):
             dikte.Dikte.start_meeting(app)
@@ -338,6 +353,7 @@ class MeetingsNeedAMicrophone(unittest.TestCase):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
                 mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
                 mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"), \
+                threads_that_run_inline(), \
                 mock.patch.object(audio, "mic_probe", **probe) as listened:
             dikte.Dikte.start_meeting(app)
         return report, listened
@@ -378,6 +394,163 @@ class MeetingsNeedAMicrophone(unittest.TestCase):
         report, _ = self.start(app, {"side_effect": OSError("no such device")})
         self.assertFalse(report.called)
         app.meeting_recorder.start.assert_called_once()
+
+
+class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
+    """The microphone probe is the one part of starting a meeting that
+    takes as long as it listens, and the first meeting of the day pays
+    the soundcard and numpy imports on top of that. Run where
+    start_meeting ran, it held the tray, the overlay and the socket's
+    answers still for the whole of it; now it listens on a thread of its
+    own and hands its answer back through a queued signal, and the
+    meeting starts the moment the microphone has answered - and not one
+    moment before.
+    """
+
+    ALIVE = audio.MicProbe(-6.0, -25.0, True)
+
+    def instance(self):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.meeting_state = dikte.M_IDLE
+        app.conf = mock.Mock()
+        app.conf.transcribe_target.return_value = api.Target(
+            "groq", "Groq", "a-key", "https://example", "m")
+        app.conf.openrouter_key.return_value = "sk-or-test"
+        settings = {"meeting_mic_target": "Mikrofon (Toplantı)",
+                    "mic_target": "Mikrofon"}
+        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
+        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
+                     "meeting_ticker"):
+            setattr(app, name, mock.Mock())
+        app.meeting_recorder.active = True
+        return app
+
+    def slow_probe(self, answer):
+        """A probe that answers only when the test lets it, and counts
+        what it was asked, so a start can be watched from both sides of
+        the microphone's answer without waiting on time."""
+        answered = threading.Event()
+        asked = []
+
+        def probe(target="", seconds=0.8):
+            asked.append(target)
+            answered.wait(timeout=5)
+            return answer
+
+        return answered, probe, asked
+
+    @contextlib.contextmanager
+    def starting(self, app, probe):
+        """start_meeting's patches held open for as long as the test
+        needs them, with the probe's thread left real but remembered, so
+        the moment before the microphone answers stands still until the
+        test lets it move. The report and the state change are handed
+        back for the asking."""
+        real_thread = threading.Thread
+        made = []
+
+        def thread(target, daemon=False):
+            started = real_thread(target=target, daemon=daemon)
+            made.append(started)
+            return started
+
+        with contextlib.ExitStack() as stack:
+            # The answer comes back as a queued event, so there has to
+            # be an application to carry it before the probe is put on
+            # the microphone, not only once it has answered.
+            QApplication.instance() or QApplication([])
+            report = stack.enter_context(
+                mock.patch.object(dikte.Dikte, "_report"))
+            set_state = stack.enter_context(
+                mock.patch.object(dikte.Dikte, "_set_meeting_state"))
+            stack.enter_context(
+                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"))
+            stack.enter_context(
+                mock.patch.object(dikte.threading, "Thread", thread))
+            stack.enter_context(
+                mock.patch.object(audio, "mic_probe", side_effect=probe))
+            yield report, set_state, made
+
+    def let_it_answer(self, answered, made):
+        """Let the probe answer, wait its thread out, and hand the
+        queued answer over to the thread it was aimed at."""
+        answered.set()
+        for thread in made:
+            thread.join(timeout=5)
+        (QApplication.instance() or QApplication([])).processEvents()
+
+    def test_the_start_returns_before_the_microphone_has_answered(self):
+        app = self.instance()
+        answered, probe, _ = self.slow_probe(self.ALIVE)
+        with self.starting(app, probe) as (report, set_state, made):
+            dikte.Dikte.start_meeting(app)
+            self.assertFalse(app.meeting_recorder.start.called,
+                             "the meeting began before the microphone answered")
+            self.assertEqual(app.meeting_state, dikte.M_IDLE)
+            self.let_it_answer(answered, made)
+            app.meeting_recorder.start.assert_called_once()
+            set_state.assert_called_once_with(dikte.M_RECORDING)
+            self.assertFalse(report.called)
+
+    def answer_arriving_late(self, meanwhile, end_state):
+        """A start under a probe that answers only after the world has
+        moved: whatever moved must be left exactly as it was, with no
+        meeting started and nothing said about it."""
+        app = self.instance()
+        answered, probe, _ = self.slow_probe(self.ALIVE)
+        with self.starting(app, probe) as (report, _set_state, made):
+            dikte.Dikte.start_meeting(app)
+            meanwhile(app)
+            self.let_it_answer(answered, made)
+            self.assertFalse(app.meeting_recorder.start.called,
+                             "a stale answer started a meeting")
+            self.assertFalse(report.called,
+                             "a stale answer was spoken of as news")
+            self.assertEqual(app.meeting_state, end_state)
+
+    def test_a_probe_answered_after_the_meeting_started_another_way_starts_nothing(self):
+        """A stale probe must not start a meeting: the meeting may have
+        been started by another road while the microphone was being
+        asked, and a second start under it is the recorder's way of
+        losing the first hour."""
+        self.answer_arriving_late(
+            lambda app: setattr(app, "meeting_state", dikte.M_RECORDING),
+            dikte.M_RECORDING)
+
+    def test_a_probe_answered_after_a_quit_starts_nothing(self):
+        """The instance may be on its way out while the microphone is
+        being asked, and a meeting begun by an answer nobody waited for
+        anymore is one started into a shutdown."""
+        self.answer_arriving_late(lambda app: setattr(app, "_quitting", True),
+                                  dikte.M_IDLE)
+
+    def test_a_second_start_while_the_probe_listens_puts_no_second_probe_on_it(self):
+        app = self.instance()
+        answered, probe, asked = self.slow_probe(self.ALIVE)
+        with self.starting(app, probe) as (_report, _set_state, made):
+            dikte.Dikte.start_meeting(app)
+            dikte.Dikte.start_meeting(app)
+            self.let_it_answer(answered, made)
+        self.assertEqual(len(made), 1,
+                         "a second probe was put on the microphone")
+        self.assertEqual(len(asked), 1,
+                         "the microphone was asked twice")
+        app.meeting_recorder.start.assert_called_once()
+
+    def test_a_refusal_from_the_settings_answers_before_any_probe_is_started(self):
+        """The questions that cost nothing - the provider's timestamps,
+        the keys, the binary - are answered where they always were: at
+        once, before any thread is put on the microphone. A refusal is
+        not the place to go listening."""
+        app = self.instance()
+        app.conf.transcribe_target.return_value = api.Target(
+            "google", "Google AI Studio", "a-key", "https://example", "m")
+        _answered, probe, asked = self.slow_probe(self.ALIVE)
+        with self.starting(app, probe) as (report, _set_state, made):
+            dikte.Dikte.start_meeting(app)
+            report.assert_called_once()
+        self.assertEqual(made, [], "a probe was put on the microphone anyway")
+        self.assertEqual(asked, [])
 
 
 class SpeculativeWarmup(unittest.TestCase):
@@ -1031,6 +1204,11 @@ class Subscribing(unittest.TestCase):
             self.broken = broken
             self.written = b""
             self.disconnected = False
+            # What the socket still owes this listener, unread.
+            self.backlog = 0
+
+        def bytesToWrite(self):
+            return self.backlog
 
         def state(self):
             return (dikte.QLocalSocket.LocalSocketState.ConnectedState
@@ -1148,6 +1326,33 @@ class Subscribing(unittest.TestCase):
         bus = self.bus(broken)
         bus.publish({"event": "stage", "mode": "ask", "message": "Thinking…"})
         self.assertNotIn(broken, bus._listeners)
+
+    def test_a_listener_past_a_megabyte_owed_is_let_go(self):
+        """A subscriber that stays connected but never reads is not gone
+        the way a disconnected socket is: every line written sits in the
+        socket's send buffer - this process's memory - for as long as
+        the instance lives. Past a megabyte owed it is let go, the same
+        quiet way a dead connection is, and the line it never read is
+        not written to it on the way out."""
+        stalled, live = self.Conn(), self.Conn()
+        stalled.backlog = dikte.LISTENER_BACKLOG_CAP + 1
+        bus = self.bus(stalled, live)
+        bus.publish({"event": "state", "kind": "meeting", "state": "idle"})
+        self.assertEqual(stalled.written, b"")
+        self.assertNotIn(stalled, bus._listeners)
+        self.assertIn(live, bus._listeners)
+        self.assertNotEqual(live.written, b"")
+
+    def test_a_listener_owed_no_more_than_the_cap_still_hears(self):
+        """The cap is a bound on what a slow reader may owe, not a
+        patience with it: one caught up to the very last line written is
+        treated as any listener that reads."""
+        conn = self.Conn()
+        conn.backlog = dikte.LISTENER_BACKLOG_CAP
+        bus = self.bus(conn)
+        bus.publish({"event": "state", "kind": "meeting", "state": "idle"})
+        self.assertIn(conn, bus._listeners)
+        self.assertTrue(conn.written.endswith(b"\n"))
 
     def test_an_event_from_a_worker_thread_is_written_on_this_one(self):
         """The stages of a run are said from inside its thread; the line is
