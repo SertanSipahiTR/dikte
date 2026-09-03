@@ -6,6 +6,7 @@ through the speakers, two people talking over each other, and a run that died
 after the transcription and must not pay for it twice.
 """
 
+import array
 import contextlib
 import getpass
 import unittest
@@ -17,6 +18,7 @@ import cleanup
 import config as cfg
 import filetranscribe as ft
 import meeting
+import vad
 from tests.support import (
     DikteTest,
     linux_only,
@@ -32,6 +34,37 @@ from tests.test_config import acl_entries
 
 def seg(start, end, text, speaker):
     return (start, end, text, speaker)
+
+
+def heard_segments(path, speech_floor=1000, loud_floor=8000, bridge=64):
+    """What a model would report for this file: one (start, end, text) per
+    stretch of tone, the times read off the audio itself.
+
+    The tests that pin the clock need a transcription that cannot answer
+    with times it was taught: the samples are the only clock this fake
+    knows. A tone dips under the floor for a sample or two at every zero
+    crossing, so short dips are bridged rather than cut apart, and the
+    text says how loud the stretch peaked - the fake's way of telling the
+    local speech from the mic's quiet copy of the speakers.
+    """
+    with contextlib.closing(wave.open(path, "rb")) as src:
+        rate = src.getframerate()
+        samples = array.array("h")
+        samples.frombytes(src.readframes(src.getnframes()))
+    samples.append(0)
+    out, start, peak, quiet = [], None, 0, 0
+    for index, value in enumerate(samples):
+        if abs(value) >= speech_floor:
+            start = index if start is None else start
+            peak = max(peak, abs(value))
+            quiet = 0
+        elif start is not None:
+            quiet += 1
+            if quiet > bridge:
+                out.append((start / rate, (index - quiet + 1) / rate,
+                            "loud" if peak >= loud_floor else "faint"))
+                start, peak, quiet = None, 0, 0
+    return out
 
 
 class SplitChannels(DikteTest):
@@ -407,6 +440,126 @@ class PayingForTheEchoOnce(DikteTest):
         self.assertEqual(len(sent), 2)
         self.assertGreater(sent[0], 1.0)
         self.assertGreater(sent[1], 1.0)
+
+
+class TheTimesTheGateLeavesAlone(DikteTest):
+    """The gate's other promise: holding the echo down moves nothing else.
+
+    The samples are scaled, never shifted, so the speech that survives
+    has to reach the document on the recording's own clock, at the same
+    seconds an ungated run writes. A transcription that says "hello"
+    whatever it is handed cannot tell a moved time from a kept one; the
+    fake here reads its times off the audio it actually receives.
+    """
+
+    # The echo comes first, so anything that deleted it rather than
+    # scaling it would drag everything after it early. Then the far side
+    # talking alone, which keeps the microphone's two stretches apart in
+    # the turns, and last the local speech the gate has no opinion
+    # about. The eighth of a second of lead keeps every boundary off a
+    # whole second, where a rendered stamp could not tell a small shift
+    # from none at all.
+    MIC = (silence(0.125) + speech(2.0, amplitude=4000) + silence(2.0)
+           + speech(2.0) + silence(2.0))
+    FAR = silence(0.125) + speech(2.0) + speech(2.0) + silence(4.0)
+
+    def setUp(self):
+        super().setUp()
+        self.base = "20260801-100000"
+        self.doc, self.wav = cfg.meeting_paths(self.base)
+        self.wav.parent.mkdir(parents=True, exist_ok=True)
+        cfg.save_meeting(meeting.new_entry(self.base, 8.125))
+
+    def spans_of(self, path):
+        return vad.voiced_spans(meeting.rms_series(path),
+                                meeting.LEVEL_FRAMES / meeting.wav_rate(path),
+                                10.0, -55.0)
+
+    def test_the_survivor_stays_where_the_recording_put_it(self):
+        """The gate, the spans, and the mapping trim_silence hands back.
+
+        On the gated channel the echo's span is gone and the survivor's
+        is the same pair of seconds to the bit; the piece a run sends is
+        the same samples, sitting later in the file only because the echo
+        is no longer in front of it - and a telling that begins with the
+        piece comes back on the recording's clock identically.
+        """
+        mine = make_wav(self.path("mine.wav"), self.MIC)
+        theirs = make_wav(self.path("theirs.wav"), self.FAR)
+        gated = meeting.gate_echo(mine, theirs, str(self.path("gated.wav")),
+                                  10.0, -55.0)
+        gated_spans, whole_spans = self.spans_of(gated), self.spans_of(mine)
+        self.assertEqual(len(gated_spans), 1)
+        self.assertEqual(len(whole_spans), 2)
+        self.assertEqual(gated_spans[0], whole_spans[1])
+
+        kept_gated = ft.trim_silence(gated, str(self.path("sent-on.wav")),
+                                     gated_spans)
+        kept_whole = ft.trim_silence(mine, str(self.path("sent-off.wav")),
+                                     whole_spans)
+        self.assertEqual(kept_whole[1].original, kept_gated[0].original)
+        self.assertEqual(kept_whole[1].seconds, kept_gated[0].seconds)
+        self.assertGreater(kept_whole[1].trimmed, kept_gated[0].trimmed)
+
+        def samples(name):
+            out = array.array("h")
+            with contextlib.closing(wave.open(str(self.path(name)), "rb")) as wav:
+                out.frombytes(wav.readframes(wav.getnframes()))
+            return out
+
+        rate = meeting.wav_rate(mine)
+        after_echo = int(kept_whole[1].trimmed * rate)
+        self.assertEqual(samples("sent-on.wav"),
+                         samples("sent-off.wav")[after_echo:])
+
+        placed_gated = ft.restore_times(
+            [(kept_gated[0].trimmed, kept_gated[0].trimmed + 0.5, "words")],
+            kept_gated)
+        placed_whole = ft.restore_times(
+            [(kept_whole[1].trimmed, kept_whole[1].trimmed + 0.5, "words")],
+            kept_whole)
+        self.assertEqual(placed_gated, placed_whole)
+        self.assertEqual(placed_gated[0][0], gated_spans[0][0])
+
+    def run_the_meeting(self, **settings):
+        """The whole meeting over the one recording, the gate as given."""
+        conf = self.config(openrouter_api_key="sk-or-test",
+                           meeting_self_name="Me", meeting_other_name="Them",
+                           meeting_cleanup=False, **settings)
+        if self.doc.exists():
+            self.doc.unlink()
+        make_wav(self.wav, stereo(self.MIC, self.FAR), channels=2)
+        cfg.update_meeting(self.base, status="recorded", error="")
+
+        def transcribe(target, path, **kwargs):
+            return heard_segments(path)
+
+        with mock.patch.object(api, "transcribe_segments",
+                               side_effect=transcribe), \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nOk."):
+            meeting.MeetingPipeline(conf)._work(cfg.read_meetings()[0])
+        return meeting.read_transcript(self.doc.read_text(encoding="utf-8"))
+
+    def test_the_document_stamps_the_survivor_where_it_always_was(self):
+        """End to end, gate on and gate off over the same recording.
+
+        The transcription is derived from the audio each run sends, so
+        the documents can differ - and where they must not is the words
+        the gate leaves alone: the same line, stamp and all. The echo's
+        quiet copy is the difference, in the ungated document only.
+        """
+        gated = self.run_the_meeting().splitlines()
+        ungated = self.run_the_meeting(meeting_echo_gate=False).splitlines()
+        self.assertIn("[00:01] Me: faint", ungated)
+        self.assertNotIn("faint", gated)
+        survivor_gated = [line for line in gated if line.startswith("[00:05]")]
+        survivor_ungated = [line for line in ungated
+                            if line.startswith("[00:05]")]
+        self.assertEqual(len(survivor_gated), 1)
+        self.assertEqual(len(survivor_ungated), 1)
+        self.assertEqual(survivor_gated, survivor_ungated)
+        self.assertEqual(survivor_gated[0], "[00:05] Me: loud")
 
 
 class Pipeline(DikteTest):
