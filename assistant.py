@@ -22,10 +22,12 @@ indistinguishable from a hang, so every tool they pick up is named in the corner
 while they work.
 """
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -208,6 +210,31 @@ def _fence(prompt):
     return f"{SPOKEN_NOTE}\n\n{api.fence(prompt)}"
 
 
+@contextlib.contextmanager
+def prompt_file(text):
+    """An instruction handed to a CLI by path rather than as an argument.
+
+    npm installs the CLIs as .cmd shims on Windows, and CreateProcess hands
+    a .cmd to cmd.exe, which reads the arguments by rules of its own: the
+    line ends at the first newline, a `"` closes a quote and an `&` after it
+    starts a command, as the user. Thirty lines of instruction would arrive
+    as one, and a transcript could arrive as a command. So nothing written
+    for the model travels as an argument: the prompt goes in on stdin and
+    the instruction in this file, and the shim and the native binary read
+    the same thing.
+    """
+    handle, path = tempfile.mkstemp(prefix="dikte-prompt-", suffix=".txt")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        yield path
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def working_dir(conf):
     wanted = conf["assistant_dir"].strip()
     if wanted and os.path.isdir(os.path.expanduser(wanted)):
@@ -318,22 +345,6 @@ class _SessionGone(Exception):
 # --- Claude Code ----------------------------------------------------------
 
 def _ask_claude(prompt, conf, session, on_stage, should_stop):
-    cmd = [
-        "claude", "-p", prompt,
-        "--output-format", "stream-json", "--verbose",
-        "--model", conf["assistant_model"],
-        "--permission-mode", conf["assistant_permission_mode"],
-        "--append-system-prompt", conf.assistant_prompt(),
-    ]
-    effort = CLAUDE_EFFORT.get(conf["assistant_reasoning"], "")
-    if effort:
-        cmd += ["--effort", effort]
-    if session:
-        cmd += ["--resume", session]
-    disallowed = _disallowed_tools(conf)
-    if disallowed:
-        cmd += ["--disallowedTools", *disallowed]
-
     found = {"answer": "", "warning": "", "session": "", "failure": ""}
 
     def on_event(event):
@@ -353,7 +364,25 @@ def _ask_claude(prompt, conf, session, on_stage, should_stop):
                 found["answer"] = answer
             found["warning"] = _denial_warning(event)
 
-    code, stderr = _stream(cmd, conf, on_event, should_stop)
+    # The prompt on stdin and the instruction by file, for the reason
+    # prompt_file gives; -p with nothing after it is Claude's word for stdin.
+    with prompt_file(conf.assistant_prompt()) as instruction:
+        cmd = [
+            "claude", "-p",
+            "--output-format", "stream-json", "--verbose",
+            "--model", conf["assistant_model"],
+            "--permission-mode", conf["assistant_permission_mode"],
+            "--append-system-prompt-file", instruction,
+        ]
+        effort = CLAUDE_EFFORT.get(conf["assistant_reasoning"], "")
+        if effort:
+            cmd += ["--effort", effort]
+        if session:
+            cmd += ["--resume", session]
+        disallowed = _disallowed_tools(conf)
+        if disallowed:
+            cmd += ["--disallowedTools", *disallowed]
+        code, stderr = _stream(cmd, conf, on_event, should_stop, prompt)
     return _conclude(found, code, stderr, session, "Claude")
 
 
@@ -402,7 +431,9 @@ def _ask_codex(prompt, conf, session, on_stage, should_stop):
         settings += ["-c", f'model_reasoning_effort="{effort}"']
 
     cmd = (["codex", "exec", "resume", session] if session else ["codex", "exec"])
-    cmd += settings + [body]
+    # The `-` is Codex's word for stdin, where the body goes for the reason
+    # prompt_file gives.
+    cmd += settings + ["-"]
 
     found = {"answer": "", "warning": "", "session": "", "failure": ""}
 
@@ -425,7 +456,7 @@ def _ask_codex(prompt, conf, session, on_stage, should_stop):
             found["failure"] = (error.get("message") if isinstance(error, dict)
                                 else str(error)) or t("Codex ended with an error.")
 
-    code, stderr = _stream(cmd, conf, on_event, should_stop)
+    code, stderr = _stream(cmd, conf, on_event, should_stop, body)
     return _conclude(found, code, stderr, session, "Codex")
 
 
@@ -467,8 +498,8 @@ def _ask_openrouter(prompt, conf, on_stage):
 
 # --- running a CLI --------------------------------------------------------
 
-def _stream(cmd, conf, on_event, should_stop):
-    """Run cmd, hand every JSON line it prints to on_event.
+def _stream(cmd, conf, on_event, should_stop, body):
+    """Run cmd with body on its stdin, hand every JSON line it prints to on_event.
 
     Returns (exit code, stderr). Raises Cancelled when the stop was asked for,
     and AssistantError when the clock ran out.
@@ -479,7 +510,7 @@ def _stream(cmd, conf, on_event, should_stop):
     cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     try:
         proc = subprocess.Popen(
-            cmd, cwd=working_dir(conf), stdin=subprocess.DEVNULL,
+            cmd, cwd=working_dir(conf), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=spawn.NO_WINDOW,
@@ -487,6 +518,12 @@ def _stream(cmd, conf, on_event, should_stop):
     except OSError as exc:
         raise AssistantError(t("Could not run {binary}: {error}",
                                binary=cmd[0], error=exc)) from exc
+
+    # Written from the side like stderr is read from it: a body longer than
+    # the pipe holds would otherwise block here until the program read it,
+    # and the program may be writing stdout, which nobody reads until below.
+    feeder = threading.Thread(target=_feed, args=(proc.stdin, body), daemon=True)
+    feeder.start()
 
     # Reading the stream blocks between lines, and a model that thinks for a
     # minute sends none. So the clock and the stop button are watched from the
@@ -523,6 +560,7 @@ def _stream(cmd, conf, on_event, should_stop):
             if isinstance(event, dict):
                 on_event(event)
     finally:
+        feeder.join(timeout=5)
         drain.join(timeout=5)
         stderr = _finish(proc, "".join(complaint))
         watchdog.join(timeout=1)
@@ -579,6 +617,16 @@ def _kill(proc):
     except subprocess.TimeoutExpired:
         proc.kill()
     except OSError:
+        pass
+
+
+def _feed(stream, text):
+    """Write the body and close the pipe, which is the program's end of
+    input. One that exited first is reported by its exit code, not here."""
+    try:
+        stream.write(text)
+        stream.close()
+    except (OSError, ValueError):
         pass
 
 

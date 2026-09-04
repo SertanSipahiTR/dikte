@@ -301,23 +301,26 @@ def _wrap(text):
 # --- Claude Code ----------------------------------------------------------
 
 def _claude(text, conf, system_prompt, timeout):
-    cmd = [
-        "claude", "-p", _wrap(text),
-        # --system-prompt rather than --append-system-prompt: the cleanup rules
-        # are the whole job, and Claude Code's own instructions are about
-        # working on a codebase.
-        "--system-prompt", system_prompt,
-        "--model", model(conf),
-        "--output-format", "text",
-        "--tools", "",                                    # nothing to run
-        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-        "--no-session-persistence",                       # nothing to resume
-    ]
-    effort = assistant.CLAUDE_EFFORT.get(conf["cleanup_reasoning"], "")
-    if effort:
-        cmd += ["--effort", effort]
+    # The transcript on stdin and the rules by file, for the reason
+    # assistant.prompt_file gives: neither survives a .cmd shim as an argument.
+    with assistant.prompt_file(system_prompt) as rules:
+        cmd = [
+            "claude", "-p",
+            # --system-prompt rather than --append-system-prompt: the cleanup
+            # rules are the whole job, and Claude Code's own instructions are
+            # about working on a codebase.
+            "--system-prompt-file", rules,
+            "--model", model(conf),
+            "--output-format", "text",
+            "--tools", "",                                    # nothing to run
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--no-session-persistence",                       # nothing to resume
+        ]
+        effort = assistant.CLAUDE_EFFORT.get(conf["cleanup_reasoning"], "")
+        if effort:
+            cmd += ["--effort", effort]
 
-    answer = _output(cmd, timeout, "Claude")
+        answer = _output(cmd, timeout, "Claude", _wrap(text))
     if not answer:
         raise CleanupError(t("{service} answered with nothing.", service="Claude"))
     return answer
@@ -347,9 +350,9 @@ def _codex(text, conf, system_prompt, timeout):
     # answer; the file it writes on the way out is the answer on its own.
     handle, last_message = tempfile.mkstemp(prefix="dikte-cleanup-", suffix=".txt")
     os.close(handle)
-    cmd += ["-o", last_message, body]
+    cmd += ["-o", last_message, "-"]        # `-`: the body comes on stdin
     try:
-        _output(cmd, timeout, "Codex")
+        _output(cmd, timeout, "Codex", body)
         answer = _read(last_message)
     finally:
         try:
@@ -372,8 +375,8 @@ def _read(path):
 
 # --- running a CLI --------------------------------------------------------
 
-def _output(cmd, timeout, service):
-    """Run cmd to the end and return what it printed.
+def _output(cmd, timeout, service, body):
+    """Run cmd with body on its stdin to the end and return what it printed.
 
     It runs in the home directory rather than wherever the agent is pointed: a
     project's instructions have opinions about how text should be written, and
@@ -392,7 +395,7 @@ def _output(cmd, timeout, service):
     cmd = [found, *cmd[1:]]
     try:
         done = subprocess.run(
-            cmd, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
+            cmd, cwd=os.path.expanduser("~"), input=body,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=timeout, creationflags=spawn.NO_WINDOW,
         )

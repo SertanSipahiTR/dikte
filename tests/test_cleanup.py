@@ -15,8 +15,20 @@ from unittest import mock
 import api
 import cleanup
 import ggml
-from tests.support import DikteTest, fake_urlopen, sent_json, url_error
+from tests.support import (
+    DikteTest,
+    fake_urlopen,
+    sent_json,
+    url_error,
+    windows_only,
+)
 from tests.test_api import FakeServer, chat_reply
+
+
+class Call(list):
+    """The argument list a run was given, with what went in beside it."""
+    stdin = None
+    system_prompt = None
 
 
 def fake_run(stdout="", code=0, stderr="", last_message=""):
@@ -24,7 +36,14 @@ def fake_run(stdout="", code=0, stderr="", last_message=""):
     calls = []
 
     def run(cmd, **kwargs):
-        calls.append(cmd)
+        call = Call(cmd)
+        call.stdin = kwargs.get("input")
+        # Gone once the run is over, so read here, where the program would.
+        if "--system-prompt-file" in cmd:
+            with open(cmd[cmd.index("--system-prompt-file") + 1],
+                      encoding="utf-8") as fh:
+                call.system_prompt = fh.read()
+        calls.append(call)
         if last_message and "-o" in cmd:
             with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as fh:
                 fh.write(last_message)
@@ -173,15 +192,23 @@ class ClaudeCode(DikteTest):
             answer = cleanup.run(text, self.conf, "the rules")
         return answer, calls[0]
 
-    def test_the_transcript_goes_in_fenced_and_the_rules_go_in_as_the_prompt(self):
+    def test_the_transcript_goes_in_fenced_on_stdin_and_the_rules_in_a_file(self):
+        """Neither on the command line: npm installs the CLI as a .cmd shim,
+        which cmd.exe runs, and cmd.exe cuts an argument at its first newline
+        and runs what follows a `"&`. The fence alone is three lines."""
         answer, cmd = self.run_cleanup(stdout="Book it.\n")
         self.assertEqual(answer, "Book it.")
-        self.assertEqual(cmd[0], "/usr/bin/claude")
-        fenced = next(arg for arg in cmd if arg.startswith("<transcript-"))
-        self.assertRegex(fenced, r"\A<transcript-([0-9a-f]{16})>\nuh, book it"
-                                 r"\n</transcript-\1>\Z")
-        self.assertEqual(cmd[cmd.index("--system-prompt") + 1], "the rules")
+        self.assertEqual(cmd[:2], ["/usr/bin/claude", "-p"])
+        self.assertRegex(cmd.stdin, r"\A<transcript-([0-9a-f]{16})>\nuh, book it"
+                                    r"\n</transcript-\1>\Z")
+        self.assertEqual(cmd.system_prompt, "the rules")
+        self.assertNotIn("--system-prompt", cmd)
+        self.assertFalse([arg for arg in cmd if "\n" in arg or "book it" in arg])
         self.assertEqual(cmd[cmd.index("--model") + 1], "haiku")
+
+    def test_the_rules_file_does_not_stay_behind(self):
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertFalse(os.path.exists(cmd[cmd.index("--system-prompt-file") + 1]))
 
     def test_the_program_is_started_by_the_path_it_was_found_at(self):
         """which() answering is not the same as the name being runnable.
@@ -255,14 +282,18 @@ class Codex(DikteTest):
             answer = cleanup.run(text, self.conf, "the rules")
         return answer, calls[0]
 
-    def test_the_rules_ride_in_front_of_the_transcript(self):
+    def test_the_rules_ride_in_front_of_the_transcript_on_stdin(self):
+        """The `-` is Codex's word for stdin; on the command line the whole
+        body would be cut at its first newline by a .cmd shim."""
         answer, cmd = self.run_cleanup(last_message="Book it.\n")
         self.assertEqual(answer, "Book it.")
         self.assertEqual(cmd[:2], ["/usr/bin/codex", "exec"])
+        self.assertEqual(cmd[-1], "-")
         self.assertRegex(
-            cmd[-1],
+            cmd.stdin,
             r"\Athe rules\n\n---\n\n<transcript-([0-9a-f]{16})>\nuh, book it"
             r"\n</transcript-\1>\Z")
+        self.assertFalse([arg for arg in cmd if "\n" in arg or "book it" in arg])
 
     def test_the_answer_is_read_from_the_file_rather_than_the_noise_on_stdout(self):
         answer, _ = self.run_cleanup(
@@ -296,6 +327,59 @@ class Codex(DikteTest):
     def test_an_answer_of_nothing(self):
         with self.assertRaises(cleanup.CleanupError):
             self.run_cleanup(stdout="tokens used 400", last_message="")
+
+
+@windows_only
+class ThroughTheShim(DikteTest):
+    """The CLIs as npm installs them here, run for real: a .cmd file, which
+    cmd.exe reads by rules of its own - the line ends at the first newline,
+    a `"` closes a quote and an `&` after it starts a command. The rules and
+    the transcript go in by a file and by the pipe, and every line of them
+    has to arrive.
+    """
+
+    RULES = "rule one\nrule two, he said \"ok\" & echo INJECTED\nrule three"
+    SAID = "uh, book it\nand say %USERNAME% out loud"
+
+    def shim(self, name, answer):
+        """A .cmd that keeps what it was fed, writes the -o file Codex would
+        and prints the answer Claude would."""
+        here = self.path("shim")
+        here.mkdir()
+        fed = here / "stdin.txt"
+        path = here / f"{name}.cmd"
+        path.write_text(
+            "@echo off\r\n"
+            f'findstr /r "^" > "{fed}"\r\n'
+            ":loop\r\n"
+            'if "%~1"=="" goto done\r\n'
+            f'if "%~1"=="-o" echo {answer}> "%~2"\r\n'
+            "shift\r\n"
+            "goto loop\r\n"
+            ":done\r\n"
+            f"echo {answer}\r\n", encoding="ascii")
+        return path, fed
+
+    def what_arrived(self, fed):
+        return fed.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip("\n")
+
+    def test_every_line_reaches_claude(self):
+        path, fed = self.shim("claude", "Book it.")
+        self.patch_attr(cleanup.shutil, "which", lambda name: str(path))
+        conf = self.config(cleanup_provider="claude")
+        self.assertEqual(cleanup.run(self.SAID, conf, self.RULES), "Book it.")
+        arrived = self.what_arrived(fed)
+        self.assertIn(self.SAID, arrived)
+        self.assertTrue(arrived.startswith("<transcript-"))
+
+    def test_every_line_reaches_codex(self):
+        path, fed = self.shim("codex", "Book it.")
+        self.patch_attr(cleanup.shutil, "which", lambda name: str(path))
+        conf = self.config(cleanup_provider="codex")
+        self.assertEqual(cleanup.run(self.SAID, conf, self.RULES), "Book it.")
+        arrived = self.what_arrived(fed)
+        self.assertTrue(arrived.startswith(self.RULES + "\n\n---\n\n<transcript-"))
+        self.assertIn(self.SAID, arrived)
 
 
 if __name__ == "__main__":
