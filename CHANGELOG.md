@@ -5,7 +5,7 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] — unreleased
+## [1.1.0] — 2026-09-04
 
 Why 1.1.0: the User-Agent has claimed 1.0 since the first request, and what has
 landed since is new providers and meeting work — features, not repairs — which
@@ -32,8 +32,23 @@ is what a minor bump is for.
   the recording ends is shorter.
 - `dikte subscribe` streams what the running instance is doing, one line
   per event, for whoever would rather watch than ask.
+- Dikte runs on Windows. The shortcuts go through the operating system
+  (`Ctrl+J` and `Ctrl+Alt+J` by default, no logout needed), the clipboard and
+  the paste key through its own, dictation through ffmpeg, a meeting off the
+  speakers themselves; whisper.cpp and llama.cpp are fetched and run the same
+  way, one Dikte runs at a time, and `build_windows.py` builds the
+  application and puts it on the Start Menu. ffmpeg is the one thing to
+  install.
+- Speech to text can run on ElevenLabs Scribe, the one with Turkish and
+  timestamps both, and on Google AI Studio.
+- The application has an icon of its own, in the tray and on every window.
+- Each side of a meeting is sent without the stretches where only the other
+  side was talking, so a quiet channel is not paid for whole.
+- `dikte status` says which version is running.
 
 ### Changed
+- The agent runs in a directory of Dikte's own by default rather than in the
+  home directory; Settings → Agent still points it anywhere.
 - The Minutes tab shows the OpenRouter controls only when OpenRouter writes the
   minutes, and the meeting index names the model that really wrote them.
 - The READMEs say what the cleanup default actually sends where.
@@ -70,8 +85,39 @@ is what a minor bump is for.
   reload of the settings.
 - The dead microphone check no longer takes a stream of clicks for
   speech.
+- On Windows, a Claude Code or Codex installed by npm is given the prompt on
+  stdin and the instruction in a file: through the `.cmd` shim, cmd.exe cut
+  both at their first line, and could run what a transcript said.
+- A recording the recorder refused to start no longer leaves Dikte busy for
+  good, and a start pressed while the last stop was still finishing no
+  longer hands that recording to the agent.
+- `dikte meeting start --wait` waits for the meeting again, rather than
+  being told nothing was started while the microphone was being checked.
+- A shortcut on the Super (Meta) key fires on it, and a bare key no longer
+  does.
+- A meeting recorder or a shortcut listener that fails leaves the dictation
+  running underneath alone.
+- Every answered connection is freed, rather than kept for as long as Dikte
+  runs; a subscriber let go for not reading is closed as well.
+- Text with an emoji in it reaches the Windows clipboard whole.
+- A meeting run that fails in a way nobody listed still ends, with the
+  reason on its row, and stopping the minutes stops the transcript cleanup
+  too.
+- A history or audit log left empty by a restriction that failed is
+  restricted on the next write.
+- A Save that could not write says so instead of crashing, and the Audio
+  file tab and the shortcut buttons no longer write over a setting changed
+  outside the window.
 
 ### Security
+- The agent's working directory is Dikte's own by default, not the home:
+  under the Codex sandbox and Claude's `auto` mode, `~/.ssh`, the shell's
+  files and this program's config are out of reach until Settings → Agent
+  says otherwise. The permission mode, the sandbox and the list of tools it
+  may not touch are settings, and they are open by default: set them before
+  speaking commands on a machine that matters.
+- A transcript reaches OpenRouter fenced as data too, as it reaches the two
+  CLIs.
 - The fence around a transcript carries a nonce nobody speaking can guess.
 - Meetings, recordings and the agent session stay readable by their owner only.
 - A config backup no longer keeps the API keys you took out.

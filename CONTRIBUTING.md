@@ -3,7 +3,7 @@
 ## Running the tests
 
 ```sh
-python -m unittest discover          # all of them, about a second
+python -m unittest discover          # all of them, a minute or two
 python -m unittest tests.test_api    # one file
 python -m unittest tests.test_api.Transcribe.test_no_key_at_all
 ```

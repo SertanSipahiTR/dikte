@@ -4,8 +4,10 @@
 çevrilir, bir model transkripti temizler (ıı'lar, tekrarlar, eksik noktalama),
 sonuç panoya kopyalanır ve o an yazdığın pencereye yapıştırılır.
 
-KDE Plasma 6 / Wayland için yazıldı. Sistem paketleri dışında bağımlılığı yok:
-sadece Python standart kütüphanesi ve PyQt6.
+KDE Plasma 6 / Wayland için yazıldı, Windows 11'de de çalışır. Sistem
+paketleri dışında bağımlılığı yok: Python standart kütüphanesi ve PyQt6,
+Windows'ta buna toplantıda hoparlörü kaydetmek için `soundcard` ve `numpy`
+eklenir.
 
 *[English README](README.md)*
 
@@ -36,6 +38,20 @@ araçlarıyla çalışır:
 sudo apt install pulseaudio-utils xclip xdotool ffmpeg
 ```
 
+Windows'ta [ffmpeg](https://ffmpeg.org/)'i PATH'e koy, sonra:
+
+```powershell
+pip install -r requirements.txt
+python dikte.py                       # ya da derle:
+python build_windows.py --shortcut    # dist\Dikte\Dikte.exe, Başlat menüsünde
+```
+
+Kısayollar orada `Ctrl+J` ve `Ctrl+Alt+J`; Dikte açılırken işletim sistemine
+kaydedilir, yani aşağıdaki oturum kapatma notu Windows için geçerli değil.
+Pano ve yapıştırma tuşu işletim sisteminin kendisininki, toplantı hoparlörün
+kendisini kaydeder. Her şey `~\.local\share\dikte` ve `~\.config\dikte`
+altına iner, yalnız senin hesabının okuyabileceği şekilde.
+
 `install.sh` `dikte` komutunu, menü girdisini, oturum açılışında otomatik
 başlatmayı ve iki global kısayolu kurar; tuşları da iki argümanı. `./update.sh`
 son sürümü çeker ve bunları senin seçtiğin tuşlarla yerine koyar;
@@ -47,12 +63,15 @@ seçer. Sesi yazıya çevirme varsayılan olarak burada, kendi modelinle çalı�
 temizleme varsayılan olarak OpenRouter'dadır (`google/gemini-3.5-flash-lite`):
 anahtar girilmişse transkript metni makineden çıkıp OpenRouter'a gider, onu
 makinede tutan seçenek burada llama.cpp'dir. Sesi yazıya çevirmeyi istersen
-**OpenAI**, **Groq** ya da **OpenRouter**'da (`gpt-4o-transcribe`)
-çalıştırabilirsin; temizleme de kuruluysa Claude Code veya Codex'te
-çalıştırılabilir, sesi yazıya çevirmenin hâlihazırda kullandığı Google
-anahtarıyla Google AI Studio'da, ya da bir GLM kodlama planı anahtarının
-açtığı OpenAI-uyumlu uç nokta üzerinden Z.ai'de. Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY` ve
-`OPENROUTER_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
+**OpenAI**, **Groq** ya da **OpenRouter**'da (`gpt-4o-transcribe`),
+**Google AI Studio**'da ya da Türkçesi ve zaman damgası birlikte olan
+**ElevenLabs** Scribe'da çalıştırabilirsin; temizleme de kuruluysa Claude
+Code veya Codex'te çalıştırılabilir, sesi yazıya çevirmenin hâlihazırda
+kullandığı Google anahtarıyla Google AI Studio'da, ya da bir GLM kodlama
+planı anahtarının açtığı OpenAI-uyumlu uç nokta üzerinden Z.ai'de.
+Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY`,
+`OPENROUTER_API_KEY`, `GOOGLE_API_KEY`, `ELEVENLABS_API_KEY` ve
+`ZAI_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
 içinde, izinler 600. Yanında, aynı dizinde, `config.json.bak` bir önceki
 kaydı tutar — kaldırdığın ya da değiştirdiğin anahtar ona yazılmaz — ve
 `config.json.corrupt` okunamayan son ayarları. Temizlemeyi tamamen
@@ -63,13 +82,14 @@ yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebili
 
 | Ne | Nasıl |
 | --- | --- |
-| Kaydı başlat / bitir | `Ctrl+Space`, ya da tepsi simgesine tıkla |
-| Kaydı iptal et | `Ctrl+Alt+Space`, tepsi menüsü, ya da `dikte cancel` |
+| Kaydı başlat / bitir | `Ctrl+Space` (Windows'ta `Ctrl+J`), ya da tepsi simgesine tıkla |
+| Kaydı iptal et | `Ctrl+Alt+Space` (Windows'ta `Ctrl+Alt+J`), tepsi menüsü, ya da `dikte cancel` |
 | Ajana sesle komut ver | Tepsi menüsü → *Claude'a sor*, ya da `dikte ask` |
 | Toplantıyı başlat / bitir | Tepsi menüsü → *Toplantı kaydet*, ya da `dikte meeting` |
 | Ayarlar | Tepsi menüsü → *Ayarlar*, ya da `dikte settings` |
 | Güncelleme sonrası yeniden yükle | Tepsi menüsü → *Yeniden başlat*, ya da `dikte restart` |
 | Çık | Tepsi menüsü → *Çık*, ya da `dikte quit` |
+| Ne yaptığını izle | `dikte subscribe`, olay başına bir JSON satırı |
 
 Ekranın köşesindeki gösterge kırmızı kayıt noktasını, canlı ses dalgasını ve
 süreyi, ardından hangi aşamada olduğunu gösterir. Odak almaz. Dikte çalışırken
@@ -159,8 +179,9 @@ grubunda olmasını gerektirir: `sudo usermod -aG input $USER`.
 ```
 dikte.py          giriş noktası, tepsi simgesi, durum makinesi
 cli.py            komut satırı: bütün fiiller ve verdikleri cevap
-ipc.py            yerel sokette bir istek, bir cevap
-audio.py          PCM kaydı: diktede pw-record, toplantıda ffmpeg
+ipc.py            yerel sokette ya da adlandırılmış boruda bir istek, bir cevap
+config.py         diskteki ayarlar, geçmiş ve toplantı dizini
+audio.py          PCM kaydı: diktede pw-record ya da ffmpeg, toplantıda ffmpeg ve hoparlör
 meeting.py        kanal ayırma, konuşmacı etiketi, temizleme, tutanak
 assistant.py      dikteyi Claude Code, Codex ya da OpenRouter'dan geçirme
 api.py            transkript ve temizleme istekleri (yalnız stdlib)
@@ -172,8 +193,10 @@ vad.py            kayıtta gerçekten konuşma var mı kararı
 filetranscribe.py dosyadan transkript: ffmpeg, parçalama, zaman damgaları
 overlay.py        köşedeki gösterge
 settings_ui.py    ayarlar penceresi
-hotkey.py         KDE kısayol kurulumu ve evdev dinleyici
-paste.py          wl-clipboard ve ydotool sarmalayıcıları
+hotkey.py         kısayol kurulumu (KDE, GNOME, Windows) ile evdev ve RegisterHotKey dinleyicileri
+paste.py          pano ve yapıştırma tuşu: wl-clipboard/ydotool, xclip/xdotool ya da Win32
+trayicon.py       simge, dosya olarak değil çizilerek
+spawn.py          konsol penceresi açmadan program başlatma
 i18n.py           metin tablosu
 ```
 
