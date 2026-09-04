@@ -347,6 +347,7 @@ class MeetingsNeedAMicrophone(unittest.TestCase):
                      "meeting_ticker"):
             setattr(app, name, mock.Mock())
         app.meeting_recorder.active = True
+        app._waiters = {}
         return app
 
     def start(self, app, probe):
@@ -423,6 +424,7 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
                      "meeting_ticker"):
             setattr(app, name, mock.Mock())
         app.meeting_recorder.active = True
+        app._waiters = {}
         return app
 
     def slow_probe(self, answer):
@@ -536,6 +538,58 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         self.assertEqual(len(asked), 1,
                          "the microphone was asked twice")
         app.meeting_recorder.start.assert_called_once()
+
+    def test_a_request_that_waits_is_kept_until_the_microphone_has_answered(self):
+        """`dikte meeting start --wait` read the state straight after the
+        start and found it idle - the probe was still listening - so it was
+        told nothing was started, and the meeting began a second later
+        with nobody waiting on it."""
+        app = self.instance()
+        answered, probe, _ = self.slow_probe(self.ALIVE)
+        replies = []
+        with self.starting(app, probe) as (_report, _set_state, made):
+            dikte.Dikte._meeting_request(app, "meeting-start", {"wait": True},
+                                         replies.append)
+            self.assertEqual(replies, [], "answered before the microphone had")
+            self.let_it_answer(answered, made)
+            app.meeting_recorder.start.assert_called_once()
+        self.assertEqual(replies, [], "answered before the meeting had ended")
+        self.assertEqual(app._waiters, {dikte.MEETING: [replies.append]})
+
+    def test_a_request_that_does_not_wait_is_told_the_start_is_under_way(self):
+        app = self.instance()
+        answered, probe, _ = self.slow_probe(self.ALIVE)
+        replies = []
+        with self.starting(app, probe) as (_report, _set_state, made):
+            dikte.Dikte._meeting_request(app, "meeting-start", {}, replies.append)
+            self.assertEqual(replies, [{"ok": True, "state": "starting"}])
+            self.let_it_answer(answered, made)
+
+    def test_a_waiting_request_hears_the_microphone_s_refusal(self):
+        app = self.instance()
+        answered, probe, _ = self.slow_probe(audio.MicProbe(-11.2, -55.0, False))
+        replies = []
+        with self.starting(app, probe) as (_report, _set_state, made):
+            dikte.Dikte._meeting_request(app, "meeting-start", {"wait": True},
+                                         replies.append)
+            self.let_it_answer(answered, made)
+        self.assertEqual(len(replies), 1)
+        self.assertFalse(replies[0]["ok"])
+        self.assertIn("silence", replies[0]["error"])
+        self.assertEqual(app._waiters, {})
+
+    def test_a_waiting_request_is_let_go_when_the_answer_arrives_too_late(self):
+        app = self.instance()
+        answered, probe, _ = self.slow_probe(self.ALIVE)
+        replies = []
+        with self.starting(app, probe) as (_report, _set_state, made):
+            dikte.Dikte._meeting_request(app, "meeting-start", {"wait": True},
+                                         replies.append)
+            app._quitting = True
+            self.let_it_answer(answered, made)
+        self.assertEqual(len(replies), 1)
+        self.assertFalse(replies[0]["ok"])
+        self.assertEqual(app._waiters, {})
 
     def test_a_refusal_from_the_settings_answers_before_any_probe_is_started(self):
         """The questions that cost nothing - the provider's timestamps,

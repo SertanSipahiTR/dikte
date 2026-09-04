@@ -58,6 +58,9 @@ DICTATION, ASK = "dictation", "ask"
 # of audio takes minutes, and dictation should not be held hostage to it.
 MEETING = "meeting"
 M_IDLE, M_RECORDING, M_WORKING = "idle", "recording", "working"
+# Not a state the meeting is ever in, but the answer a request gets while
+# the microphone is being asked (see start_meeting): idle would be wrong.
+M_STARTING = "starting"
 
 # The KDE shortcut answers a key press by launching a whole Python process, so
 # its toggle lands well after the built-in listener has handled the same press.
@@ -628,7 +631,12 @@ class Dikte:
             self.start_meeting()
         else:
             self.stop_meeting()
-        self._answer(MEETING, before, self.meeting_state, request, reply)
+        # A start is under way for as long as the microphone is being asked
+        # (see start_meeting), and the state has not moved yet: a request
+        # that waits is kept for the answer rather than told nothing was
+        # started, and one that does not is told what is happening.
+        after = M_STARTING if self._meeting_probing else self.meeting_state
+        self._answer(MEETING, before, after, request, reply)
 
     def _answer(self, kind, before, after, request, reply):
         """Reply now, or once the run this request set going is over."""
@@ -935,12 +943,19 @@ class Dikte:
         # whole instance is on its way out, and either way this answer
         # is about a start that is no longer anybody's to make.
         if self._quitting or self.meeting_state != M_IDLE:
+            self._settle(MEETING, {
+                "ok": False, "state": self.meeting_state,
+                "error": ("nothing was started; dikte is quitting"
+                          if self._quitting else
+                          f"nothing was started; meeting is {self.meeting_state}")})
             return
         if probe is not None and not probe.ok:
-            self._report(t(
+            message = t(
                 "The microphone is coming through as silence, so the "
                 "meeting was not started. Check the mute key, the headset, "
-                "and Settings → Meeting, then try again."), self.overlay)
+                "and Settings → Meeting, then try again.")
+            self._report(message, self.overlay)
+            self._settle(MEETING, {"ok": False, "state": M_IDLE, "error": message})
             return
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)
