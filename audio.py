@@ -101,8 +101,10 @@ class Recorder(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     def start(self, target="", max_seconds=300):
+        """Start capturing. True when it began; False when it was refused,
+        which `failed` says the reason of when there is one to say."""
         if self.active:
-            return
+            return False
         if self._finisher is not None and self._finisher.is_alive():
             # The recording before this one is still being finished, and the
             # finisher has yet to take what the buffer holds: a capture
@@ -110,14 +112,14 @@ class Recorder(QObject):
             # opening. It stays refused until the stop is done with, which
             # is how it always was - a stop that waited used to make this
             # unreachable by blocking the caller until it was.
-            return
+            return False
         cmd = recording_command(target)
         if not cmd:
             self.failed.emit(t("No audio recorder found. Install ffmpeg.")
                              if sys.platform == "win32" else
                              t("No audio recorder found. Install "
                                "pulseaudio-utils or pipewire-audio."))
-            return
+            return False
 
         try:
             # A file rather than a pipe, for the reason the meeting recorder
@@ -134,7 +136,7 @@ class Recorder(QObject):
         except OSError as exc:
             self._drop_log()
             self.failed.emit(t("Could not start recording: {error}", error=exc))
-            return
+            return False
 
         self._buffer = bytearray()
         self._rms = []
@@ -143,6 +145,7 @@ class Recorder(QObject):
         self._max_bytes = int(max_seconds * RATE * SAMPLE_WIDTH * CHANNELS)
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
+        return True
 
     def _pump(self):
         proc = self._proc

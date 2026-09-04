@@ -15,7 +15,7 @@ import threading
 import unittest
 from unittest import mock
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QElapsedTimer, QTimer
 from PyQt6.QtWidgets import QApplication
 
 import api
@@ -553,6 +553,89 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         self.assertEqual(asked, [])
 
 
+class WhenTheRecorderRefuses(DikteTest):
+    """A start the recorder did not take, seen from the state machine.
+
+    Every start was taken for a recording: the state went to recording
+    with no recorder under it, the next press "stopped" it into busy, and
+    nothing ever arrived to end that. Worse, a start pressed while the
+    last stop was still finishing was refused in silence, and the owner
+    it had already taken sent the previous recording's audio to the
+    wrong pipeline - a dictation, run as a command to the agent.
+    """
+
+    def instance(self):
+        QApplication.instance() or QApplication([])
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.conf = self.config()
+        app.state = app.ask_state = dikte.IDLE
+        app.meeting_state = dikte.M_IDLE
+        app.recorder_owner = None
+        app.paste_override = {}
+        app._waiters = {}
+        app._run_id = 0
+        app.bus = None
+        app.elapsed = QElapsedTimer()
+        app.last_toggle = QElapsedTimer()
+        for name in ("ticker", "overlay", "ask_overlay", "tray",
+                     "pipeline", "ask_pipeline"):
+            setattr(app, name, mock.Mock())
+        # The real one, wired as __init__ wires it: a Mock never refuses.
+        app.recorder = audio.Recorder()
+        app.recorder.failed.connect(app._on_recorder_error)
+        app.recorder.stopped.connect(app._on_recorded)
+        self.enterContext(mock.patch.object(dikte.Dikte, "_refresh_tray"))
+        self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
+        self.report = self.enterContext(mock.patch.object(dikte.Dikte, "_report"))
+        return app
+
+    def test_a_recorder_that_would_not_start_leaves_the_machine_idle(self):
+        app = self.instance()
+        app.paste_override[dikte.DICTATION] = True
+        with mock.patch.object(audio, "recording_command", return_value=[]):
+            app.start()
+            self.assertEqual(app.state, dikte.IDLE)
+            self.assertIsNone(app.recorder_owner)
+            self.assertEqual(app.paste_override, {})
+            self.report.assert_called_once()
+            self.assertIn("recorder", self.report.call_args.args[0])
+            # The next press is a start again, not a stop of nothing.
+            app.last_toggle.invalidate()
+            app._toggle()
+            self.assertEqual(app.state, dikte.IDLE)
+
+    def test_a_start_while_the_last_stop_is_still_finishing_does_nothing(self):
+        app = self.instance()
+        app.state = dikte.BUSY                   # stopped; audio not landed yet
+        app.recorder_owner = dikte.DICTATION
+        app.recorder._finisher = mock.Mock(is_alive=lambda: True)
+        app.start_ask()
+        self.assertEqual(app.ask_state, dikte.IDLE)
+        self.assertEqual(app.recorder_owner, dikte.DICTATION)
+        self.assertFalse(app.ask_overlay.show_recording.called)
+        self.assertFalse(self.report.called)
+        # And the dictation's audio, when it lands, goes where it was meant.
+        app._on_recorded("said.wav", 2.0, [])
+        app.pipeline.run.assert_called_once()
+        self.assertFalse(app.ask_pipeline.run.called)
+
+    def test_a_start_after_the_stop_finished_but_before_its_audio_landed_does_nothing(self):
+        """The finisher emits `stopped` and dies; the signal is queued, and
+        until it arrives the owner is still set and the audio still on its
+        way. That gap is the recorder's own start refusing nothing."""
+        app = self.instance()
+        app.state = dikte.BUSY
+        app.recorder_owner = dikte.DICTATION
+        app.recorder._finisher = None
+        with mock.patch.object(audio, "recording_command",
+                               return_value=["a-recorder"]), \
+                mock.patch.object(audio.subprocess, "Popen") as popen:
+            app.start_ask()
+        self.assertFalse(popen.called)
+        self.assertEqual(app.ask_state, dikte.IDLE)
+        self.assertEqual(app.recorder_owner, dikte.DICTATION)
+
+
 class SpeculativeWarmup(unittest.TestCase):
     """What the starts do about the local models before the first request.
 
@@ -614,10 +697,12 @@ class SpeculativeWarmup(unittest.TestCase):
         app.ask_state = dikte.IDLE
         app._run_id = 0
         app.recorder_owner = None
+        app.paste_override = {}
         for name in ("overlay", "ask_overlay", "recorder", "elapsed",
                      "ticker"):
             setattr(app, name, mock.Mock())
         app.recorder.active = recorder_active
+        app.recorder.start.return_value = recorder_active
         settings = {"transcribe_provider": transcribe_provider,
                     "cleanup_provider": cleanup_provider,
                     "cleanup_enabled": cleanup_enabled,

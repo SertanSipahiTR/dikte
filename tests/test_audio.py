@@ -999,6 +999,51 @@ class WhereTheRecorderComplains(DikteTest):
         self.assertIn(b"Device or resource busy", where.read())
 
 
+class WhetherTheStartTook(DikteTest):
+    """start() says whether a capture began. It refused in three ways and
+    said so in only two of them, and to the signal rather than the caller:
+    the state machine above it took every start for a recording."""
+
+    def recorder(self):
+        recorder = audio.Recorder()
+        self.failures = []
+        recorder.failed.connect(self.failures.append)
+        return recorder
+
+    def test_a_start_that_took_says_so(self):
+        recorder = self.recorder()
+        self.patch_attr(audio, "recording_command", lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", return_value=FakeProcess(b"")):
+            self.assertTrue(recorder.start())
+        recorder._thread.join(timeout=5)
+        self.assertEqual(self.failures, [])
+
+    def test_no_recorder_on_the_machine_is_a_start_that_did_not_take(self):
+        recorder = self.recorder()
+        self.patch_attr(audio, "recording_command", lambda target="": [])
+        self.assertIs(recorder.start(), False)
+        self.assertEqual(len(self.failures), 1)
+
+    def test_a_program_that_would_not_start_is_one_that_did_not_take(self):
+        recorder = self.recorder()
+        self.patch_attr(audio, "recording_command", lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", side_effect=OSError("no")):
+            self.assertFalse(recorder.start())
+        self.assertEqual(len(self.failures), 1)
+
+    def test_a_stop_still_finishing_refuses_the_start_and_tells_the_caller(self):
+        """The one refusal with nothing to report: the press did nothing,
+        and the next one will. The caller has to be told it did nothing."""
+        recorder = self.recorder()
+        recorder._finisher = mock.Mock(is_alive=lambda: True)
+        self.patch_attr(audio, "recording_command", lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen",
+                               return_value=FakeProcess(b"")) as popen:
+            self.assertIs(recorder.start(), False)
+        self.assertFalse(popen.called)
+        self.assertEqual(self.failures, [])
+
+
 @linux_only
 class RecorderChain(DikteTest):
     """Start to WAV, with pw-record faked out."""

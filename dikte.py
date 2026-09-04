@@ -698,25 +698,34 @@ class Dikte:
         return False
 
     def start(self):
-        if self.state != IDLE or self.recording:
+        # An owner still set is audio on its way from the last stop: the
+        # finisher writing it, or its `stopped` queued and not yet arrived.
+        # A start taken then would be handed that audio as its own.
+        if self.state != IDLE or self.recording or self.recorder_owner:
+            return
+        if not self._begin_recording(DICTATION):
             return
         self.overlay.show_recording()
-        self._begin_recording(DICTATION)
         self._set_state(RECORDING)
-        if self.recorder.active:
-            self._prewarm_for_recording()
+        self._prewarm_for_recording()
 
     def start_ask(self):
-        if self.ask_state != IDLE or self.recording:
+        if self.ask_state != IDLE or self.recording or self.recorder_owner:
+            return
+        if not self._begin_recording(ASK):
             return
         self.ask_overlay.show_recording(asking=True)
-        self._begin_recording(ASK)
         self._set_ask_state(RECORDING)
-        if self.recorder.active:
-            self._prewarm_for_recording()
+        self._prewarm_for_recording()
 
     def _begin_recording(self, owner):
-        """One microphone, so one of the two holds it at a time."""
+        """One microphone, so one of the two holds it at a time.
+
+        True when the recorder took it. False when it refused, with nothing
+        of this start left behind: a start taken for a recording went to
+        recording with no recorder under it, and the press after it
+        "stopped" that into a busy nothing ever ended.
+        """
         self.recorder_owner = owner
         self._run_id += 1
         self.elapsed.restart()
@@ -728,7 +737,15 @@ class Dikte:
         self.silence = vad.SilenceWatch(self.conf["speech_margin_db"],
                                         self.conf["vad_stop_seconds"],
                                         self.conf["silence_db"])
-        self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"])
+        if self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"]):
+            return True
+        # Refused. A missing program has said so through `failed`, which
+        # already put the owner back; a stop still finishing says nothing,
+        # and the press did nothing - the next one will.
+        self.ticker.stop()
+        self.recorder_owner = None
+        self.paste_override.pop(owner, None)
+        return False
 
     def _prewarm_for_recording(self):
         """Load the local models while the user is still talking.
