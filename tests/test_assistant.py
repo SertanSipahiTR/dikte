@@ -985,6 +985,16 @@ class Audit(DikteTest):
                           if path.name == "audit.jsonl"],
                          [assistant.AUDIT_FILE])
 
+    def test_a_log_left_empty_by_a_restriction_that_failed_is_restricted_again(self):
+        """touch() had made the file before icacls refused it, so every
+        later run found it there and skipped the restriction for good."""
+        cfg.make_private_dir(cfg.DATA_DIR)
+        assistant.AUDIT_FILE.touch()
+        restricted = []
+        self.patch_attr(cfg, "restrict_to_owner", restricted.append)
+        assistant._audit("claude", self.config(), time.monotonic())
+        self.assertEqual(restricted, [assistant.AUDIT_FILE])
+
     @linux_only
     def test_the_log_is_readable_by_nobody_else(self):
         # _audit straight, without a faked Popen: icacls runs through one,

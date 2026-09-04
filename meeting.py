@@ -16,7 +16,6 @@ import difflib
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
@@ -150,9 +149,12 @@ class MeetingPipeline(QObject):
         except Cancelled:
             cfg.update_meeting(base, error=t("Stopped."))
             self._say(t("Stopped."))
-        except (api.ApiError, OSError, subprocess.SubprocessError, wave.Error) as exc:
+        except Exception as exc:  # noqa: BLE001 - every kind, on purpose
             # The audio stays put no matter what the keep setting says: it is the
             # only copy of the meeting, and the run can be tried again from it.
+            # Every kind of failure, not a list: a zero-byte recording raises
+            # EOFError out of wave, and a thread dying of one nobody listed
+            # left the state at working, with nothing to end the wait on it.
             cfg.update_meeting(base, status="failed", error=str(exc))
             self.failed.emit(base, str(exc))
         finally:
@@ -302,7 +304,8 @@ class MeetingPipeline(QObject):
             if len(blocks) > 1:
                 self._say(t("Cleaning up {index}/{count}…",
                             index=index, count=len(blocks)))
-            out.append(cleanup.run(block, conf, prompt, timeout=600))
+            out.append(cleanup.run(block, conf, prompt, timeout=600,
+                                   aborter=self._abort))
         return "\n".join(out)
 
     def _write(self, doc_path, minutes, transcript, entry):

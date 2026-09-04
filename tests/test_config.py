@@ -236,6 +236,17 @@ class Saving(DikteTest):
             cfg.append_history({"ts": "now", "text": "again"})
         self.assertEqual(len(restricted), 1)
 
+    def test_a_history_left_empty_by_a_restriction_that_failed_is_restricted_again(self):
+        """touch() had made the file before icacls refused it, so every
+        later dictation found it there and skipped the restriction for
+        good - on the exact kind of machine the restriction exists for."""
+        cfg.make_private_dir(cfg.DATA_DIR)
+        cfg.HISTORY_FILE.touch()
+        restricted = []
+        self.patch_attr(cfg, "restrict_to_owner", restricted.append)
+        cfg.append_history({"ts": "now", "text": "again"})
+        self.assertEqual(restricted, [cfg.HISTORY_FILE])
+
     def test_a_save_keeps_the_previous_settings_as_a_backup(self):
         """The file holds the only copy of the keys; a save that goes wrong
         over the top of it would take them. One generation back is kept

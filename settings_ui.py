@@ -1774,7 +1774,16 @@ class SettingsWindow(QDialog):
         # minutes, which what was just saved may have changed. Reads only:
         # nothing here decides what a Save writes.
         self._cleanup_provider_changed()
-        conf.save()
+        try:
+            conf.save()
+        except OSError as exc:
+            # A disk that is full or a list that could not be set: said
+            # here, where the Save was pressed. The merged values stay in
+            # this conf and in the widgets, for the next press to write.
+            QMessageBox.warning(self, t("Dikte Settings"),
+                                t("Could not save the settings: {error}",
+                                  error=exc))
+            return
         # The edits this Save wrote are on disk now, so they are what the
         # window was filled with as far as the next Save is concerned: read
         # against them, and a Save that touches nothing further leaves a
@@ -2040,8 +2049,11 @@ class SettingsWindow(QDialog):
         file. Everything else on the tab is a button, so there is nothing here
         an unsaved form could be caught by.
         """
-        self.conf["file_timestamps"] = self.file_timestamps.isChecked()
-        self.conf["file_cleanup"] = self.file_cleanup.isChecked()
+        # Merged the way Save merges: only these keys over the file as it
+        # stands, so a setting changed outside the window survives them.
+        self.conf.merge({"file_timestamps": self.file_timestamps.isChecked(),
+                         "file_cleanup": self.file_cleanup.isChecked(),
+                         "file_last_dir": self.conf["file_last_dir"]}, {})
         self.conf.save()
 
     def _run_file(self):
@@ -2142,7 +2154,7 @@ class SettingsWindow(QDialog):
         )
         QMessageBox.information(self, t("Shortcut"), message)
         if ok:
-            self.conf[spec.setting] = combo
+            self.conf.merge({spec.setting: combo}, {})   # this key alone
             self.conf.save()
         self._refresh_shortcut_status(which)
 

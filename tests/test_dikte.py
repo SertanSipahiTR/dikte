@@ -10,12 +10,14 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import unittest
 from unittest import mock
 
-from PyQt6.QtCore import QElapsedTimer, QTimer
+from PyQt6.QtCore import QElapsedTimer, QEvent, QTimer
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication
 
 import api
@@ -24,6 +26,7 @@ import cleanup
 import config as cfg
 import dikte
 import ggml
+import hub
 import i18n
 from tests.support import DikteTest, linux_only, tone, windows_only
 
@@ -1208,6 +1211,130 @@ class EchoSuppression(DikteTest):
         self.assertIs(listener, False)
 
 
+class ErrorsOfTheOtherMachines(unittest.TestCase):
+    """A failure of the meeting recorder or of the shortcut listener is
+    reported where a dictation's is - and used to be handled as one: the
+    dictation machine was set to idle and its waiting request told the
+    meeting's error, while the dictation's own run went on underneath.
+    On Windows every Save re-registers the shortcuts, and a combination
+    another program holds reaches the listener's `failed` mid-dictation.
+    """
+
+    def instance(self):
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.state = dikte.BUSY
+        app.ask_state = dikte.IDLE
+        app.meeting_state = dikte.M_RECORDING
+        app.bus = None
+        self.dictation_told, self.meeting_told = [], []
+        app._waiters = {dikte.DICTATION: [self.dictation_told.append],
+                        dikte.MEETING: [self.meeting_told.append]}
+        for name in ("overlay", "tray", "meeting_ticker"):
+            setattr(app, name, mock.Mock())
+        app.overlay.state = "meeting"
+        return app
+
+    def test_a_meeting_recorder_that_failed_leaves_the_dictation_alone(self):
+        app = self.instance()
+        with mock.patch.object(dikte.Dikte, "_refresh_tray"), \
+                mock.patch.object(dikte.Dikte, "_report") as report:
+            app._on_meeting_error("the sound device went away")
+        self.assertEqual(app.state, dikte.BUSY)
+        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        self.assertEqual(self.dictation_told, [])
+        self.assertEqual(len(self.meeting_told), 1)
+        self.assertFalse(self.meeting_told[0]["ok"])
+        report.assert_called_once()
+
+    def test_a_listener_that_failed_leaves_the_dictation_alone(self):
+        app = self.instance()
+        with mock.patch.object(dikte.Dikte, "_report") as report:
+            app._on_listener_error("another program holds Ctrl+Space")
+        self.assertEqual(app.state, dikte.BUSY)
+        self.assertEqual(self.dictation_told, [])
+        report.assert_called_once_with("another program holds Ctrl+Space",
+                                       app.overlay)
+
+
+class ServingTheSocket(unittest.TestCase):
+    """The connections the server accepts, and what becomes of them.
+
+    Each is a child of the server, and Qt frees a child with its parent
+    and not before: a status asked for once a second, as a bar does, left
+    a dead socket per second in this process for as long as it ran.
+    """
+
+    CLIENT = """
+import sys
+from PyQt6.QtCore import QCoreApplication
+from PyQt6.QtNetwork import QLocalSocket
+app = QCoreApplication([])
+for _ in range(%d):
+    s = QLocalSocket()
+    s.connectToServer(%r)
+    if not s.waitForConnected(3000):
+        sys.exit(1)
+    s.write(b'{"cmd": "status"}\\n')
+    s.flush()
+    s.waitForBytesWritten(3000)
+    got = b""
+    while b"\\n" not in got:
+        if not s.waitForReadyRead(3000):
+            sys.exit(2)
+        got += bytes(s.readAll())
+    s.disconnectFromServer()
+"""
+
+    def test_a_connection_that_was_answered_is_freed(self):
+        app = QApplication.instance() or QApplication([])
+        name = f"dikte-test-{os.getpid()}"
+        QLocalServer.removeServer(name)
+        server = QLocalServer()
+        self.assertTrue(server.listen(name), server.errorString())
+        self.addCleanup(server.close)
+        served = []
+        dikte.serve(server,
+                    lambda request, reply, subscribe: (served.append(request),
+                                                       reply({"ok": True})),
+                    dikte.EventBus())
+        client = subprocess.Popen([sys.executable, "-c", self.CLIENT % (12, name)])
+        self.addCleanup(client.kill)
+        left = []
+
+        def poll():
+            if client.poll() is None:
+                QTimer.singleShot(20, poll)
+                return
+            # Deferred deletes are delivered by the loop they were posted
+            # in; asked for here, inside it, before the count is taken.
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+            left.extend(child for child in server.children()
+                        if isinstance(child, QLocalSocket))
+            app.quit()
+
+        QTimer.singleShot(20, poll)
+        app.exec()
+        self.assertEqual(client.returncode, 0, "the client could not get through")
+        self.assertEqual(len(served), 12)
+        self.assertEqual(left, [], f"{len(left)} answered connections kept")
+
+
+class StatusSaysWhichDikte(unittest.TestCase):
+    def test_the_version_is_in_the_status(self):
+        """A `dikte status` from a newer CLI at an older instance had only
+        a missing field to go on; the instance says which dikte it is."""
+        app = dikte.Dikte.__new__(dikte.Dikte)
+        app.state = app.ask_state = dikte.IDLE
+        app.meeting_state = dikte.M_IDLE
+        app.meeting_message = ""
+        app.conf = mock.Mock()
+        for name in ("meetings", "evdev"):
+            setattr(app, name, mock.Mock())
+        with mock.patch.object(dikte.assistant, "display_name", return_value="Claude"), \
+                mock.patch.object(dikte.assistant, "provider", return_value="claude"):
+            self.assertEqual(app.status()["version"], hub.VERSION)
+
+
 class QuittingWhileTheStopFinishes(DikteTest):
     """What quit does in the gap between a stop and the WAV landing.
 
@@ -1382,16 +1509,9 @@ class Subscribing(unittest.TestCase):
         return app
 
     def dispatch(self, app, conn, request):
-        """The wiring run_app gives one connection, as close as a test gets."""
-        def reply(payload):
-            if conn.state() != dikte.QLocalSocket.LocalSocketState.ConnectedState:
-                return
-            conn.write((json.dumps(payload, ensure_ascii=False) + "\n")
-                       .encode("utf-8"))
-            conn.flush()
-            conn.disconnectFromServer()
-
-        dikte.Dikte.handle(app, request, reply, lambda: app.bus.add(conn))
+        """The wiring run_app gives one connection, with the reply it gives."""
+        dikte.Dikte.handle(app, request, dikte.replier(conn),
+                           lambda: app.bus.add(conn))
 
     def heard(self, conn):
         return [json.loads(line)
@@ -1479,6 +1599,7 @@ class Subscribing(unittest.TestCase):
         bus.publish({"event": "state", "kind": "meeting", "state": "idle"})
         self.assertEqual(stalled.written, b"")
         self.assertNotIn(stalled, bus._listeners)
+        self.assertTrue(stalled.disconnected, "let go, but left connected")
         self.assertIn(live, bus._listeners)
         self.assertNotEqual(live.written, b"")
 

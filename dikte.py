@@ -36,6 +36,7 @@ import cli  # noqa: E402
 import config as cfg  # noqa: E402
 import ggml  # noqa: E402
 import hotkey  # noqa: E402
+import hub  # noqa: E402
 import i18n  # noqa: E402
 import ipc  # noqa: E402
 import meeting  # noqa: E402
@@ -139,6 +140,54 @@ class EventBus(QObject):
                 conn.flush()
             except (OSError, RuntimeError):
                 self._listeners.remove(conn)
+                # Let go means closed as well: a listener dropped for not
+                # reading would otherwise stay connected, and kept, for as
+                # long as it liked.
+                try:
+                    conn.disconnectFromServer()
+                except RuntimeError:
+                    pass
+
+
+def replier(conn):
+    """The one answer a connection gets, and then it is done.
+
+    A request that waited for its run may find the terminal gone by the
+    time the answer is ready, which is a closed socket and not an error.
+    """
+    def reply(payload):
+        if conn.state() != QLocalSocket.LocalSocketState.ConnectedState:
+            return
+        conn.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        conn.flush()
+        conn.disconnectFromServer()
+    return reply
+
+
+def serve(server, handle, bus):
+    """Hand every connection the server accepts to handle(request, reply,
+    subscribe), and let it go when it is done.
+
+    A connection is a child of the server, and Qt frees a child with its
+    parent and not before: a status asked for once a second, as a bar does,
+    left a dead socket per second in this process for as long as it ran.
+    """
+    def on_connection():
+        conn = server.nextPendingConnection()
+        if conn is None:
+            return
+        conn.disconnected.connect(conn.deleteLater)
+        reply = replier(conn)
+
+        def subscribe():
+            """The other outcome a connection can be given: kept, and spoken
+            to from here on rather than answered once."""
+            bus.add(conn)
+
+        conn.readyRead.connect(
+            make_reader(conn, lambda request: handle(request, reply, subscribe)))
+
+    server.newConnection.connect(on_connection)
 
 
 class _ProbeSignal(QObject):
@@ -250,7 +299,7 @@ class Dikte:
         self.meetings.finished.connect(self._on_meeting_finished)
         self.meetings.failed.connect(self._on_meeting_failed)
         self.evdev.triggered.connect(self._on_evdev)
-        self.evdev.failed.connect(self._on_error)
+        self.evdev.failed.connect(self._on_listener_error)
         # What a subscriber hears: the runs' progress lines and the meeting's
         # steps. Said through the bus, so a stage reached inside a worker
         # thread is still written on this one.
@@ -673,6 +722,7 @@ class Dikte:
             "agent": assistant.display_name(self.conf),
             "provider": assistant.provider(self.conf),
             "listener": self.evdev.running,
+            "version": hub.VERSION,
         }
 
     def reload_settings(self):
@@ -1094,7 +1144,17 @@ class Dikte:
             self.overlay.dismiss()
         self._set_meeting_state(M_IDLE)
         self._settle(MEETING, {"ok": False, "error": message})
-        self._on_error(message)
+        # Reported where a dictation's error is, and no more than that: it
+        # went through _on_error once, which set the dictation to idle and
+        # told its waiting request the meeting's error, with the dictation's
+        # own run still going underneath.
+        self._report(message, self.overlay)
+
+    def _on_listener_error(self, message):
+        """The shortcut listener could not run, or was refused a key. Said
+        on the dictation's indicator, since that is what the key starts; the
+        dictation that may be running is not touched."""
+        self._report(message, self.overlay)
 
     def _on_meeting_died(self):
         if self.meeting_state != M_RECORDING:
@@ -1442,33 +1502,7 @@ def run_app(args):
     if not server.listen(SERVER_NAME):
         print(f"dikte: could not open the IPC socket: {server.errorString()}")
 
-    def on_connection():
-        conn = server.nextPendingConnection()
-        if conn is None:
-            return
-
-        def reply(payload):
-            """One JSON object back, and the connection is done.
-
-            A request that waited for its run may find the terminal gone by the
-            time the answer is ready, which is a closed socket and not an error.
-            """
-            if conn.state() != QLocalSocket.LocalSocketState.ConnectedState:
-                return
-            conn.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-            conn.flush()
-            conn.disconnectFromServer()
-
-        def subscribe():
-            """The other outcome a connection can be given: kept, and spoken
-            to from here on rather than answered once."""
-            dikte.bus.add(conn)
-
-        conn.readyRead.connect(
-            make_reader(conn, lambda request: dikte.handle(request, reply,
-                                                           subscribe)))
-
-    server.newConnection.connect(on_connection)
+    serve(server, dikte.handle, dikte.bus)
     app.aboutToQuit.connect(dikte.shutdown)
 
     # No key for the chosen transcription provider means nothing can work yet,

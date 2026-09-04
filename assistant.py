@@ -348,8 +348,10 @@ def _audit(name, conf, started, failure=None):
         cfg.make_private_dir(cfg.DATA_DIR)
         # Restricted the once, like the history it sits beside: the log says
         # less than the history does, but whose machine runs an agent and how
-        # often is nobody else's business either.
-        if not AUDIT_FILE.exists():
+        # often is nobody else's business either. An empty one is restricted
+        # again: touch() had made it before a restriction that then failed,
+        # and every later run would find it there and skip the restriction.
+        if not AUDIT_FILE.exists() or AUDIT_FILE.stat().st_size == 0:
             AUDIT_FILE.touch()
             cfg.restrict_to_owner(AUDIT_FILE)
         with open(AUDIT_FILE, "a", encoding="utf-8") as fh:

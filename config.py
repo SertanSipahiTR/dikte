@@ -966,7 +966,10 @@ def append_history(entry):
     # account like the keys are, rather than to whatever list the directory
     # hands down. Only when the file is made: restricting costs a process on
     # Windows, and paying that on each dictation would be paying it forever.
-    if not HISTORY_FILE.exists():
+    # An empty one counts as being made: touch() had made it before a
+    # restriction that then failed, and every later dictation would find
+    # it there and skip the restriction for good.
+    if not HISTORY_FILE.exists() or HISTORY_FILE.stat().st_size == 0:
         HISTORY_FILE.touch()
         restrict_to_owner(HISTORY_FILE)
     with open(HISTORY_FILE, "a", encoding="utf-8") as fh:

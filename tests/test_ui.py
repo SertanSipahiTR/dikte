@@ -174,6 +174,44 @@ class Settings(DikteTest):
         self.window(conf)._save()
         self.assertEqual(conf.data, before)
 
+    def test_a_save_that_could_not_write_says_so_instead_of_crashing(self):
+        """An icacls refusal or a full disk came out of conf.save() as an
+        OSError nobody caught: the hook printed it, no box appeared, and the
+        merged values sat in memory until a restart lost them."""
+        window = self.window(cfg.Config())
+        with mock.patch.object(cfg.Config, "save", side_effect=OSError("disk full")), \
+                mock.patch.object(settings_ui.QMessageBox, "warning") as warned, \
+                mock.patch.object(settings_ui.QMessageBox, "information") as saved:
+            window._save()
+        warned.assert_called_once()
+        self.assertIn("disk full", warned.call_args.args[2])
+        saved.assert_not_called()
+
+    def test_remembering_the_file_choices_keeps_a_change_made_outside(self):
+        """The Audio file tab saves its two switches without the Save button,
+        and did so by writing the whole table back the way Save did before
+        the merge: a setting changed on the command line while the window
+        stood open was reverted by ticking a box."""
+        window = self.window(cfg.Config())
+        self.write_config({"cleanup_model": "changed/outside"})
+        window.file_timestamps.setChecked(True)
+        window._remember_file_choices()
+        stored = self.read_config_file()
+        self.assertEqual(stored["cleanup_model"], "changed/outside")
+        self.assertTrue(stored["file_timestamps"])
+
+    def test_installing_a_shortcut_keeps_a_change_made_outside(self):
+        window = self.window(cfg.Config())
+        self.write_config({"cleanup_model": "changed/outside"})
+        with mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts",
+                               return_value=[]), \
+                mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                                  return_value=(True, "installed")):
+            window._install_shortcut("toggle")
+        stored = self.read_config_file()
+        self.assertEqual(stored["cleanup_model"], "changed/outside")
+        self.assertEqual(stored["shortcut"], settings_ui.hotkey.DEFAULT_TOGGLE)
+
     def test_a_setting_of_your_own_survives_the_round_trip(self):
         self.write_config(CHANGED)
         conf = cfg.Config()

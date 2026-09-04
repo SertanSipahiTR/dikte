@@ -213,14 +213,18 @@ def _clipboard_set_windows(text):
     """
     import ctypes
     user32, kernel32 = _win32()
-    size = (len(text) + 1) * ctypes.sizeof(ctypes.c_wchar)
+    # Sized by the buffer, not by the characters: a character outside the
+    # BMP is two UTF-16 units, and counted as one it left the closing NUL
+    # without a place in the block.
+    buffer = ctypes.create_unicode_buffer(text)
+    size = ctypes.sizeof(buffer)
     block = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
     if not block:
         raise OSError(ctypes.get_last_error(), "out of memory for the clipboard")
     pointer = kernel32.GlobalLock(block)
     if not pointer:
         raise OSError(ctypes.get_last_error(), "could not lock the clipboard block")
-    ctypes.memmove(pointer, ctypes.create_unicode_buffer(text), size)
+    ctypes.memmove(pointer, buffer, size)
     kernel32.GlobalUnlock(block)
 
     # Nobody owns that block until the clipboard takes it, so every way out

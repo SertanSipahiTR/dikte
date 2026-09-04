@@ -189,6 +189,7 @@ TR = {
     "History": "Geçmiş",
     "Save": "Kaydet",
     "Saved successfully.": "Başarıyla kaydedildi.",
+    "Could not save the settings: {error}": "Ayarlar kaydedilemedi: {error}",
     "Interface language": "Arayüz dili",
     "Automatic (system)": "Otomatik (sistem)",
     "Turkish": "Türkçe",

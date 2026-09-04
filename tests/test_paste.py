@@ -346,24 +346,32 @@ class WindowsClipboard(DikteTest):
             self.assertTrue(paste.paste_ready())
 
     def test_the_text_survives_the_round_trip(self):
-        before = paste.read_clipboard()
-        self.addCleanup(paste.copy_bytes, before)
+        self.fake_win32()
         paste.copy("günaydın")
         self.assertEqual(paste.read_clipboard(), "günaydın".encode())
 
     def test_the_bytes_go_back_untouched(self):
-        before = paste.read_clipboard()
-        self.addCleanup(paste.copy_bytes, before)
+        self.fake_win32()
         paste.copy("something else entirely")
         paste.copy_bytes("günaydın".encode())
         self.assertEqual(paste.read_clipboard(), "günaydın".encode())
 
     def test_there_is_nothing_to_restore(self):
-        before = paste.read_clipboard()
-        self.addCleanup(paste.copy_bytes, before)
+        self.fake_win32()
         paste.copy("left alone")
         paste.copy_bytes(None)
         self.assertEqual(paste.read_clipboard(), b"left alone")
+
+    def test_the_block_is_sized_in_utf_16_units_rather_than_characters(self):
+        """An emoji is one character and two UTF-16 units. Sized by the
+        character, the block came out two bytes short, and the closing NUL
+        was the part that did not fit: whoever pasted read on past the end
+        of it until they happened on a zero."""
+        import ctypes
+        _user32, kernel32 = self.fake_win32()
+        paste._clipboard_set_windows("\U0001f600")
+        self.assertEqual(kernel32.GlobalAlloc.call_args.args[1],
+                         ctypes.sizeof(ctypes.create_unicode_buffer("\U0001f600")))
 
     def test_restoring_never_raises(self):
         """It runs after the paste went in; failing here must not undo that."""
@@ -378,19 +386,34 @@ class WindowsClipboard(DikteTest):
             paste.copy("hello")
 
     def fake_win32(self, opens=True, sets=True):
-        """user32 and kernel32, as much of them as putting text on the
-        clipboard touches. GlobalAlloc hands back a number that stands for the
-        block, so a test can see whether it was ever given back."""
+        """user32 and kernel32, as much of them as the clipboard touches.
+
+        GlobalAlloc hands back a number that stands for the block, so a test
+        can see whether it was ever given back, and the clipboard holds
+        that one block: what a copy memmoves into it is what a read finds
+        there, so the round trip runs without the machine's own clipboard,
+        which another program may be holding, or reading, at the time.
+        """
         import ctypes
 
         user32, kernel32 = mock.Mock(), mock.Mock()
         # Somewhere real to copy into: the code memmoves to whatever the lock
         # hands back, and a made-up address is a made-up address.
         self._block = ctypes.create_unicode_buffer(4096)
+        held = {}
         kernel32.GlobalAlloc.return_value = 0xB10C
         kernel32.GlobalLock.return_value = ctypes.addressof(self._block)
         user32.OpenClipboard.side_effect = lambda _h: 1 if opens else 0
-        user32.SetClipboardData.side_effect = lambda _f, _b: 1 if sets else 0
+        user32.EmptyClipboard.side_effect = lambda: held.clear() or 1
+
+        def take(_format, block):
+            if not sets:
+                return 0
+            held["block"] = block
+            return 1
+
+        user32.SetClipboardData.side_effect = take
+        user32.GetClipboardData.side_effect = lambda _f: held.get("block", 0)
         self.patch_attr(paste, "_win32", lambda: (user32, kernel32))
         return user32, kernel32
 

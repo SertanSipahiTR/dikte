@@ -597,6 +597,21 @@ class Pipeline(DikteTest):
             worker._work(entry or cfg.read_meetings()[0])
         return done, failures
 
+    def test_a_failure_nobody_foresaw_still_ends_the_run(self):
+        """A zero-byte recording raises EOFError out of wave, a transcript
+        in the wrong encoding raises UnicodeDecodeError, and neither was
+        caught: the thread died in silence, no `failed` was emitted, the
+        state stayed at working, and `dikte meeting --wait` waited for good."""
+        worker = meeting.MeetingPipeline(self.conf)
+        failures = []
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments",
+                               side_effect=EOFError("no RIFF header")):
+            worker._work(cfg.read_meetings()[0])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("no RIFF header", failures[0][1])
+        self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
+
     def test_a_recording_becomes_a_document(self):
         done, failures = self.run_pipeline()
         self.assertEqual(failures, [])
@@ -887,6 +902,17 @@ class MinutesByTheCleanupProvider(DikteTest):
                 row = cfg.read_meetings()[0]
                 self.assertEqual((row["status"], row["title"]),
                                  ("done", "Kickoff"))
+
+    def test_the_transcript_cleanup_can_be_stopped_like_the_rest(self):
+        """The transcription and the minutes took the aborter; the cleanup
+        between them did not, so Stop waited out up to ten minutes of a
+        block before it was heard."""
+        self.conf["meeting_cleanup"] = True
+        self.conf["cleanup_provider"] = "claude"
+        worker, _hosted, chosen = self.run_to_the_minutes()
+        self.assertEqual(chosen.call_count, 2)     # the cleanup, then the minutes
+        for call in chosen.call_args_list:
+            self.assertIs(call.kwargs.get("aborter"), worker._abort)
 
     def test_google_writes_the_minutes_rather_than_borrowing_openrouter(self):
         """One key, two uses: the write-up follows the cleanup provider onto
