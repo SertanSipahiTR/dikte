@@ -235,11 +235,28 @@ def prompt_file(text):
             pass
 
 
+def default_dir():
+    """Where the agent runs unless the setting says otherwise.
+
+    A directory of Dikte's own rather than the home: under workspace-write
+    the agent may write anywhere below where it runs, and the home holds
+    ~/.ssh, the shell's own files and this program's config. A user who
+    wants the agent in the home, or in a project, says so under Settings →
+    Agent.
+    """
+    return str(cfg.DATA_DIR / "agent")
+
+
 def working_dir(conf):
     wanted = conf["assistant_dir"].strip()
     if wanted and os.path.isdir(os.path.expanduser(wanted)):
         return os.path.expanduser(wanted)
-    return os.path.expanduser("~")
+    own = default_dir()
+    try:
+        cfg.make_private_dir(own)
+    except OSError:
+        return os.path.expanduser("~")
+    return own
 
 
 def _disallowed_tools(conf):
@@ -263,6 +280,11 @@ def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
     which sends it to the CLIs fenced off as data (see _fence).
     """
     name = provider(conf)
+    # Before the providers part ways: OpenRouter's answer lands on the
+    # clipboard and in the conversation kept for the next command, so a
+    # transcript reaches it fenced like it reaches the two CLIs.
+    if spoken:
+        prompt = _fence(prompt)
     if name == "openrouter":
         # No process comes of it, but it is a run of the agent all the same,
         # and the run count does not care which kind made it.
@@ -282,8 +304,6 @@ def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
             "Settings → Agent.", binary=binary,
         ))
 
-    if spoken:
-        prompt = _fence(prompt)
     run = _ask_claude if name == "claude" else _ask_codex
     session = read_session(name, conf["assistant_session_minutes"] * 60)
     started = time.monotonic()

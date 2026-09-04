@@ -579,7 +579,7 @@ DEFAULTS = {
     "assistant_codex_sandbox": "workspace-write",
     "assistant_openrouter_model": "google/gemini-3.5-flash",
     "assistant_reasoning": "",      # empty -> the model's own default
-    "assistant_dir": "",            # empty -> the home directory
+    "assistant_dir": "",            # empty -> a directory of Dikte's own
     "assistant_prompt": "",         # empty -> language-specific default
     "assistant_cleanup": False,     # the model reads through filler words fine
     "assistant_paste": True,        # paste the answer, not just copy it

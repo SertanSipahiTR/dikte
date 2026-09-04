@@ -923,7 +923,7 @@ class SettingsWindow(QDialog):
         how_form.addRow(t("Runs on"), self.assistant_provider)
 
         self.assistant_dir = QLineEdit()
-        self.assistant_dir.setPlaceholderText(os.path.expanduser("~"))
+        self.assistant_dir.setPlaceholderText(assistant.default_dir())
         browse = QPushButton(t("Choose…"))
         browse.clicked.connect(self._choose_assistant_dir)
         how_form.addRow(t("Working directory"),
@@ -2299,7 +2299,7 @@ class SettingsWindow(QDialog):
     def _choose_assistant_dir(self):
         chosen = QFileDialog.getExistingDirectory(
             self, t("Working directory"),
-            self.assistant_dir.text().strip() or os.path.expanduser("~"),
+            self.assistant_dir.text().strip() or assistant.default_dir(),
         )
         if chosen:
             self.assistant_dir.setText(chosen)
