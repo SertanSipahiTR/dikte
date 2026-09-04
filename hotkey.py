@@ -398,8 +398,10 @@ class EvdevHotkey(QObject):
 
     @staticmethod
     def _mods_match(held, wanted):
+        # MODS lists each modifier under two names and parse_shortcut keeps
+        # "ctrl" and "super", so those are the two names read here.
         for name, codes in MODS.items():
-            if name in ("control", "super"):
+            if name in ("control", "meta"):
                 continue
             pressed = any(code in held for code in codes)
             if pressed != (name in wanted):

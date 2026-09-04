@@ -123,6 +123,24 @@ class ModsMatch(unittest.TestCase):
     def test_the_wrong_modifier(self):
         self.assertFalse(self.match({56}, {"ctrl"}))
 
+    def test_the_super_key_counts_when_it_is_wanted(self):
+        """parse_shortcut says "super" for Meta and Super alike, and the
+        match skipped that very name to test "meta" instead: Super+Space
+        never fired, and a bare Space did."""
+        self.assertTrue(self.match({125}, {"super"}))
+
+    def test_a_bare_key_does_not_fire_a_super_shortcut(self):
+        self.assertFalse(self.match(set(), {"super"}))
+
+    def test_what_parse_shortcut_says_is_what_the_match_reads(self):
+        for spelling in ("Meta+Space", "Super+Space", "Ctrl+Space",
+                         "Control+Space"):
+            with self.subTest(spelling=spelling):
+                mods, _ = hotkey.parse_shortcut(spelling)
+                code = 125 if "super" in mods else 29
+                self.assertTrue(self.match({code}, mods))
+                self.assertFalse(self.match(set(), mods))
+
 
 @linux_only
 class Bindings(DikteTest):
