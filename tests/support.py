@@ -24,6 +24,7 @@ from unittest import mock
 
 import assistant
 import config as cfg
+import ggml
 import i18n
 
 # What the application is, rather than what it does: PipeWire, wl-clipboard,
@@ -45,6 +46,16 @@ windows_only = unittest.skipUnless(
     "covers the Windows desktop stack (dshow capture, the clipboard and "
     "SendInput, RegisterHotKey, file ACLs)",
 )
+
+# Taken before any test replaces it. The ACL work is a process per file on
+# Windows, so DikteTest turns it off below, and the tests that read a list
+# back put this one on again.
+_RESTRICT_WINDOWS = cfg._restrict_windows
+
+
+def restricting_for_real():
+    """The Windows ACL work put back, for a test that reads the list it wrote."""
+    return mock.patch.object(cfg, "_restrict_windows", _RESTRICT_WINDOWS)
 
 
 def _no_network(*args, **kwargs):
@@ -83,6 +94,22 @@ class DikteTest(unittest.TestCase):
         # moving on their own.
         self.patch_attr(assistant, "SESSION_FILE", data_dir / "assistant.json")
         self.patch_attr(assistant, "AUDIT_FILE", data_dir / "audit.jsonl")
+        # Resolved from XDG_DATA_HOME at import like the paths above, and the
+        # package-level sandbox holds only for a runner that imports tests
+        # first: one that discovers "tests" as its top directory has ggml
+        # imported already, and this machine's real whisper-server then
+        # answers for a fresh install. Re-pointed per test like the rest.
+        self.patch_attr(ggml, "DATA_DIR", self.path("data", "ggml"))
+        self.patch_attr(ggml, "BIN_DIR", self.path("data", "ggml", "bin"))
+        self.patch_attr(ggml, "MODELS_DIR", self.path("data", "ggml", "models"))
+
+        # A process per protected file on Windows, a third of a second each,
+        # paid by every test that saves a config or writes a history: the
+        # suite took minutes there and a second elsewhere. The call itself
+        # is pinned by the windows_only tests that read the list back, which
+        # put the real one on again through restricting_for_real().
+        if sys.platform == "win32":
+            self.patch_attr(cfg, "_restrict_windows", lambda path: None)
 
         i18n.set_language("en")
         self.addCleanup(i18n.set_language, "en")

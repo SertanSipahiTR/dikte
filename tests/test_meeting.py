@@ -23,6 +23,7 @@ from tests.support import (
     DikteTest,
     linux_only,
     make_wav,
+    restricting_for_real,
     silence,
     speech,
     stereo,
@@ -795,6 +796,7 @@ class Pipeline(DikteTest):
 
     @windows_only
     def test_the_document_is_readable_by_nobody_else_on_windows(self):
+        self.enterContext(restricting_for_real())
         self.write_document()
         entries = acl_entries(self.doc)
         self.assertTrue(entries)

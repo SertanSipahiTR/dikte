@@ -21,6 +21,7 @@ from tests.support import (
     DikteTest,
     linux_only,
     make_wav,
+    restricting_for_real,
     speech,
     windows_only,
 )
@@ -371,6 +372,7 @@ class Chain(DikteTest):
 
     @windows_only
     def test_a_kept_recording_is_readable_by_nobody_else_on_windows(self):
+        self.enterContext(restricting_for_real())
         kept = self.kept_recording()
         entries = acl_entries(kept)
         self.assertTrue(entries)

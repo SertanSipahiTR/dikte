@@ -29,6 +29,7 @@ from tests.support import (
     linux_only,
     only_these_tools,
     pcm,
+    restricting_for_real,
     silence,
     speech,
     stereo,
@@ -1711,6 +1712,7 @@ class MeetingToWav(DikteTest):
 
     @windows_only
     def test_the_recording_is_readable_by_nobody_else_on_windows(self):
+        self.enterContext(restricting_for_real())
         _, stopped, _, path = self.record(stereo(tone(1.0), tone(1.0)))
         entries = acl_entries(path)
         self.assertTrue(entries)

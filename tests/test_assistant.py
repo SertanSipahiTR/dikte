@@ -25,6 +25,7 @@ from tests.support import (
     http_error,
     linux_only,
     only_these_tools,
+    restricting_for_real,
     windows_only,
 )
 from tests.test_config import acl_entries
@@ -243,6 +244,7 @@ class Session(DikteTest):
 
     @windows_only
     def test_the_conversation_is_readable_by_nobody_else_on_windows(self):
+        self.enterContext(restricting_for_real())
         assistant.write_session("claude", "abc-123")
         entries = acl_entries(assistant.SESSION_FILE)
         self.assertTrue(entries)
@@ -876,6 +878,7 @@ class Audit(DikteTest):
 
     @windows_only
     def test_the_log_is_readable_by_nobody_else_on_windows(self):
+        self.enterContext(restricting_for_real())
         assistant._audit("claude", self.config(), time.monotonic())
         entries = acl_entries(assistant.AUDIT_FILE)
         self.assertTrue(entries)

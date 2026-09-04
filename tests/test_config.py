@@ -19,7 +19,7 @@ import cli
 import config as cfg
 import ggml
 import i18n
-from tests.support import DikteTest, linux_only, windows_only
+from tests.support import DikteTest, linux_only, restricting_for_real, windows_only
 
 
 def acl_entries(path):
@@ -138,6 +138,7 @@ class Saving(DikteTest):
         reaches well past the one account, so the inheritance is dropped and
         the account granted back.
         """
+        self.enterContext(restricting_for_real())
         cfg.Config().save()
         entries = acl_entries(cfg.CONFIG_FILE)
         self.assertTrue(entries)
@@ -161,6 +162,7 @@ class Saving(DikteTest):
         """The backup is written the same restricted way as the file it
         stands in for, or it would be the one copy of the keys sitting under
         whatever list its parent handed down."""
+        self.enterContext(restricting_for_real())
         conf = cfg.Config()
         conf.save()
         conf.save()
@@ -178,6 +180,7 @@ class Saving(DikteTest):
         output thrown away and never looked at what came back, so a key could
         be left holding whatever list its parent handed down - on the exact
         kind of machine the function exists for - and nothing would say so."""
+        self.enterContext(restricting_for_real())
         refused = subprocess.CompletedProcess([], 5, "", "Access is denied.")
         with mock.patch.object(cfg.subprocess, "run", return_value=refused):
             with self.assertRaises(OSError):
@@ -190,6 +193,7 @@ class Saving(DikteTest):
         def hang(*args, **kwargs):
             raise subprocess.TimeoutExpired(["icacls"], 10)
 
+        self.enterContext(restricting_for_real())
         with mock.patch.object(cfg.subprocess, "run", side_effect=hang):
             with self.assertRaises(OSError):
                 cfg.restrict_to_owner(cfg.CONFIG_FILE)
@@ -757,6 +761,7 @@ class Meetings(DikteTest):
     def test_the_index_is_readable_by_nobody_else_on_windows(self):
         """The same guard as the keys get, for a file that says who met whom
         and where an hour of their conversation is sitting."""
+        self.enterContext(restricting_for_real())
         cfg.save_meeting(self.entry("a"))
         cfg.update_meeting("a", status="done")
         entries = acl_entries(cfg.MEETINGS_FILE)
