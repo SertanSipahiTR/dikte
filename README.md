@@ -38,13 +38,16 @@ tools instead:
 sudo apt install pulseaudio-utils xclip xdotool ffmpeg
 ```
 
-On Windows, put [ffmpeg](https://ffmpeg.org/) on the PATH, then:
+On Windows, take the setup from the releases, which carries its own ffmpeg,
+or put [ffmpeg](https://ffmpeg.org/) on the PATH and run the checkout:
 
 ```powershell
 pip install -r requirements.txt
-python dikte.py                       # or build it:
-python build_windows.py --shortcut    # dist\Dikte\Dikte.exe, on the Start Menu
+python dikte.py                       # or build the setup (needs Inno Setup):
+python build_windows.py --setup       # dist\Dikte-<version>-x64-setup.exe
 ```
+
+[README.windows.md](README.windows.md) has the rest.
 
 The shortcuts are `Ctrl+J` and `Ctrl+Alt+J` there, registered with the
 operating system when Dikte starts, so nothing below about logging out
@@ -203,7 +206,7 @@ modelbox.py       the box that lists, downloads and deletes a local model
 hotkey.py         shortcut installation (KDE, GNOME, Windows) and the evdev and RegisterHotKey listeners
 paste.py          the clipboard and the paste key: wl-clipboard/ydotool, xclip/xdotool or Win32
 trayicon.py       the icon, drawn rather than shipped
-spawn.py          starting programs without a console window
+spawn.py          starting programs without a console window, and where a build keeps its own
 i18n.py           the string table
 ```
 

@@ -12,12 +12,18 @@ covers the rule rather than the call sites known today.
 """
 
 import ast
+import os
 import pathlib
+import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 from tests.support import DikteTest
 
+import dikte
 import spawn
 
 SOURCE_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -64,6 +70,47 @@ class NoConsoleWindows(DikteTest):
             with self.subTest(module=module, line=node.lineno):
                 passed = {keyword.arg for keyword in node.keywords}
                 self.assertIn("creationflags", passed)
+
+
+class BundledTools(DikteTest):
+    """A build carries an ffmpeg in bin\ beside its executables, since
+    Windows ships nothing like it. Everything that reaches for one goes
+    through shutil.which, so putting that directory in front of PATH is
+    the whole of the arrangement; a checkout has no such directory and
+    uses whatever the PATH already has."""
+
+    def setUp(self):
+        super().setUp()
+        self.build = pathlib.Path(tempfile.mkdtemp(prefix="dikte-build-"))
+        self.addCleanup(shutil.rmtree, self.build, True)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": "elsewhere"}))
+        self.enterContext(mock.patch.object(
+            sys, "executable", str(self.build / "Dikte.exe")))
+
+    def frozen(self):
+        return mock.patch.object(sys, "frozen", True, create=True)
+
+    def test_a_build_with_a_bin_puts_it_in_front_of_the_path(self):
+        (self.build / "bin").mkdir()
+        with self.frozen():
+            self.assertTrue(spawn.add_bundled_tools())
+        self.assertEqual(os.environ["PATH"].split(os.pathsep),
+                         [str(self.build / "bin"), "elsewhere"])
+
+    def test_a_build_without_one_leaves_the_path_alone(self):
+        with self.frozen():
+            self.assertFalse(spawn.add_bundled_tools())
+        self.assertEqual(os.environ["PATH"], "elsewhere")
+
+    def test_a_checkout_leaves_the_path_alone(self):
+        (self.build / "bin").mkdir()
+        self.assertFalse(spawn.add_bundled_tools())
+        self.assertEqual(os.environ["PATH"], "elsewhere")
+
+    def test_the_application_adds_them_before_anything_looks_for_ffmpeg(self):
+        with mock.patch.object(spawn, "add_bundled_tools") as add,                 mock.patch.object(dikte.cli, "run", return_value=0),                 mock.patch.object(dikte.paths, "migrate", return_value=[]),                 mock.patch.object(sys, "argv", ["dikte", "status"]):
+            dikte.main()
+        add.assert_called_once_with()
 
 
 if __name__ == "__main__":

@@ -122,6 +122,28 @@ def script_path():
     )
 
 
+# The windowed executable of the Windows build, beside the console one.
+WINDOWS_APP = "Dikte.exe"
+
+
+def application_executable():
+    """The executable that is the application: this one, or in a Windows
+    build the windowed one beside it.
+
+    The build is two executables in one directory - Dikte.exe, windowed, and
+    dikte-cli.exe, with a console, which the `dikte` command runs - and a
+    `dikte` typed with no instance running becomes the application. As the
+    console one it became a tray application with a console window for as
+    long as it ran. Beside rather than at a known place, because the setup
+    program lays the two into the same directory wherever that was put.
+    """
+    if frozen() and sys.platform == "win32":
+        windowed = os.path.join(os.path.dirname(sys.executable), WINDOWS_APP)
+        if os.path.exists(windowed):
+            return windowed
+    return sys.executable
+
+
 def relaunch_command(*args):
     """The argument list that starts this application again.
 
@@ -131,7 +153,7 @@ def relaunch_command(*args):
     the application would come up and do nothing it was asked.
     """
     if frozen():
-        return [sys.executable, *args]
+        return [application_executable(), *args]
     return [sys.executable, script_path(), *args]
 
 

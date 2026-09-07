@@ -38,13 +38,16 @@ araçlarıyla çalışır:
 sudo apt install pulseaudio-utils xclip xdotool ffmpeg
 ```
 
-Windows'ta [ffmpeg](https://ffmpeg.org/)'i PATH'e koy, sonra:
+Windows'ta sürümlerdeki kurulum dosyasını al, kendi ffmpeg'ini taşır; ya da
+[ffmpeg](https://ffmpeg.org/)'i PATH'e koyup depoyu çalıştır:
 
 ```powershell
 pip install -r requirements.txt
-python dikte.py                       # ya da derle:
-python build_windows.py --shortcut    # dist\Dikte\Dikte.exe, Başlat menüsünde
+python dikte.py                       # ya da kurulum dosyasını derle (Inno Setup ister):
+python build_windows.py --setup       # dist\Dikte-<sürüm>-x64-setup.exe
 ```
+
+Gerisi [README.windows.md](README.windows.md)'de.
 
 Kısayollar orada `Ctrl+J` ve `Ctrl+Alt+J`; Dikte açılırken işletim sistemine
 kaydedilir, yani aşağıdaki oturum kapatma notu Windows için geçerli değil.
@@ -203,7 +206,7 @@ modelbox.py       yerel modeli listeleyen, indiren ve silen kutu
 hotkey.py         kısayol kurulumu (KDE, GNOME, Windows) ile evdev ve RegisterHotKey dinleyicileri
 paste.py          pano ve yapıştırma tuşu: wl-clipboard/ydotool, xclip/xdotool ya da Win32
 trayicon.py       simge, dosya olarak değil çizilerek
-spawn.py          konsol penceresi açmadan program başlatma
+spawn.py          konsol penceresi açmadan program başlatma, derlemenin kendi programlarının yeri
 i18n.py           metin tablosu
 ```
 

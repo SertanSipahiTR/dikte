@@ -43,6 +43,7 @@ import i18n  # noqa: E402
 import ipc  # noqa: E402
 import meeting  # noqa: E402
 import paths  # noqa: E402
+import spawn  # noqa: E402
 import trayicon  # noqa: E402
 import vad  # noqa: E402
 from i18n import t  # noqa: E402
@@ -1236,6 +1237,9 @@ def _clock(seconds):
 
 
 def main():
+    # A build carries its own ffmpeg: in front of PATH before anything looks
+    # for one.
+    spawn.add_bundled_tools()
     # Before anything is read: what an earlier Dikte left in the old places
     # on Windows is moved to where this one reads, once.
     paths.migrate()

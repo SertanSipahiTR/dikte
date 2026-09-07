@@ -7,8 +7,11 @@ answers by saying nothing at all.
 
 import json
 import os
+import pathlib
 import shlex
+import shutil
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -157,6 +160,26 @@ class Relaunching(unittest.TestCase):
         with self.frozen(True):
             self.assertEqual(ipc.relaunch_command("toggle"),
                              [sys.executable, "toggle"])
+
+    def test_the_console_executable_starts_the_windowed_one_beside_it(self):
+        """The Windows build is two executables in one directory: Dikte.exe,
+        windowed, and dikte-cli.exe, with a console, which is what the
+        `dikte` command runs. A `dikte` typed with no instance running
+        becomes the application, and became it as the console one: a tray
+        application with a console window for as long as it ran."""
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-two-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "Dikte.exe").write_bytes(b"MZ")
+        with self.frozen(True),                 mock.patch.object(sys, "platform", "win32"),                 mock.patch.object(sys, "executable", str(root / "dikte-cli.exe")):
+            self.assertEqual(ipc.relaunch_command("--gui"),
+                             [str(root / "Dikte.exe"), "--gui"])
+
+    def test_a_build_of_one_executable_is_still_the_application_itself(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-one-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        with self.frozen(True),                 mock.patch.object(sys, "platform", "win32"),                 mock.patch.object(sys, "executable", str(root / "dikte-cli.exe")):
+            self.assertEqual(ipc.relaunch_command("--gui"),
+                             [str(root / "dikte-cli.exe"), "--gui"])
 
     def test_no_verb_is_no_empty_argument(self):
         """An empty string in the list is an argument, and the application

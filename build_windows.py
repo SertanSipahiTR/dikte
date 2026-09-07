@@ -1,44 +1,80 @@
-"""Build Dikte into a Windows application, and put it on the Start Menu.
+"""Build Dikte into a Windows application, and wrap it in a setup program.
 
-    python build_windows.py            # build into dist/Dikte
-    python build_windows.py --shortcut # and add a Start Menu entry
-    python build_windows.py --clean    # throw the last build away first
+    python build_windows.py                     # dist\\Dikte, with an ffmpeg in bin\\
+    python build_windows.py --setup             # and dist\\Dikte-<version>-x64-setup.exe
+    python build_windows.py --shortcut          # and a Start Menu entry for the build
+    python build_windows.py --clean             # throw the last build away first
+    python build_windows.py --no-build --shortcut   # a Start Menu entry for this checkout
+
+Two executables in one directory: Dikte.exe, windowed, which a shortcut
+starts, and dikte-cli.exe, with a console, which the `dikte` command runs
+since it is the one that can print to the terminal it was typed in. Windows
+matches a filename without regard to its case, so the two names differ by
+more than that on purpose, and the build reads the header of each to see
+that the two really are two.
 
 The icon is drawn by trayicon.py at build time rather than kept in the
 repository, so there is one drawing rather than a picture that has to be
 redrawn whenever it changes.
 
-ffmpeg is not bundled. It is a program on a PATH rather than a package, and
-what is built here looks for it exactly the way a run from a checkout does.
+ffmpeg is carried. Recording goes through its DirectShow input and Windows
+ships nothing like it, so a download without one was an application that
+could not record until the person who downloaded it installed one. A pinned
+release of eugeneware/ffmpeg-static (gyan.dev's essentials build, repackaged),
+checked against the checksum written here, is unpacked into bin\\ beside the
+executables, which spawn.add_bundled_tools puts in front of PATH at startup.
+
+The setup program is Inno Setup's, from dikte.iss, and installs for the
+account alone: `winget install JRSoftware.InnoSetup` puts ISCC where this
+looks for it.
 """
 
 import argparse
+import gzip
+import hashlib
 import os
 import pathlib
 import shutil
+import struct
 import subprocess
 import sys
+import urllib.request
 
+import hub
 import spawn
 
 HERE = pathlib.Path(__file__).resolve().parent
-ICON = HERE / "build" / "dikte.ico"
+BUILD = HERE / "build"
+ICON = BUILD / "dikte.ico"
 DIST = HERE / "dist" / "Dikte"
 EXE = DIST / "Dikte.exe"
+CLI = DIST / "dikte-cli.exe"
+
+# A tag and a checksum rather than whatever is newest: this binary goes out
+# inside something people run, so what it is has to be decided here and not
+# by whoever pushes to that repository next.
+FFMPEG_TAG = "b6.1.1"
+FFMPEG_ASSET = "ffmpeg-win32-x64.gz"
+FFMPEG_URL = ("https://github.com/eugeneware/ffmpeg-static/releases/download/"
+              f"{FFMPEG_TAG}/{FFMPEG_ASSET}")
+FFMPEG_SHA256 = "8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77"
+
 # Every size Windows asks an icon for: the taskbar, the Start Menu, the
 # large view in Explorer and the tray.
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+# The field the loader reads to decide whether to give a program a console,
+# and what each of the two executables has to say in it.
+WINDOWED, CONSOLE = 2, 3
+EXECUTABLES = (("Dikte.exe", WINDOWED), ("dikte-cli.exe", CONSOLE))
 
 
 def draw_icon(path):
     """Save the application icon, drawn by the module the tray icon uses."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     sys.path.insert(0, str(HERE))
-
     from PyQt6.QtCore import QSize
-    from PyQt6.QtGui import QIcon
     from PyQt6.QtWidgets import QApplication
-
     import trayicon
 
     app = QApplication.instance() or QApplication([])   # noqa: F841
@@ -56,13 +92,94 @@ def draw_icon(path):
 def run_pyinstaller(clean):
     command = [sys.executable, "-m", "PyInstaller", str(HERE / "dikte.spec"),
                "--noconfirm", "--distpath", str(HERE / "dist"),
-               "--workpath", str(HERE / "build" / "work")]
+               "--workpath", str(BUILD / "work")]
     if clean:
         command.append("--clean")
     # Passed here as everywhere else. It stops a new console being made; the
     # one this is run from is still inherited, so the output still arrives.
     subprocess.run(command, cwd=HERE, check=True,
                    creationflags=spawn.NO_WINDOW)
+
+
+def pe_subsystem(path):
+    """The subsystem an executable's header claims: 2 windowed, 3 console."""
+    image = pathlib.Path(path).read_bytes()
+    header = struct.unpack_from("<I", image, 0x3C)[0]
+    return struct.unpack_from("<H", image, header + 0x5C)[0]
+
+
+def check_executables(dist):
+    """That the two executables are really two.
+
+    Windows matches a filename without regard to its case, so two names a
+    case apart are one file, and whichever was written second is what both
+    names find. It cost a windowed build once, silently, and only shows up
+    on a filesystem like this one.
+    """
+    dist = pathlib.Path(dist)
+    for name, wanted in EXECUTABLES:
+        path = dist / name
+        if not path.exists():
+            raise SystemExit(f"{name} is not in {dist}")
+        found = pe_subsystem(path)
+        if found != wanted:
+            raise SystemExit(f"{name} is subsystem {found}, expected {wanted}: "
+                             "the two executables collided into one file")
+
+
+def verify_sha256(path, expected):
+    digest = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    if digest != expected.lower():
+        raise SystemExit(f"{pathlib.Path(path).name}: expected sha256 {expected}, "
+                         f"got {digest}")
+
+
+def fetch_ffmpeg(build_dir):
+    """The pinned archive, downloaded unless it is already here, and checked
+    either way. Its path."""
+    archive = pathlib.Path(build_dir) / FFMPEG_ASSET
+    if not archive.exists():
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        print(f"fetching {FFMPEG_URL}")
+        request = urllib.request.Request(FFMPEG_URL,
+                                         headers={"User-Agent": hub.USER_AGENT})
+        with urllib.request.urlopen(request, timeout=120) as response, \
+                open(archive, "wb") as out:
+            shutil.copyfileobj(response, out)
+    verify_sha256(archive, FFMPEG_SHA256)
+    return archive
+
+
+def unpack_ffmpeg(archive, dist):
+    """ffmpeg.exe into bin\\ beside the executables. Its path."""
+    target = pathlib.Path(dist) / "bin" / "ffmpeg.exe"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(archive, "rb") as packed, open(target, "wb") as out:
+        shutil.copyfileobj(packed, out)
+    return target
+
+
+def find_iscc():
+    """Inno Setup's compiler, wherever winget or its own installer put it."""
+    found = shutil.which("iscc")
+    if found:
+        return found
+    candidate = (pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+                 / "Inno Setup 6" / "ISCC.exe")
+    return str(candidate) if candidate.exists() else ""
+
+
+def make_setup(dist, icon, version):
+    """The setup program, or None when there is no Inno Setup to make it."""
+    iscc = find_iscc()
+    if not iscc:
+        print("\nno Inno Setup found, so no setup program was made. Install it with:\n"
+              "  winget install JRSoftware.InnoSetup")
+        return None
+    subprocess.run([iscc, f"/DVersion={version}", f"/DSource={dist}",
+                    f"/DIcon={icon}", str(HERE / "dikte.iss")],
+                   cwd=HERE, check=True, creationflags=spawn.NO_WINDOW)
+    return HERE / "dist" / f"Dikte-{version}-x64-setup.exe"
 
 
 def interpreter_shortcut():
@@ -106,10 +223,14 @@ def make_shortcut(target, arguments="", working=None, icon=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup", action="store_true",
+                        help="wrap the build in a setup program (needs Inno Setup)")
     parser.add_argument("--shortcut", action="store_true",
                         help="add a Start Menu entry for the result")
     parser.add_argument("--clean", action="store_true",
                         help="throw the last build away first")
+    parser.add_argument("--no-ffmpeg", action="store_true",
+                        help="carry no ffmpeg; the build then wants one on the PATH")
     parser.add_argument("--no-build", action="store_true",
                         help="only make the icon and the Start Menu entry, "
                              "pointing at this checkout rather than a build")
@@ -139,15 +260,27 @@ def main():
             "or run the checkout instead:\n"
             f"  {sys.executable} build_windows.py --no-build --shortcut"
         )
+    check_executables(DIST)
+
+    if opts.no_ffmpeg:
+        if not shutil.which("ffmpeg"):
+            print("\nffmpeg is not on your PATH and this build carries none. "
+                  "Dictation will not start without it:\n  winget install Gyan.FFmpeg")
+    else:
+        print("fetching ffmpeg…")
+        unpack_ffmpeg(fetch_ffmpeg(BUILD), DIST)
+
     size = sum(f.stat().st_size for f in DIST.rglob("*") if f.is_file())
-    print(f"built {EXE}  ({size / (1 << 20):.0f} MB in {DIST})")
+    print(f"built {EXE} and {CLI.name}  ({size / (1 << 20):.0f} MB in {DIST})")
 
     if opts.shortcut:
         print("Start Menu entry:", make_shortcut(EXE))
 
-    if not shutil.which("ffmpeg"):
-        print("\nffmpeg is not on your PATH. Dictation will not start without "
-              "it:\n  winget install Gyan.FFmpeg")
+    if opts.setup:
+        print("wrapping it in a setup program…")
+        setup = make_setup(DIST, ICON, hub.VERSION)
+        if setup is not None:
+            print(f"setup: {setup}  ({setup.stat().st_size / (1 << 20):.0f} MB)")
 
 
 if __name__ == "__main__":

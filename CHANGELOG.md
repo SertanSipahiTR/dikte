@@ -7,6 +7,15 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- A Windows setup program: `python build_windows.py --setup` builds two
+  executables (`Dikte.exe`, windowed, and `dikte-cli.exe`, with a console,
+  which the `dikte` command runs), checks that the two really are two,
+  carries a pinned and checksummed ffmpeg in `bin\` so nothing else has to
+  be installed, and wraps them with Inno Setup into an installer for the
+  account alone: a Start Menu entry, a `dikte` command and a start at
+  sign-in you can untick. `README.windows.md` says the rest.
+
 ### Changed
 - On Windows the settings live under `%APPDATA%\Dikte` and the models, the
   history, the meetings and the recordings under `%LOCALAPPDATA%\Dikte`, the

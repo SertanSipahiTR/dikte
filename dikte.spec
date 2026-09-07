@@ -8,6 +8,12 @@
 # Windowed, with no console. That is what made the console windows every
 # subprocess used to open worth finding: from a terminal they are invisible,
 # because children inherit the console that is already there.
+#
+# And the same program once more with a console, as dikte-cli.exe: what the
+# `dikte` command runs, since it is the one that can print to the terminal it
+# was typed in. The two names differ by more than case on purpose; Windows
+# would otherwise keep one file for both, and build_windows.py reads the
+# header of each to see that it did not.
 
 import pathlib
 
@@ -62,8 +68,22 @@ executable = EXE(
     icon=str(HERE / "build" / "dikte.ico"),
 )
 
+console_executable = EXE(
+    pyz,
+    analysis.scripts,
+    [],
+    exclude_binaries=True,
+    name="dikte-cli",
+    debug=False,
+    strip=False,
+    upx=False,
+    console=True,
+    icon=str(HERE / "build" / "dikte.ico"),
+)
+
 COLLECT(
     executable,
+    console_executable,
     analysis.binaries,
     analysis.datas,
     strip=False,

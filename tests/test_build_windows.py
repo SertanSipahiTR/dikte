@@ -1,0 +1,165 @@
+"""The Windows build: what dikte.spec, build_windows.py and dikte.iss promise.
+
+Building takes minutes and a machine with PyInstaller and Inno Setup on it,
+so what is checked here is the shape of the three files and the pieces of
+the build script that can run on their own: the two executables it asks
+for, the pinned ffmpeg it carries, the header field it reads to see that
+the two really are two.
+"""
+
+import ast
+import gzip
+import hashlib
+import pathlib
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import build_windows
+from tests.support import windows_only
+
+SOURCE_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def exe_calls(spec_text):
+    """{name: console} for every EXE(...) the spec builds."""
+    found = {}
+    for node in ast.walk(ast.parse(spec_text)):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "EXE"):
+            keywords = {k.arg: k.value for k in node.keywords}
+            found[ast.literal_eval(keywords["name"])] = \
+                ast.literal_eval(keywords["console"])
+    return found
+
+
+def pe_bytes(subsystem):
+    """The two fields the check reads, where a PE file keeps them: e_lfanew
+    at 0x3C naming where the header starts, and the subsystem at 0x5C into
+    it. Without the MZ and PE signatures on purpose: endpoint protection on
+    a managed machine refuses to let a file carrying both be written,
+    whatever it is called. The real signatures are read off python.exe and
+    pythonw.exe below, where there is a Windows to read them on."""
+    header_at = 0x80
+    image = bytearray(header_at + 0x5C + 2)
+    struct.pack_into("<I", image, 0x3C, header_at)
+    struct.pack_into("<H", image, header_at + 0x5C, subsystem)
+    return bytes(image)
+
+
+class TwoExecutables(unittest.TestCase):
+    """Dikte.exe, windowed, is what a shortcut starts; dikte-cli.exe, with a
+    console, is what the `dikte` command runs, since it is the one that can
+    print to the terminal it was typed in. One windowed executable used to
+    be the whole build, and `dikte status` typed at a terminal printed
+    nothing."""
+
+    def test_the_spec_builds_a_windowed_and_a_console_executable(self):
+        spec = (SOURCE_DIR / "dikte.spec").read_text(encoding="utf-8")
+        self.assertEqual(exe_calls(spec), {"Dikte": False, "dikte-cli": True})
+
+    def test_the_two_names_differ_by_more_than_case(self):
+        """Windows matches a filename without regard to its case: two names a
+        case apart are one file, and whichever was written second is what
+        both names find."""
+        names = list(exe_calls((SOURCE_DIR / "dikte.spec").read_text(encoding="utf-8")))
+        self.assertEqual(len({name.lower() for name in names}), len(names))
+
+    def test_the_subsystem_is_read_from_the_header(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-pe-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        for subsystem in (2, 3):
+            path = root / f"{subsystem}.bin"
+            path.write_bytes(pe_bytes(subsystem))
+            self.assertEqual(build_windows.pe_subsystem(path), subsystem)
+
+    @windows_only
+    def test_python_and_pythonw_are_the_two_kinds(self):
+        """The field the loader reads to decide whether to give the program
+        a console: 3 for python.exe, 2 for the pythonw.exe beside it."""
+        console = pathlib.Path(sys.executable)
+        windowed = console.with_name("pythonw.exe")
+        self.assertEqual(build_windows.pe_subsystem(console), 3)
+        self.assertEqual(build_windows.pe_subsystem(windowed), 2)
+
+    def test_a_build_whose_two_collided_is_refused(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-dist-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "Dikte.bin").write_bytes(pe_bytes(3))
+        (root / "dikte-cli.bin").write_bytes(pe_bytes(3))
+        with mock.patch.object(build_windows, "EXECUTABLES",
+                               (("Dikte.bin", 2), ("dikte-cli.bin", 3))):
+            with self.assertRaises(SystemExit) as caught:
+                build_windows.check_executables(root)
+            self.assertIn("Dikte.bin", str(caught.exception))
+            (root / "Dikte.bin").write_bytes(pe_bytes(2))
+            build_windows.check_executables(root)   # the real thing passes
+
+    @unittest.skipUnless(build_windows.EXE.exists(), "no build on this machine")
+    def test_the_build_on_this_machine_passes_the_check(self):
+        build_windows.check_executables(build_windows.DIST)
+
+
+class BundledFfmpeg(unittest.TestCase):
+    """Recording on Windows goes through ffmpeg, and Windows ships nothing
+    like it: a download that carried none was an application that could not
+    record until the person who downloaded it installed one."""
+
+    def test_the_build_is_pinned_and_checked(self):
+        """A tag and a checksum rather than whatever is newest: this binary
+        goes out inside something people run, so what it is has to be
+        decided here and not by whoever pushes to that repository next."""
+        self.assertRegex(build_windows.FFMPEG_SHA256, r"^[0-9a-f]{64}$")
+        self.assertIn(build_windows.FFMPEG_TAG, build_windows.FFMPEG_URL)
+        self.assertNotIn("latest", build_windows.FFMPEG_URL)
+        self.assertTrue(build_windows.FFMPEG_URL.startswith("https://"))
+
+    def test_the_archive_is_verified_before_it_is_unpacked(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-ffmpeg-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        archive = root / "ffmpeg.gz"
+        archive.write_bytes(gzip.compress(b"MZ not really ffmpeg"))
+        with self.assertRaises(SystemExit):
+            build_windows.verify_sha256(archive, "0" * 64)
+        build_windows.verify_sha256(
+            archive, hashlib.sha256(archive.read_bytes()).hexdigest())
+        placed = build_windows.unpack_ffmpeg(archive, root / "dist")
+        self.assertEqual(placed, root / "dist" / "bin" / "ffmpeg.exe")
+        self.assertEqual(placed.read_bytes(), b"MZ not really ffmpeg")
+
+
+class TheSetupProgram(unittest.TestCase):
+    """What the Inno Setup script promises, read rather than compiled."""
+
+    def setUp(self):
+        self.script = (SOURCE_DIR / "dikte.iss").read_text(encoding="utf-8")
+
+    def test_it_installs_for_the_account_alone(self):
+        """No administrator prompt: for something a person is trying out
+        that is the difference between a download and a phone call to
+        whoever owns the laptop, and nothing writes outside the account."""
+        self.assertIn("PrivilegesRequired=lowest", self.script)
+        self.assertIn("{localappdata}\\Programs\\Dikte", self.script)
+
+    def test_it_names_both_executables_and_the_command(self):
+        self.assertIn("Dikte.exe", self.script)
+        self.assertIn("dikte-cli.exe", self.script)
+        self.assertIn("dikte.cmd", self.script)
+
+    def test_an_update_over_a_running_dikte_closes_it_first(self):
+        self.assertIn("CloseApplications=yes", self.script)
+        self.assertIn("RestartApplications=yes", self.script)
+
+    def test_starting_at_sign_in_is_a_task_the_person_can_untick(self):
+        self.assertRegex(self.script, r'Name: "autostart"')
+        self.assertIn("CurrentVersion\\Run", self.script)
+
+    def test_it_has_one_identity_an_update_recognises(self):
+        self.assertRegex(self.script, r"(?m)^AppId=\S+")
+
+
+if __name__ == "__main__":
+    unittest.main()
