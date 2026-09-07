@@ -16,6 +16,7 @@ import difflib
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -147,7 +148,7 @@ class MeetingPipeline(QObject):
             self.finished.emit(base, title)
 
         except Cancelled:
-            cfg.update_meeting(base, error=t("Stopped."))
+            self._note(base, error=t("Stopped."))
             self._say(t("Stopped."))
         except Exception as exc:  # noqa: BLE001 - every kind, on purpose
             # The audio stays put no matter what the keep setting says: it is the
@@ -155,11 +156,24 @@ class MeetingPipeline(QObject):
             # Every kind of failure, not a list: a zero-byte recording raises
             # EOFError out of wave, and a thread dying of one nobody listed
             # left the state at working, with nothing to end the wait on it.
-            cfg.update_meeting(base, status="failed", error=str(exc))
+            self._note(base, status="failed", error=str(exc))
             self.failed.emit(base, str(exc))
         finally:
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
+
+    def _note(self, base, **changes):
+        """The row's new state, as far as the disk lets it be written.
+
+        Said on stderr and no further when it cannot: the run is ending on
+        a failure or a stop, and a disk that refused once refuses the note
+        of it too. The failure was raised out of its own handler that way,
+        and the application waited on a run that had already ended.
+        """
+        try:
+            cfg.update_meeting(base, **changes)
+        except OSError as exc:
+            print(f"dikte: could not update the meeting list: {exc}", file=sys.stderr)
 
     def _minutes(self, transcript):
         """The write-up, by whoever is set to clean the transcript up.

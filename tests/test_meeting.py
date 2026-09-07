@@ -612,6 +612,34 @@ class Pipeline(DikteTest):
         self.assertIn("no RIFF header", failures[0][1])
         self.assertEqual(cfg.read_meetings()[0]["status"], "failed")
 
+    def test_a_failure_is_still_told_when_the_list_cannot_be_written(self):
+        """The failure handler's first act was to write the failure into
+        the meeting list, and a disk that refused once refuses again: the
+        handler itself raised, `failed` was never emitted, and the state
+        stayed at working with nothing to end the wait on it."""
+        worker = meeting.MeetingPipeline(self.conf)
+        failures = []
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments",
+                               side_effect=EOFError("no RIFF header")), \
+                mock.patch.object(cfg, "update_meeting",
+                                  side_effect=OSError("disk full")):
+            worker._work(cfg.read_meetings()[0])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("no RIFF header", failures[0][1])
+
+    def test_a_stop_is_still_told_when_the_list_cannot_be_written(self):
+        worker = meeting.MeetingPipeline(self.conf)
+        progress = []
+        worker.progress.connect(lambda _base, message: progress.append(message))
+        worker.stop()
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]), \
+                mock.patch.object(cfg, "update_meeting",
+                                  side_effect=OSError("disk full")):
+            worker._work(cfg.read_meetings()[0])
+        self.assertIn("Stopped.", progress)
+
     def test_a_recording_becomes_a_document(self):
         done, failures = self.run_pipeline()
         self.assertEqual(failures, [])

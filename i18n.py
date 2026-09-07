@@ -126,6 +126,8 @@ TR = {
 
     # --- audio / paste errors -----------------------------------------
     "Could not start recording: {error}": "Kayıt başlatılamadı: {error}",
+    "Could not keep the recording: {error}. The audio is at {path}":
+        "Kayıt yerine taşınamadı: {error}. Ses şurada duruyor: {path}",
     "Could not save the recording: {error}": "Kayıt kaydedilemedi: {error}",
     "No audio recorder found. Install pulseaudio-utils or pipewire-audio.":
         "Ses kayıt aracı bulunamadı. pulseaudio-utils ya da pipewire-audio kur.",

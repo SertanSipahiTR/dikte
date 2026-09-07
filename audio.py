@@ -1008,7 +1008,17 @@ class MeetingRecorder(QObject):
         # _finish_process above is what closed the file, which is what wrote
         # the true length into its header: only now is it a recording rather
         # than a claim about one, so only now does it take the real name.
-        os.replace(self._tmp, self._path)
+        try:
+            os.replace(self._tmp, self._path)
+        except OSError as exc:
+            # The whole meeting is in the temporary file and nothing else
+            # holds a copy: said with its path, so the hour can be picked up
+            # by hand, and said as a failure, so the application stops
+            # waiting for a recording that is not coming.
+            self.failed.emit(t("Could not keep the recording: {error}. "
+                               "The audio is at {path}",
+                               error=exc, path=self._tmp))
+            return
         self.stopped.emit(self._path, frames / RATE)
 
     def _drop_log(self):

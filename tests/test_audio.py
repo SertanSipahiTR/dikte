@@ -1723,6 +1723,28 @@ class MeetingToWav(DikteTest):
             recorder.cancel() if cancel else recorder.stop()
         return recorder, stopped, failures, path
 
+    def test_a_recording_that_cannot_take_its_name_is_reported_where_it_lies(self):
+        """The move onto the real name was the one step nothing guarded: a
+        file in use, or a folder gone read-only, raised out of stop(), so
+        neither `stopped` nor `failed` was said, the application waited for
+        a recording that was never coming, and the whole hour sat in a
+        .tmp file nobody was told about."""
+        recorder = audio.MeetingRecorder()
+        stopped, failures = [], []
+        recorder.stopped.connect(lambda *args: stopped.append(args))
+        recorder.failed.connect(failures.append)
+        path = str(self.path("meetings", "meeting.wav"))
+        with self.capture_patches(FakeProcess(stereo(tone(1.0), tone(1.0)))):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            with mock.patch.object(audio.os, "replace",
+                                   side_effect=PermissionError("in use")):
+                recorder.stop()
+        self.assertEqual(stopped, [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn(path + ".tmp", failures[0])
+        self.assertTrue(os.path.exists(path + ".tmp"))
+
     def test_a_stopped_meeting_leaves_a_wav_and_nothing_else(self):
         _, stopped, failures, path = self.record(stereo(tone(1.0), tone(1.0)))
         self.assertEqual(failures, [])

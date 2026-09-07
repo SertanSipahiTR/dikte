@@ -52,6 +52,11 @@ follows [Semantic Versioning](https://semver.org/).
   thread dying in silence with the window's buttons disabled and the
   command waiting for good. A body that is not even text is a parse error,
   as a body that is not JSON already was.
+- A meeting whose write-up failed still ends in the application when the
+  failure could not be written into the meeting list, and a meeting
+  recording that could not take its final name (a file in use, a folder
+  gone read-only) is reported with the path the audio is at, instead of
+  either leaving the meeting at working for good.
 
 ## [1.1.0] — 2026-09-04
 
