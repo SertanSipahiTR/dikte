@@ -77,6 +77,9 @@ class Pipeline(QObject):
         conf = self.conf
         started = time.monotonic()
         raw = ""
+        # Whether the text reached the history. Until it has, the recording
+        # is the only copy of what was said, and a failure keeps it.
+        recorded = False
 
         # Room tone only: don't spend an API call, and don't invite a
         # hallucinated sentence back.
@@ -149,17 +152,11 @@ class Pipeline(QObject):
             if paste_override is not None:
                 wants_paste = paste_override
 
-            with _paste_lock:
-                previous = paste.read_clipboard() if conf["restore_clipboard"] else None
-                paste.copy(text)
-
-                if wants_paste:
-                    self.stage.emit(t("Pasting…"))
-                    paste.press(conf["paste_shortcut"])
-                    # Only when the clipboard still holds what we copied:
-                    # paste.restore looks before it puts anything back.
-                    paste.restore(previous, text)
-
+            # Into the history before the clipboard is touched: a clipboard
+            # that would not take the text, or a paste key that could not go
+            # in, used to lose it - not on the clipboard, not in the history,
+            # and the audio thrown away underneath. The History tab can copy
+            # it from here.
             cfg.append_history({
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "duration": round(duration, 1),
@@ -182,33 +179,62 @@ class Pipeline(QObject):
                 cfg.trim_history(conf["history_limit"])
             except OSError as exc:
                 print(f"dikte: could not trim the history: {exc}", file=sys.stderr)
+            recorded = True
+
+            with _paste_lock:
+                previous = paste.read_clipboard() if conf["restore_clipboard"] else None
+                paste.copy(text)
+
+                if wants_paste:
+                    self.stage.emit(t("Pasting…"))
+                    paste.press(conf["paste_shortcut"])
+                    # Only when the clipboard still holds what we copied:
+                    # paste.restore looks before it puts anything back.
+                    paste.restore(previous, text)
+
             self.finished.emit(raw, text, warning)
 
         except assistant.Cancelled:
             self.cancelled.emit()
         except (api.ApiError, paste.PasteError, assistant.AssistantError) as exc:
             print(f"dikte: {exc}", file=sys.stderr)
-            self.failed.emit(str(exc))
+            self.failed.emit(self._failure(str(exc), wav_path, recorded))
         except Exception as exc:  # never fail silently
             traceback.print_exc()
-            self.failed.emit(t("Unexpected error: {error}", error=exc))
+            self.failed.emit(self._failure(
+                t("Unexpected error: {error}", error=exc), wav_path, recorded))
         finally:
             self._discard(wav_path)
+
+    def _failure(self, message, wav_path, recorded):
+        """The failure, and where the recording went when it is the only
+        copy of what was said: kept whatever the setting says, since the
+        File tab can try again from it, and named so it can be found."""
+        if recorded:
+            return message
+        kept = self._keep(wav_path)
+        if not kept:
+            return message
+        return message + "\n" + t("The recording is kept: {path}", path=kept)
+
+    def _keep(self, wav_path):
+        """Move the recording in with the kept ones: its new path, or ""."""
+        try:
+            cfg.make_private_dir(cfg.RECORDINGS_DIR)
+            kept = cfg.RECORDINGS_DIR / (time.strftime("%Y%m%d-%H%M%S") + ".wav")
+            shutil.move(wav_path, kept)
+            # The recording is a conversation somebody had; kept means
+            # kept for the account, not for the whole machine.
+            cfg.restrict_to_owner(kept)
+            return str(kept)
+        except OSError:
+            return ""
 
     def _discard(self, wav_path):
         if not os.path.exists(wav_path):
             return
-        if self.conf["keep_audio"]:
-            try:
-                cfg.make_private_dir(cfg.RECORDINGS_DIR)
-                kept = cfg.RECORDINGS_DIR / (time.strftime("%Y%m%d-%H%M%S") + ".wav")
-                shutil.move(wav_path, kept)
-                # The recording is a conversation somebody had; kept means
-                # kept for the account, not for the whole machine.
-                cfg.restrict_to_owner(kept)
-                return
-            except OSError:
-                pass
+        if self.conf["keep_audio"] and self._keep(wav_path):
+            return
         try:
             os.unlink(wav_path)
         except OSError:

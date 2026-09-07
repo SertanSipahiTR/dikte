@@ -197,6 +197,46 @@ class Chain(DikteTest):
             pipeline._work(self.wav, 2.0, self.rms, False, None)
         self.assertIn("wl-copy", failures[0])
 
+    def test_a_paste_that_fails_has_already_put_the_text_in_the_history(self):
+        """The history was written after the paste, so a clipboard that
+        would not take the text lost it: not on the clipboard, not in the
+        history, and the audio thrown away underneath. The text is in the
+        history before the clipboard is touched, and the History tab can
+        copy it from there."""
+        pipeline = worker.Pipeline(self.conf)
+        failures = []
+        pipeline.failed.connect(failures.append)
+        with mock.patch.object(api, "transcribe", return_value="hello"), \
+                mock.patch.object(api, "cleanup", return_value="Hello."), \
+                mock.patch.object(paste, "read_clipboard", return_value=None), \
+                mock.patch.object(paste, "copy",
+                                  side_effect=paste.PasteError("no wl-copy")):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        self.assertIn("wl-copy", failures[0])
+        self.assertEqual(cfg.read_history()[0]["text"], "Hello.")
+        # The text is safe, so the audio is not: nothing to keep it for.
+        self.assertFalse(cfg.RECORDINGS_DIR.exists())
+
+    def test_a_failed_transcription_keeps_the_recording_whatever_the_setting_says(self):
+        """It is the only copy of what was said, and the File tab can try
+        again from it. The failure names where it went."""
+        pipeline = worker.Pipeline(self.conf)
+        failures = []
+        pipeline.failed.connect(failures.append)
+        with mock.patch.object(api, "transcribe",
+                               side_effect=api.ApiError("no credit")):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        self.assertFalse(os.path.exists(self.wav))
+        kept = list(cfg.RECORDINGS_DIR.iterdir())
+        self.assertEqual(len(kept), 1)
+        self.assertIn("no credit", failures[0])
+        self.assertIn(str(kept[0]), failures[0])
+
+    def test_a_run_nobody_wanted_keeps_nothing(self):
+        """Silence and a stock phrase are not failures worth an audio file."""
+        self.run_chain(rms=[0.00001] * 60)
+        self.assertFalse(cfg.RECORDINGS_DIR.exists())
+
     def test_an_unexpected_error_is_reported_rather_than_swallowed(self):
         pipeline = worker.Pipeline(self.conf)
         failures = []

@@ -126,6 +126,7 @@ TR = {
 
     # --- audio / paste errors -----------------------------------------
     "Could not start recording: {error}": "Kayıt başlatılamadı: {error}",
+    "The recording is kept: {path}": "Kayıt saklandı: {path}",
     "Could not keep the recording: {error}. The audio is at {path}":
         "Kayıt yerine taşınamadı: {error}. Ses şurada duruyor: {path}",
     "Could not save the recording: {error}": "Kayıt kaydedilemedi: {error}",

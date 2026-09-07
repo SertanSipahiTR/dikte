@@ -72,6 +72,12 @@ follows [Semantic Versioning](https://semver.org/).
   begins. The new release is unpacked beside it and replaces it only once
   it is whole; a download that drops or a checksum that does not match
   leaves the copy that was running.
+- A dictation whose paste failed is in the history all the same: the text
+  is written there before the clipboard is touched, and the History tab
+  can copy it from there. A dictation that failed before it had a text -
+  the transcription refused, the agent gone - keeps its recording whatever
+  the keep-audio setting says, and the failure names where it is, so the
+  File tab can try again from it.
 
 ## [1.1.0] — 2026-09-04
 
