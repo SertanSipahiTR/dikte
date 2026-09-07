@@ -78,6 +78,10 @@ follows [Semantic Versioning](https://semver.org/).
   the transcription refused, the agent gone - keeps its recording whatever
   the keep-audio setting says, and the failure names where it is, so the
   File tab can try again from it.
+- A local whisper on Windows on ARM installs: whisper.cpp publishes no arm64
+  build for Windows, and asking the release for one found nothing. The x64
+  build is taken on every Windows machine, and runs emulated on ARM; llama's
+  arm64 CPU build is still its own, with no Vulkan one asked for.
 
 ## [1.1.0] — 2026-09-04
 

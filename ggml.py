@@ -270,13 +270,20 @@ def _wanted_assets_windows(program):
     What is taken is the OpenBLAS build, which transcribes about half again
     as fast on the same processor and asks nothing of the machine for it,
     with the plain one behind it.
+
+    x64 whatever this machine is, for whisper: whisper.cpp publishes no
+    arm64 build for Windows, and asking for one found nothing and said the
+    release had no build for this machine. A Snapdragon runs the x64 one
+    emulated, slow but the only local option there is. llama.cpp does
+    publish an arm64 CPU build, and no Vulkan one, so the loader on such a
+    machine is not asked about.
     """
     arch = _arch()
     if program is LLAMA:
-        if _has_vulkan():
-            return (f"bin-win-vulkan-{arch}.zip", f"bin-win-cpu-{arch}.zip")
+        if _has_vulkan() and arch == "x64":
+            return ("bin-win-vulkan-x64.zip", "bin-win-cpu-x64.zip")
         return (f"bin-win-cpu-{arch}.zip",)
-    return (f"whisper-blas-bin-{arch}.zip", f"whisper-bin-{arch}.zip")
+    return ("whisper-blas-bin-x64.zip", "whisper-bin-x64.zip")
 
 
 def _wanted_assets(program):

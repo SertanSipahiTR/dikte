@@ -406,6 +406,23 @@ class WindowsAssets(Local):
         self.assertEqual(ggml._wanted_assets_windows(ggml.LLAMA),
                          ("bin-win-cpu-x64.zip",))
 
+    def test_whisper_is_the_x64_build_on_an_arm_machine_too(self):
+        """whisper.cpp publishes no arm64 build for Windows. Asking the
+        release for one found nothing and said the release had no build for
+        this machine; a Snapdragon runs the x64 one emulated, slow but the
+        only local option there is."""
+        self.patch_attr(ggml, "_arch", lambda: "arm64")
+        self.assertEqual(ggml._wanted_assets_windows(ggml.WHISPER),
+                         ("whisper-blas-bin-x64.zip", "whisper-bin-x64.zip"))
+
+    def test_llama_on_an_arm_machine_takes_its_own_cpu_build_and_no_vulkan(self):
+        """llama.cpp does publish an arm64 CPU build for Windows, and no
+        Vulkan one; a loader on the machine must not have it asked for."""
+        self.patch_attr(ggml, "_arch", lambda: "arm64")
+        self.patch_attr(ggml, "_has_vulkan", lambda: True)
+        self.assertEqual(ggml._wanted_assets_windows(ggml.LLAMA),
+                         ("bin-win-cpu-arm64.zip",))
+
     def test_whisper_takes_the_blas_build_and_falls_back_to_the_plain_one(self):
         """whisper.cpp publishes no Vulkan build for Windows, so the graphics
         card is not on offer, but it does publish one linked against OpenBLAS
