@@ -14,12 +14,9 @@ import api
 import ggml
 import hotkey
 import i18n
+import paths
 import spawn
 from i18n import t
-
-
-def _xdg(var, default):
-    return pathlib.Path(os.environ.get(var) or os.path.expanduser(default))
 
 
 def _restrict_posix(path):
@@ -77,9 +74,9 @@ def make_private_dir(path):
         os.chmod(path, 0o700)
 
 
-CONFIG_DIR = _xdg("XDG_CONFIG_HOME", "~/.config") / "dikte"
+CONFIG_DIR = paths.CONFIG_DIR
 CONFIG_FILE = CONFIG_DIR / "config.json"
-DATA_DIR = _xdg("XDG_DATA_HOME", "~/.local/share") / "dikte"
+DATA_DIR = paths.DATA_DIR
 HISTORY_FILE = DATA_DIR / "history.jsonl"
 RECORDINGS_DIR = DATA_DIR / "recordings"
 MEETINGS_DIR = DATA_DIR / "meetings"

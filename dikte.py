@@ -42,6 +42,7 @@ import hub  # noqa: E402
 import i18n  # noqa: E402
 import ipc  # noqa: E402
 import meeting  # noqa: E402
+import paths  # noqa: E402
 import trayicon  # noqa: E402
 import vad  # noqa: E402
 from i18n import t  # noqa: E402
@@ -1235,6 +1236,9 @@ def _clock(seconds):
 
 
 def main():
+    # Before anything is read: what an earlier Dikte left in the old places
+    # on Windows is moved to where this one reads, once.
+    paths.migrate()
     argv = sys.argv[1:]
     # Anything typed at a terminal is the command line's business, including
     # --help and the verbs that only need a message sent. It comes back here

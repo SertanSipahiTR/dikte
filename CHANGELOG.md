@@ -8,6 +8,13 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
+- On Windows the settings live under `%APPDATA%\Dikte` and the models, the
+  history, the meetings and the recordings under `%LOCALAPPDATA%\Dikte`, the
+  two places Windows keeps such things, apart on purpose: settings roam with
+  the account, and the models are what a roaming profile must not carry. An
+  earlier Dikte's `~\.config\dikte`, `~\.local\share\dikte` and
+  `~\.cache\dikte` are moved there the first time this one starts. Linux
+  is unchanged.
 - The rules of the three runs - which state each is in, which of the two
   holds the microphone, which request waits on what - are one small object
   of their own now, `runstate.py`, with nothing of the interface in it. The

@@ -49,8 +49,11 @@ python build_windows.py --shortcut    # dist\Dikte\Dikte.exe, on the Start Menu
 The shortcuts are `Ctrl+J` and `Ctrl+Alt+J` there, registered with the
 operating system when Dikte starts, so nothing below about logging out
 applies; the clipboard and the paste key are the operating system's own, and
-a meeting records the speakers themselves. Everything lands under
-`~\.local\share\dikte` and `~\.config\dikte`, readable by your account alone.
+a meeting records the speakers themselves. The settings live under
+`%APPDATA%\Dikte`, and the models, the history, the meetings and the
+recordings under `%LOCALAPPDATA%\Dikte`, readable by your account alone; an
+earlier Dikte's `~\.config\dikte` and `~\.local\share\dikte` are moved
+there the first time this one starts.
 
 `install.sh` adds the `dikte` command, a menu entry, an autostart entry and the
 two global shortcuts, whose keys are its two arguments. `./update.sh` pulls and
@@ -68,7 +71,8 @@ Claude Code or Codex when either is installed, on Google AI Studio with the
 Google key speech to text already uses, or on Z.ai, on the OpenAI-compatible
 endpoint a GLM coding plan key opens. The keys fall back to `OPENAI_API_KEY`,
 `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY`, `ELEVENLABS_API_KEY`
-and `ZAI_API_KEY`, and are stored in `~/.config/dikte/config.json`, mode 600. Beside it in the same directory a
+and `ZAI_API_KEY`, and are stored in `~/.config/dikte/config.json`
+(`%APPDATA%\Dikte\config.json` on Windows), mode 600. Beside it in the same directory a
 `config.json.bak` holds the previous save — a key you removed or replaced is
 left out of it — and a `config.json.corrupt` the last settings that could not
 be read. Cleanup can be switched off, in which
@@ -152,7 +156,8 @@ running.
   interleaved into one timestamped transcript, and a second model, configured
   under Settings → Meeting along with its own instruction, turns that into
   minutes: decisions, action items, open questions. They land in
-  `~/.local/share/dikte/meetings` and in Settings → Minutes. A run that fails
+  `~/.local/share/dikte/meetings` (`%LOCALAPPDATA%\Dikte\meetings` on
+  Windows) and in Settings → Minutes. A run that fails
   keeps its recording, and a retry resumes from the transcript it already paid
   for.
 - **Audio and video files** run through the same models under Settings → Audio
@@ -180,6 +185,7 @@ runstate.py       the three runs' states, the microphone's owner, who waits on w
 cli.py            the command line: every verb, and what it answers with
 ipc.py            one request and one reply over the local socket, or named pipe
 config.py         the settings, the history and the meeting index on disk
+paths.py          where those live on each system, and the move from where they were
 audio.py          PCM capture: pw-record or ffmpeg for dictation, ffmpeg and the speakers for a meeting
 meeting.py        channel split, speaker labelling, cleanup, minutes
 assistant.py      running a dictation through Claude Code, Codex or OpenRouter

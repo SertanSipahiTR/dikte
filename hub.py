@@ -18,13 +18,12 @@ knows two websites and nothing about dictation.
 
 import collections
 import json
-import os
-import pathlib
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import paths
 from i18n import t
 
 GITHUB_API = "https://api.github.com"
@@ -40,8 +39,7 @@ HF_FILES = "https://huggingface.co"
 VERSION = "1.1.0"
 USER_AGENT = f"dikte/{VERSION} (+https://github.com/yusufipk/dikte)"
 
-CACHE_DIR = (pathlib.Path(os.environ.get("XDG_CACHE_HOME")
-                          or os.path.expanduser("~/.cache")) / "dikte")
+CACHE_DIR = paths.CACHE_DIR
 # Long enough that opening the settings window twice in an evening asks nobody
 # anything, short enough that a model published this morning is offered today.
 CACHE_TTL = 6 * 3600

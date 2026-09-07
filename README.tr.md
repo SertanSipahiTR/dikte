@@ -49,8 +49,10 @@ python build_windows.py --shortcut    # dist\Dikte\Dikte.exe, Başlat menüsünd
 Kısayollar orada `Ctrl+J` ve `Ctrl+Alt+J`; Dikte açılırken işletim sistemine
 kaydedilir, yani aşağıdaki oturum kapatma notu Windows için geçerli değil.
 Pano ve yapıştırma tuşu işletim sisteminin kendisininki, toplantı hoparlörün
-kendisini kaydeder. Her şey `~\.local\share\dikte` ve `~\.config\dikte`
-altına iner, yalnız senin hesabının okuyabileceği şekilde.
+kendisini kaydeder. Ayarlar `%APPDATA%\Dikte` altında; modeller, geçmiş,
+toplantılar ve kayıtlar `%LOCALAPPDATA%\Dikte` altında, yalnız senin hesabının
+okuyabileceği şekilde. Eski bir Dikte'nin `~\.config\dikte` ve
+`~\.local\share\dikte` dizinleri bu sürümün ilk açılışında oraya taşınır.
 
 `install.sh` `dikte` komutunu, menü girdisini, oturum açılışında otomatik
 başlatmayı ve iki global kısayolu kurar; tuşları da iki argümanı. `./update.sh`
@@ -72,7 +74,7 @@ planı anahtarının açtığı OpenAI-uyumlu uç nokta üzerinden Z.ai'de.
 Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY`,
 `OPENROUTER_API_KEY`, `GOOGLE_API_KEY`, `ELEVENLABS_API_KEY` ve
 `ZAI_API_KEY` kullanılır; anahtarlar `~/.config/dikte/config.json`
-içinde, izinler 600. Yanında, aynı dizinde, `config.json.bak` bir önceki
+(Windows'ta `%APPDATA%\Dikte\config.json`) içinde, izinler 600. Yanında, aynı dizinde, `config.json.bak` bir önceki
 kaydı tutar — kaldırdığın ya da değiştirdiğin anahtar ona yazılmaz — ve
 `config.json.corrupt` okunamayan son ayarları. Temizlemeyi tamamen
 kapatabilirsin, o zaman ham transkript
@@ -153,7 +155,8 @@ olmasını ister.
   ayrı ayrı yazıya çevrilip tek bir zaman damgalı transkriptte birleştirilir,
   ardından Ayarlar → Toplantı sekmesinden seçtiğin ikinci bir model kendi
   talimatıyla bunu tutanağa çevirir: kararlar, aksiyonlar, açık sorular. Sonuç
-  `~/.local/share/dikte/meetings` altına ve Ayarlar → Tutanaklar sekmesine
+  `~/.local/share/dikte/meetings` (Windows'ta `%LOCALAPPDATA%\Dikte\meetings`)
+  altına ve Ayarlar → Tutanaklar sekmesine
   düşer. Yarıda kalan bir işlem ses kaydını saklar, yeniden denemede parası
   ödenmiş transkriptin üstünden devam eder.
 - **Ses ve video dosyaları** Ayarlar → Ses dosyası sekmesinde aynı modellerden
@@ -182,6 +185,7 @@ runstate.py       üç koşunun durumu, mikrofonun sahibi, kimin neyi beklediği
 cli.py            komut satırı: bütün fiiller ve verdikleri cevap
 ipc.py            yerel sokette ya da adlandırılmış boruda bir istek, bir cevap
 config.py         diskteki ayarlar, geçmiş ve toplantı dizini
+paths.py          bunların her sistemde nerede durduğu, eski yerden taşınma
 audio.py          PCM kaydı: diktede pw-record ya da ffmpeg, toplantıda ffmpeg ve hoparlör
 meeting.py        kanal ayırma, konuşmacı etiketi, temizleme, tutanak
 assistant.py      dikteyi Claude Code, Codex ya da OpenRouter'dan geçirme
