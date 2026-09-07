@@ -298,6 +298,28 @@ class InstallProgram(Local):
         self.install(RELEASE_ASSET)
         self.assertFalse(old.exists())
 
+    def test_a_download_that_fails_leaves_the_working_copy_alone(self):
+        """The version's directory was emptied before the download began.
+        Installing the same release again - the button says Update, the
+        network drops or the checksum does not match - took the working
+        program with it and left nothing to run."""
+        path, _ = self.install(RELEASE_ASSET)
+        with serving(self.release(RELEASE_ASSET), self.archive), \
+                mock.patch.object(ggml, "download",
+                                  side_effect=ggml.LocalError("offline")), \
+                self.assertRaises(ggml.LocalError):
+            ggml.install_program(ggml.WHISPER)
+        self.assertTrue(os.path.isfile(path))
+        self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
+
+    def test_an_archive_that_will_not_unpack_leaves_the_working_copy_alone(self):
+        path, _ = self.install(RELEASE_ASSET)
+        with serving(self.release(RELEASE_ASSET, archive=b"not an archive"),
+                     b"not an archive"), \
+                self.assertRaises(ggml.LocalError):
+            ggml.install_program(ggml.WHISPER)
+        self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
+
     def test_an_archive_without_the_binary_is_refused(self):
         empty = RELEASE_ARCHIVE({"README": b"nothing here"})
         with self.assertRaises(ggml.LocalError) as caught:

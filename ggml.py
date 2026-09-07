@@ -487,16 +487,30 @@ def install_program(program, tag="", on_progress=None, should_stop=None,
                            repo=program.repo, tag=tag))
 
     into = BIN_DIR / program.name / tag
-    shutil.rmtree(into, ignore_errors=True)
+    # Unpacked beside the working copy, which stays what it is until the new
+    # one is whole and has its binary: the version's directory used to be
+    # emptied before the download began, so installing the same release
+    # again - the button says Update, the network drops or the checksum does
+    # not match - took the working program with it and left nothing to run.
+    staging = into.with_name(tag + ".part")
+    shutil.rmtree(staging, ignore_errors=True)
     archive = BIN_DIR / program.name / item.name
     try:
         if not download(item, archive, on_progress, should_stop):
             return ""
-        _extract(archive, into)
-        binary = _find_binary(into, program.binary)
-        if binary is None:
+        _extract(archive, staging)
+        found = _find_binary(staging, program.binary)
+        if found is None:
             raise LocalError(t("{name} was not in the download.",
                                name=program.binary))
+        binary = into / found.relative_to(staging)
+        # The copy being replaced may be running; a file in use cannot be
+        # replaced on Windows, and a server left running would be the old one.
+        for server in SERVERS:
+            if server.program is program:
+                server.stop()
+        shutil.rmtree(into, ignore_errors=True)
+        os.replace(staging, into)
         binary.chmod(binary.stat().st_mode | 0o111)
         _install_record(program).write_text(
             json.dumps({"tag": tag, "binary": str(binary)}), encoding="utf-8")
@@ -508,6 +522,7 @@ def install_program(program, tag="", on_progress=None, should_stop=None,
             archive.unlink(missing_ok=True)
         except OSError:
             pass
+        shutil.rmtree(staging, ignore_errors=True)
     _drop_old_versions(program, keep=tag)
     return str(binary)
 

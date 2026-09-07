@@ -67,6 +67,11 @@ follows [Semantic Versioning](https://semver.org/).
   meeting marked done while the Minutes tab deleted another keeps its
   mark: one lock holds the history and the meeting list across every read
   and write in the application.
+- Installing a local engine again - Update, or the same release after a
+  failed try - no longer deletes the working copy before the download
+  begins. The new release is unpacked beside it and replaces it only once
+  it is whole; a download that drops or a checksum that does not match
+  leaves the copy that was running.
 
 ## [1.1.0] — 2026-09-04
 
