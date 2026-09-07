@@ -25,6 +25,7 @@ from unittest import mock
 import assistant
 import config as cfg
 import ggml
+import hub
 import i18n
 
 # What the application is, rather than what it does: PipeWire, wl-clipboard,
@@ -102,6 +103,9 @@ class DikteTest(unittest.TestCase):
         self.patch_attr(ggml, "DATA_DIR", self.path("data", "ggml"))
         self.patch_attr(ggml, "BIN_DIR", self.path("data", "ggml", "bin"))
         self.patch_attr(ggml, "MODELS_DIR", self.path("data", "ggml", "models"))
+        # And the release listings hub caches, which tests that ask a faked
+        # GitHub or Hugging Face would otherwise write into the real one.
+        self.patch_attr(hub, "CACHE_DIR", self.path("cache", "dikte"))
 
         # A process per protected file on Windows, a third of a second each,
         # paid by every test that saves a config or writes a history: the

@@ -101,8 +101,11 @@ class Migrating(unittest.TestCase):
         self.assertFalse((self.home / ".local" / "share" / "dikte").exists())
         self.assertEqual(paths.migrate("win32", home=self.home), [])
 
-    def test_a_place_already_taken_is_left_alone_and_said(self):
+    def test_a_file_already_there_is_left_alone_and_said_and_the_rest_moves(self):
+        """Whichever Dikte wrote the new one is the one whose file is read
+        now; the old one stays where it can be looked at."""
         self.old(".config", "dikte", "config.json")
+        self.old(".config", "dikte", "config.json.bak")
         taken = self.root / "roaming" / "Dikte" / "config.json"
         taken.parent.mkdir(parents=True)
         taken.write_text("newer", encoding="utf-8")
@@ -112,7 +115,24 @@ class Migrating(unittest.TestCase):
         self.assertEqual(moved, [])
         self.assertEqual(taken.read_text(encoding="utf-8"), "newer")
         self.assertTrue((self.home / ".config" / "dikte" / "config.json").exists())
-        self.assertIn("dikte", stderr.getvalue())
+        self.assertTrue((self.root / "roaming" / "Dikte" / "config.json.bak").exists())
+        self.assertIn("config.json", stderr.getvalue())
+
+    def test_a_new_directory_holding_only_the_cache_takes_the_rest(self):
+        """The cache sits inside the data directory, and one written before
+        the move was asked for kept the models from ever moving: the data
+        directory was there, so it was taken for the new Dikte's own."""
+        self.old(".local", "share", "dikte", "models", "ggml-base.bin")
+        self.old(".local", "share", "dikte", "history.jsonl")
+        early = self.root / "local" / "Dikte" / "cache" / "releases.json"
+        early.parent.mkdir(parents=True)
+        early.write_text("x", encoding="utf-8")
+        moved = paths.migrate("win32", home=self.home)
+        self.assertIn((self.home / ".local" / "share" / "dikte",
+                       self.root / "local" / "Dikte"), moved)
+        self.assertTrue((self.root / "local" / "Dikte" / "models" / "ggml-base.bin").exists())
+        self.assertTrue((self.root / "local" / "Dikte" / "history.jsonl").exists())
+        self.assertFalse((self.home / ".local" / "share" / "dikte").exists())
 
     def test_nothing_to_move_is_nothing_moved(self):
         self.assertEqual(paths.migrate("win32", home=self.home), [])

@@ -53,32 +53,59 @@ def former(platform=None, home=None):
             home / ".cache" / "dikte")
 
 
+def _move_into(old, new):
+    """Everything in `old` into `new`, entry by entry. Whether all of it went.
+
+    Entry by entry rather than the directory whole, because the new place
+    may already be there with something in it: the cache sits inside the
+    data directory, and a cache written before the move is asked for would
+    otherwise have kept the models from ever moving. A name already taken
+    on the new side stays where it was, and is said on stderr; so is a move
+    that fails. The old directory goes once it is empty.
+    """
+    new.mkdir(parents=True, exist_ok=True)
+    left = False
+    for child in sorted(old.iterdir()):
+        target = new / child.name
+        if target.exists():
+            print(f"dikte: {child} is still there, but {target} is what is read now",
+                  file=sys.stderr)
+            left = True
+            continue
+        try:
+            # A move rather than a rename: a roaming AppData can be a
+            # directory on another volume, redirected by the domain.
+            shutil.move(str(child), str(target))
+        except OSError as exc:
+            print(f"dikte: could not move {child} to {target}: {exc}", file=sys.stderr)
+            left = True
+    if not left:
+        try:
+            old.rmdir()
+        except OSError:
+            pass
+    return not left
+
+
 def migrate(platform=None, home=None):
     """Move what an earlier Dikte left in the old places to the new ones.
 
-    The moves made, as (old, new) pairs. A new place already taken is left
-    as it is and the old one is left where it was, said on stderr: whichever
-    Dikte wrote the new one is the one whose files are read now. A move that
-    fails is said the same way and skipped.
+    The (old, new) pairs that moved whole. Run before anything is read, on
+    every start: a start that finds nothing in the old places costs three
+    directory checks.
     """
     moved = []
     current = (*directories(platform), cache_dir(platform))
     for old, new in zip(former(platform, home), current):
         if not old.is_dir() or old == new:
             continue
-        if new.exists():
-            print(f"dikte: {old} is still there, but {new} is what is read now",
-                  file=sys.stderr)
-            continue
         try:
-            new.parent.mkdir(parents=True, exist_ok=True)
-            # A move rather than a rename: a roaming AppData can be a
-            # directory on another volume, redirected by the domain.
-            shutil.move(str(old), str(new))
+            whole = _move_into(old, new)
         except OSError as exc:
             print(f"dikte: could not move {old} to {new}: {exc}", file=sys.stderr)
             continue
-        moved.append((old, new))
+        if whole:
+            moved.append((old, new))
     return moved
 
 
