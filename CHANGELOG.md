@@ -62,6 +62,11 @@ follows [Semantic Versioning](https://semver.org/).
   Only the shim npm installs was ended before: the program went on working
   on a question nobody was waiting for, and the stop itself came back only
   once it had finished.
+- A dictation appended to the history while the History tab was deleting
+  another is no longer written over by the rows read before it, and a
+  meeting marked done while the Minutes tab deleted another keeps its
+  mark: one lock holds the history and the meeting list across every read
+  and write in the application.
 
 ## [1.1.0] — 2026-09-04
 

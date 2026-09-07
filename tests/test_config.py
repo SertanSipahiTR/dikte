@@ -10,6 +10,7 @@ import getpass
 import json
 import os
 import subprocess
+import threading
 import unittest
 from unittest import mock
 
@@ -698,6 +699,35 @@ class History(DikteTest):
         cfg.trim_history(0)
         self.assertEqual(len(cfg.read_history()), 4)
 
+    def test_a_dictation_appended_while_a_delete_is_writing_is_kept(self):
+        """The window deletes by reading the file, dropping the rows and
+        writing the rest back, on its own thread; the worker appends on
+        another. An append that landed between the read and the write was
+        written over by the rows read before it: a dictation gone from the
+        history seconds after it was pasted."""
+        cfg.append_history(self.entry("old"))
+        writing, go = threading.Event(), threading.Event()
+        real = cfg._write_history
+
+        def slow(lines):
+            writing.set()
+            go.wait(5)
+            real(lines)
+
+        with mock.patch.object(cfg, "_write_history", slow):
+            deleter = threading.Thread(
+                target=cfg.delete_history, args=([self.entry("old")],))
+            deleter.start()
+            self.assertTrue(writing.wait(5))
+            appender = threading.Thread(
+                target=cfg.append_history, args=(self.entry("new"),))
+            appender.start()
+            appender.join(0.3)
+            go.set()
+            deleter.join(5)
+            appender.join(5)
+        self.assertEqual([row["text"] for row in cfg.read_history()], ["new"])
+
     def test_trimming_a_file_that_is_already_short_enough(self):
         cfg.append_history(self.entry("only one"))
         cfg.trim_history(200)
@@ -760,6 +790,36 @@ class Meetings(DikteTest):
         rows = cfg.read_meetings()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["status"], "done")
+
+    def test_a_row_updated_while_another_is_deleted_keeps_its_update(self):
+        """The pipeline updates the meeting it is writing up from its
+        thread while the Minutes tab deletes another one from the
+        interface's: the delete wrote back the rows it had read, and the
+        update between the two was gone - a meeting marked done that the
+        list still called failed."""
+        cfg.save_meeting(self.entry("a"))
+        cfg.save_meeting(self.entry("b"))
+        writing, go = threading.Event(), threading.Event()
+        real = cfg._write_meetings
+
+        def slow(rows):
+            writing.set()
+            go.wait(5)
+            real(rows)
+
+        with mock.patch.object(cfg, "_write_meetings", slow):
+            deleter = threading.Thread(target=cfg.delete_meetings, args=(["b"],))
+            deleter.start()
+            self.assertTrue(writing.wait(5))
+            updater = threading.Thread(
+                target=cfg.update_meeting, args=("a",), kwargs={"status": "done"})
+            updater.start()
+            updater.join(0.3)
+            go.set()
+            deleter.join(5)
+            updater.join(5)
+        self.assertEqual([(row["base"], row["status"]) for row in cfg.read_meetings()],
+                         [("a", "done")])
 
     @linux_only
     def test_the_index_is_readable_by_nobody_else(self):

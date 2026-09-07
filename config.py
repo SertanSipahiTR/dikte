@@ -8,6 +8,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 
 import api
 import ggml
@@ -960,6 +961,26 @@ def default_assistant_prompt():
     return ASSISTANT_PROMPT_TR if i18n.language() == "tr" else ASSISTANT_PROMPT_EN
 
 
+# The history and the meeting list are each read, changed and written back
+# whole, from more than one thread: the worker appends a dictation while the
+# window deletes one, the pipeline marks a meeting done while the Minutes tab
+# deletes another. A write that began from rows read before the other's write
+# put the file back the way it was read, and what landed between was gone.
+# One lock over every read and every write; re-entrant, because a delete
+# reads under it. Another process (the command line) is not held by it.
+_FILES_LOCK = threading.RLock()
+
+
+def _locked(fn):
+    def held(*args, **kwargs):
+        with _FILES_LOCK:
+            return fn(*args, **kwargs)
+    held.__name__ = fn.__name__
+    held.__doc__ = fn.__doc__
+    return held
+
+
+@_locked
 def append_history(entry):
     make_private_dir(DATA_DIR)
     # Every sentence ever dictated ends up in here, so it is kept to the
@@ -976,6 +997,7 @@ def append_history(entry):
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+@_locked
 def read_history(limit=None):
     """Newest last. A limit of None (or 0) reads the whole file."""
     try:
@@ -1008,6 +1030,7 @@ def _write_history(lines):
     tmp.replace(HISTORY_FILE)
 
 
+@_locked
 def trim_history(limit):
     """Drop the oldest entries once the file passes `limit` rows. 0 means keep all."""
     if not limit or limit < 0:
@@ -1026,6 +1049,7 @@ def _row_key(row):
     return json.dumps(row, ensure_ascii=False, sort_keys=True)
 
 
+@_locked
 def delete_history(rows):
     """Remove the given entries, matched on their whole content rather than on a
     line number: the worker may have appended a new one since the list was read."""
@@ -1037,6 +1061,7 @@ def delete_history(rows):
     _write_history(kept)
 
 
+@_locked
 def clear_history():
     HISTORY_FILE.unlink(missing_ok=True)
 
@@ -1052,6 +1077,7 @@ def meeting_paths(base):
     return MEETINGS_DIR / f"{base}.md", MEETINGS_DIR / f"{base}.wav"
 
 
+@_locked
 def read_meetings():
     """Newest last."""
     try:
@@ -1083,6 +1109,7 @@ def _write_meetings(rows):
     tmp.replace(MEETINGS_FILE)
 
 
+@_locked
 def save_meeting(entry):
     """Insert the row, or replace the one with the same base."""
     rows = read_meetings()
@@ -1095,6 +1122,7 @@ def save_meeting(entry):
     _write_meetings(rows)
 
 
+@_locked
 def update_meeting(base, **changes):
     """Patch one row and hand it back, or None when it is gone."""
     rows = read_meetings()
@@ -1106,6 +1134,7 @@ def update_meeting(base, **changes):
     return None
 
 
+@_locked
 def delete_meetings(bases):
     """Drop the rows and the files they point at."""
     doomed = set(bases)
