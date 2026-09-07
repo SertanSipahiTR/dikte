@@ -64,6 +64,7 @@ class TheLocalModel(DikteTest):
         seen = []
         server = mock.Mock()
         server.serve.return_value = "http://127.0.0.1:1/v1"
+        server.settings.return_value = {"context": 0}
         server.holding = False
 
         @contextlib.contextmanager
@@ -468,6 +469,42 @@ class Here(DikteTest):
         with fake_urlopen(chat_reply("Done.")) as calls:
             cleanup.run("uh, done", self.conf, "the rules")
         self.assertEqual(sent_json(calls[0])["max_tokens"], 512)
+
+    def test_a_model_told_to_think_is_given_room_to_think_in(self):
+        """llama.cpp counts the thinking towards max_tokens along with the
+        answer it precedes, so a ceiling sized for the answer alone left a
+        model that thinks nothing to answer with: the reply came back
+        empty, all of it thinking."""
+        self.conf["local_llm_reasoning"] = "low"
+        with fake_urlopen(chat_reply("Done.")) as calls:
+            cleanup.run("uh, done", self.conf, "the rules")
+        self.assertEqual(sent_json(calls[0])["max_tokens"], 512 + 512)
+
+    def test_the_rungs_double_and_the_models_own_default_is_the_middle(self):
+        self.assertEqual(api.local_ceiling("x" * 100, "minimal"), 512 + 256)
+        self.assertEqual(api.local_ceiling("x" * 100, "medium"), 512 + 1024)
+        self.assertEqual(api.local_ceiling("x" * 100, "max"), 512 + 8192)
+        self.assertEqual(api.local_ceiling("x" * 100, ""), 512 + 1024)
+        self.assertEqual(api.local_ceiling("x" * 100, "none"), 512)
+
+    def test_the_ceiling_stays_below_what_the_context_leaves(self):
+        """The whole context is the real limit whatever is asked for: a
+        ceiling above it is not a ceiling, because the runaway it exists to
+        stop would run to the end of the context instead."""
+        prompt, text = "p" * 1000, "t" * 3000
+        # 2048 of context less (4000 characters / 2) of prompt and text.
+        self.assertEqual(api.local_ceiling(text, "none", 2048, prompt), 256)
+        self.assertEqual(api.local_ceiling(text, "none", 6000, prompt), 3000)
+        self.assertEqual(api.local_ceiling(text, "none", 0, prompt), 3000)
+
+    def test_the_server_s_context_is_what_the_ceiling_is_measured_against(self):
+        self.conf["local_llm_reasoning"] = "none"
+        with mock.patch.object(ggml.llm, "settings",
+                               return_value={"context": 1024}), \
+                fake_urlopen(chat_reply("Done.")) as calls:
+            cleanup.run("x" * 3000, self.conf, "the rules")
+        # 1024 less (3009 characters / 2) is under the floor: the floor.
+        self.assertEqual(sent_json(calls[0])["max_tokens"], 256)
 
     def test_a_reply_that_was_all_thinking_names_the_setting_that_fixes_it(self):
         reply = {"choices": [{"message": {"content": "", "reasoning": "hmm"}}]}

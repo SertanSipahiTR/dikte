@@ -64,6 +64,11 @@ follows [Semantic Versioning](https://semver.org/).
   what a Save merges. The tabs look and save exactly as they did.
 
 ### Fixed
+- A local cleanup model told to think is given room to think in: llama.cpp
+  counts the thinking towards the reply's ceiling along with the answer, so
+  a ceiling sized for the answer alone came back empty, all of it thinking.
+  The room follows the effort chosen, and the ceiling stays below what the
+  server's context leaves.
 - A `dikte record --wait` (or `ask --wait`, `meeting --wait`) whose
   terminal closed before its run was over no longer leaves everyone else
   waiting on the same run without an answer. Qt frees the socket of a

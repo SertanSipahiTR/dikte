@@ -715,7 +715,22 @@ def _thinking(payload, provider, reasoning):
         payload["reasoning"] = {"effort": reasoning, "exclude": True}
 
 
-def local_ceiling(text):
+# How many tokens of thinking a local model is given, by rung of the effort
+# ladder. llama.cpp counts the thinking towards max_tokens along with the
+# answer it precedes, so a ceiling sized for the answer alone leaves a model
+# that thinks nothing to answer with. The rungs double, starting where a small
+# model lands when it barely thinks at all: cleanup is punctuation, and locally
+# every one of these tokens is also a second of somebody standing in front of
+# the screen, so the low rungs are the ones meant to be used.
+THINKING_ROOM = {
+    "minimal": 256, "low": 512, "medium": 1024,
+    "high": 2048, "xhigh": 4096, "max": 8192,
+}
+# An empty level is the model's own default, and a model trained to think will.
+DEFAULT_THINKING_ROOM = THINKING_ROOM["medium"]
+
+
+def local_ceiling(text, reasoning="", context=0, prompt=""):
     """How much of a reply is worth waiting for from a model on this machine.
 
     Cleanup gives back what it was given, near enough, so a reply several times
@@ -724,8 +739,30 @@ def local_ceiling(text):
     context is full, and every one of those tokens is a second of somebody
     waiting. A hosted model is left alone: there the same runaway is rare, and
     a ceiling would cut the minutes short instead.
+
+    The answer's share is the transcript's length in characters spent as a
+    budget in tokens, so what it really allows is two to four times the
+    transcript depending on how well the language tokenises. Thinking is added
+    on top of that share rather than taken out of it: sharing one budget is
+    what makes turning thinking up quietly cost the answer, and on a short
+    dictation the 512 floor is the whole budget, so the answer is what goes
+    missing first.
+
+    `context` is what the server was started with, and the whole of it is the
+    real limit whatever is asked for here: a ceiling above it is not a ceiling,
+    because the runaway it exists to stop would run to the end of the context
+    instead. So the ceiling is held below what the prompt leaves. Two
+    characters to the token is under any tokeniser's rate for natural
+    language, Turkish included, which makes the reserve an over-estimate rather
+    than a promise of room that is not there.
     """
-    return max(512, len(text))
+    answer = max(512, len(text))
+    if reasoning != "none":
+        answer += THINKING_ROOM.get(reasoning, DEFAULT_THINKING_ROOM)
+    context = int(context or 0)
+    if not context:
+        return answer
+    return max(256, min(answer, context - (len(prompt) + len(text)) // 2))
 
 
 def fence(text):
@@ -780,7 +817,7 @@ def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
 
 def cleanup(text, api_key, model, system_prompt, reasoning="",
             base_url=OPENROUTER_URL, timeout=180, provider="openrouter",
-            service="OpenRouter", aborter=None):
+            service="OpenRouter", aborter=None, context=0):
     if not api_key and provider != "local-llm":
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=service))
@@ -807,7 +844,8 @@ def cleanup(text, api_key, model, system_prompt, reasoning="",
         ],
     }
     if provider == "local-llm":
-        payload["max_tokens"] = local_ceiling(text)
+        payload["max_tokens"] = local_ceiling(text, reasoning, context,
+                                              system_prompt)
     _thinking(payload, provider, reasoning)
     try:
         data = _request(

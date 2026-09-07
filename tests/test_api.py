@@ -811,6 +811,9 @@ class FakeServer:
     def error(self):
         return self.log
 
+    def settings(self):
+        return {"context": 0}
+
     holding = False
 
     @contextlib.contextmanager
