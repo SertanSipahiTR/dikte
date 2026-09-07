@@ -323,6 +323,7 @@ class ApiTab(Tab):
         self._shown_provider = ""
         select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
+        self._fetch_lists()
         self.local_gpu.setChecked(conf["local_gpu"])
         self.local_preload.setChecked(conf["local_preload"])
         self.local_threads.setValue(int(conf["local_threads"]))
@@ -419,6 +420,24 @@ class ApiTab(Tab):
         self.transcribe_model.addItems(TRANSCRIBE_MODELS[provider])
         self.transcribe_model.setCurrentText(self._models[provider])
         self.transcribe_status.setText("")
+
+    def _fetch_lists(self):
+        """Every model list whose key is here, fetched without being asked.
+
+        The buttons stay, for a list gone stale, but a window that opened
+        with empty boxes and a Fetch button each was a window asking the
+        person to do the fetching. A provider without a key is left alone:
+        its list would only come back as the missing key.
+        """
+        provider = self.transcribe_provider.currentData() or "openai"
+        if provider != "local" and self._typed_key(provider)[0]:
+            self._load_transcribe_models()
+        if self.conf.openrouter_key():
+            self._load_models()
+        if self.conf.google_key():
+            self._load_google_models()
+        if self.conf.zai_key():
+            self._load_zai_models()
 
     def _load_transcribe_models(self):
         """The model list of whichever provider is selected."""

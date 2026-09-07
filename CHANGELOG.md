@@ -30,6 +30,9 @@ follows [Semantic Versioning](https://semver.org/).
   sign-in you can untick. `README.windows.md` says the rest.
 
 ### Changed
+- The settings window fetches the model lists as it opens, for every
+  provider whose key is there, instead of waiting for a Fetch button each;
+  the buttons stay, for a list gone stale.
 - On Windows the settings live under `%APPDATA%\Dikte` and the models, the
   history, the meetings and the recordings under `%LOCALAPPDATA%\Dikte`, the
   two places Windows keeps such things, apart on purpose: settings roam with

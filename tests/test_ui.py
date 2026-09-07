@@ -6,6 +6,7 @@ save, so a setting added to one half and not the other is silently reset the
 next time anybody presses Save. That is the failure this catches.
 """
 
+import os
 import unittest
 from unittest import mock
 
@@ -130,6 +131,12 @@ class Settings(DikteTest):
         self.enterContext(mock.patch.object(QMessageBox, "information"))
         self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_models"))
         self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_transcribe_models"))
+        self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_google_models"))
+        self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_zai_models"))
+        # The lists are fetched at open for every key that is here, and a
+        # key in this shell's environment would be one.
+        self.enterContext(mock.patch.dict(os.environ, {
+            name: "" for name in os.environ if name.endswith("_API_KEY")}))
         self.enterContext(mock.patch.object(hotkey, "APPLICATIONS_DIR",
                                             self.path("applications")))
         self.enterContext(mock.patch.object(hotkey, "SHORTCUTS_FILE",
@@ -450,6 +457,23 @@ class Settings(DikteTest):
         self.assertTrue(window.api.local_whisper._stop, "whisper kept downloading")
         self.assertTrue(window.api.local_llm._stop, "the model kept downloading")
         self.assertEqual(stopped, [True])
+
+    def test_the_model_lists_are_fetched_at_open_for_every_key_that_is_here(self):
+        """Without being asked. The buttons stay, for a list gone stale, but
+        a window that opened with empty boxes and a Fetch button each was a
+        window asking the person to do the fetching."""
+        self.window(self.config(transcribe_provider="groq", groq_api_key="gsk",
+                                openrouter_api_key="sk-or", google_api_key="g"))
+        settings_api.ApiTab._load_transcribe_models.assert_called_once()
+        settings_api.ApiTab._load_models.assert_called_once()
+        settings_api.ApiTab._load_google_models.assert_called_once()
+        settings_api.ApiTab._load_zai_models.assert_not_called()
+
+    def test_no_key_means_no_list_asked_for(self):
+        self.window(self.config(transcribe_provider="local"))
+        settings_api.ApiTab._load_transcribe_models.assert_not_called()
+        settings_api.ApiTab._load_models.assert_not_called()
+        settings_api.ApiTab._load_google_models.assert_not_called()
 
     def test_closing_it_while_nothing_runs_is_harmless(self):
         window = self.window(self.config())
