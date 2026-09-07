@@ -40,6 +40,10 @@ follows [Semantic Versioning](https://semver.org/).
   waiting on the same run without an answer. Qt frees the socket of a
   terminal that hangs up, and the reply kept for it raised on the way to
   the others.
+- The agent's "Carry on for" set to zero minutes, which the window calls
+  every command on its own, is that now. The age check was skipped at zero,
+  so the conversation never ended: a thread from a month ago answered the
+  next command.
 
 ## [1.1.0] — 2026-09-04
 

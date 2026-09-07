@@ -206,10 +206,16 @@ class Session(DikteTest):
         with mock.patch.object(time, "time", return_value=time.time() + 3600):
             self.assertEqual(assistant.read_session("claude", 1800), "")
 
-    def test_a_session_that_never_expires(self):
+    def test_zero_minutes_is_every_command_on_its_own(self):
+        """What the window says for zero, and what the setting's own note
+        says. The age check was skipped at zero instead, so the one value
+        meant to end the conversation every time was the one that never
+        ended it: a thread from a month ago answered the next command."""
         assistant.write_session("claude", "abc-123")
-        with mock.patch.object(time, "time", return_value=time.time() + 10 ** 6):
-            self.assertEqual(assistant.read_session("claude", 0), "abc-123")
+        self.assertEqual(assistant.read_session("claude", 0), "")
+        messages = [{"role": "user", "content": "hi"}]
+        assistant.write_session("openrouter", messages=messages)
+        self.assertEqual(assistant.read_messages("openrouter", 0), [])
 
     def test_the_messages_of_the_provider_that_keeps_none(self):
         messages = [{"role": "user", "content": "hi"}]

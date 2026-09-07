@@ -116,7 +116,8 @@ def display_name(conf):
 # means something. It is dropped once it has sat unused for long enough: an hour
 # later the next command is almost certainly a new subject, and dragging the old
 # one along costs tokens and invites an answer to the wrong question. Switching
-# provider drops it too, since none of them can pick up another's thread.
+# provider drops it too, since none of them can pick up another's thread. Zero
+# minutes is what the window calls every command on its own: no thread at all.
 
 def _read_row(name, max_age_seconds):
     try:
@@ -126,7 +127,7 @@ def _read_row(name, max_age_seconds):
         return {}
     if not isinstance(row, dict) or row.get("provider") != name:
         return {}
-    if max_age_seconds and time.time() - row.get("ts", 0) > max_age_seconds:
+    if max_age_seconds <= 0 or time.time() - row.get("ts", 0) > max_age_seconds:
         return {}
     return row
 
