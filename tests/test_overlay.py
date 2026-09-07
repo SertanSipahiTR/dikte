@@ -1,0 +1,51 @@
+"""Which screen the indicator appears on.
+
+Where the mouse is, unless the settings name a screen and it is plugged in;
+and one stacking on another goes where that one went, or the pair would end
+up a monitor apart with this one raised over nothing.
+"""
+
+import unittest
+from unittest import mock
+
+from PyQt6.QtWidgets import QApplication
+
+from overlay import Overlay
+
+
+class TheScreen(unittest.TestCase):
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+
+    def test_nothing_named_is_where_the_mouse_is(self):
+        pointer = mock.Mock(name="under the pointer")
+        with mock.patch.object(QApplication, "screenAt", return_value=pointer):
+            self.assertIs(Overlay()._screen(), pointer)
+
+    def test_a_named_screen_that_is_plugged_in_wins(self):
+        """The offscreen platform's one screen has no name to ask for, so
+        the plugged-in screens are stood in for."""
+        named = mock.Mock()
+        named.name.return_value = "DP-1"
+        elsewhere = mock.Mock(name="under the pointer")
+        with mock.patch.object(QApplication, "screens", return_value=[named]), \
+                mock.patch.object(QApplication, "screenAt", return_value=elsewhere):
+            self.assertIs(Overlay(screen_name="DP-1")._screen(), named)
+
+    def test_a_named_screen_that_is_not_plugged_in_falls_back_to_the_mouse(self):
+        pointer = mock.Mock(name="under the pointer")
+        with mock.patch.object(QApplication, "screenAt", return_value=pointer):
+            self.assertIs(Overlay(screen_name="DP-9 nobody has")._screen(), pointer)
+
+    def test_one_stacking_on_another_stays_on_that_one_s_screen(self):
+        under = Overlay()
+        under.show_recording()
+        upper = Overlay(below=under)
+        elsewhere = mock.Mock(name="under the pointer")
+        with mock.patch.object(QApplication, "screenAt", return_value=elsewhere):
+            self.assertIs(upper._screen(), under.screen())
+        under.dismiss()
+
+
+if __name__ == "__main__":
+    unittest.main()

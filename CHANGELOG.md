@@ -8,6 +8,10 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- The indicator can be pinned to one screen (Settings → General → Indicator
+  screen). By default it appears on the screen the mouse is on, as before;
+  a screen named and not plugged in right now stays chosen, and the
+  indicator falls back to the mouse until it is back.
 - A local model that has sat unused for ten minutes (Settings → API and
   models → Models on this machine, off or any number of minutes) is unloaded
   and its memory given back, over a gigabyte for whisper and several for an

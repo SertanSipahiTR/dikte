@@ -234,6 +234,9 @@ TR = {
     "Restore the previous clipboard after pasting":
         "Yapıştırdıktan sonra eski pano içeriğini geri koy",
     "Indicator corner": "Gösterge köşesi",
+    "Indicator screen": "Gösterge ekranı",
+    "Where the mouse is": "Farenin olduğu ekran",
+    "{name} (not connected)": "{name} (bağlı değil)",
     "bottom-left": "sol-alt",
     "bottom-right": "sağ-alt",
     "top-left": "sol-üst",

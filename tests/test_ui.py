@@ -46,6 +46,7 @@ CHANGED = {
     "paste_shortcut": "ctrl+shift+v",
     "restore_clipboard": True,
     "overlay_corner": "top-right",
+    "overlay_screen": "DP-9",
     "max_seconds": 120,
     "vad_stop_seconds": 2.5,
     "skip_silent": False,
@@ -474,6 +475,17 @@ class Settings(DikteTest):
         settings_api.ApiTab._load_transcribe_models.assert_not_called()
         settings_api.ApiTab._load_models.assert_not_called()
         settings_api.ApiTab._load_google_models.assert_not_called()
+
+    def test_the_indicator_can_be_pinned_to_a_screen(self):
+        """Where the mouse is by default, as it always was; or one screen by
+        name, plugged in or not, since a monitor taken to a meeting comes
+        back."""
+        window = self.window(self.config())
+        box = window.general.indicator_screen
+        self.assertEqual(box.itemData(0), "")
+        self.assertIn(QApplication.primaryScreen().name(),
+                      [box.itemData(i) for i in range(box.count())])
+        self.assertEqual(window.general.entered()["overlay_screen"], "")
 
     def test_closing_it_while_nothing_runs_is_harmless(self):
         window = self.window(self.config())

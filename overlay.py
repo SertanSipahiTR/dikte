@@ -36,9 +36,12 @@ class Overlay(QWidget):
     of covering it, which is what lets a dictation and a command to the agent be
     under way at the same time and still both be visible."""
 
-    def __init__(self, corner="bottom-left", below=None, dismissable=False):
+    def __init__(self, corner="bottom-left", below=None, dismissable=False,
+                 screen_name=""):
         super().__init__(None)
         self.corner = corner
+        # A screen by name, or "" for wherever the mouse is.
+        self.screen_name = screen_name
         self.below = below
         # A job that can run for ten minutes should not have to be watched for
         # ten minutes. Clicking such an indicator puts the progress away; the
@@ -213,10 +216,26 @@ class Overlay(QWidget):
                         min(MAX_WIDTH, metrics.horizontalAdvance(self.message) + extra))
         self.resize(width, HEIGHT)
 
+    def _screen(self):
+        """The screen this indicator belongs on right now.
+
+        One stacking on another belongs on that one's screen and nowhere
+        else: asked for itself it would answer where the mouse is now, which
+        is not where the ribbon it stacks on was put a minute ago, and the
+        pair would end up a monitor apart with this one raised over nothing.
+        Otherwise the one the settings name, when it is plugged in, and
+        where the user actually is when none is named or it is not.
+        """
+        if self.below is not None and self.below.showing:
+            return self.below.screen()
+        named = next((item for item in QApplication.screens()
+                      if self.screen_name and item.name() == self.screen_name),
+                     None)
+        return (named or QApplication.screenAt(QCursor.pos())
+                or QApplication.primaryScreen())
+
     def _reposition(self):
-        # On a multi-monitor setup, show up where the user actually is.
-        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
-        area = screen.availableGeometry()
+        area = self._screen().availableGeometry()
         left = "left" in self.corner
         top = "top" in self.corner
         self._stacked = self.below is not None and self.below.showing

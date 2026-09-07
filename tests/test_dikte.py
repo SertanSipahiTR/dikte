@@ -147,13 +147,15 @@ class TheRealParts(DikteTest):
 
     def test_the_parts_are_the_machines_the_application_runs_on(self):
         QApplication.instance() or QApplication([])
-        conf = self.config(overlay_corner="top-right")
+        conf = self.config(overlay_corner="top-right", overlay_screen="DP-2")
         parts = dikte.build_parts(conf)
         self.assertIsInstance(parts.overlay, Overlay)
         self.assertIsInstance(parts.ask_overlay, Overlay)
         self.assertIs(parts.ask_overlay.below, parts.overlay)
         self.assertTrue(parts.ask_overlay.dismissable)
         self.assertEqual(parts.overlay.corner, "top-right")
+        self.assertEqual(parts.overlay.screen_name, "DP-2")
+        self.assertEqual(parts.ask_overlay.screen_name, "DP-2")
         self.assertIsInstance(parts.recorder, audio.Recorder)
         self.assertIsInstance(parts.pipeline, worker.Pipeline)
         self.assertIsInstance(parts.ask_pipeline, worker.Pipeline)
@@ -760,6 +762,17 @@ class ARecordingFromStartToEnd(DikteTest):
                          "the first run's timer stopped the second")
         app._auto_stop(app.runs.run_id)
         self.assertEqual(app.runs.state, dikte.BUSY)
+
+
+class TheIndicatorsSettings(DikteTest):
+    def test_a_save_moves_both_indicators(self):
+        app = built(self.config(transcribe_provider="groq"))
+        app.conf["overlay_corner"] = "top-left"
+        app.conf["overlay_screen"] = "HDMI-1"
+        app._apply_settings()
+        for indicator in (app.overlay, app.ask_overlay):
+            self.assertEqual(indicator.corner, "top-left")
+            self.assertEqual(indicator.screen_name, "HDMI-1")
 
 
 class HoldingARecording(DikteTest):

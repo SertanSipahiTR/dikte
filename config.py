@@ -538,6 +538,7 @@ DEFAULTS = {
     "pause_shortcut": "",           # empty -> tray only
     "evdev_hotkey": False,
     "overlay_corner": "bottom-left",
+    "overlay_screen": "",           # empty -> the screen the mouse is on
     "keep_audio": False,
     "history_limit": 200,
     "file_timestamps": False,

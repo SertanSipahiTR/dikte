@@ -26,6 +26,7 @@ import assistant
 import config as cfg
 import ggml
 import hub
+import settings_api
 import i18n
 
 # What the application is, rather than what it does: PipeWire, wl-clipboard,
@@ -106,6 +107,12 @@ class DikteTest(unittest.TestCase):
         # And the release listings hub caches, which tests that ask a faked
         # GitHub or Hugging Face would otherwise write into the real one.
         self.patch_attr(hub, "CACHE_DIR", self.path("cache", "dikte"))
+        # The settings window fetches every model list it has a key for as
+        # it opens, on threads of its own; a test that opens one with a key
+        # in its config would reach the network from those.
+        for loader in ("_load_models", "_load_transcribe_models",
+                       "_load_google_models", "_load_zai_models"):
+            self.patch_attr(settings_api.ApiTab, loader, mock.MagicMock())
 
         # A process per protected file on Windows, a third of a second each,
         # paid by every test that saves a config or writes a history: the

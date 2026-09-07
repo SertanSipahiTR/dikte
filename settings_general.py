@@ -1,7 +1,9 @@
 """The General tab: the microphone, the language, pasting, the indicator
 and the thresholds a recording ends on."""
 
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox
+from PyQt6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox,
+)
 
 import audio
 from i18n import t
@@ -54,6 +56,15 @@ class GeneralTab(Tab):
         for value in CORNERS:
             self.corner.addItem(t(value), value)
         form.addRow(t("Indicator corner"), self.corner)
+
+        # Where the mouse is, as it always was, or one screen by name: on a
+        # two-monitor desk the corner of the screen being worked on is not
+        # always the corner wanted.
+        self.indicator_screen = QComboBox()
+        self.indicator_screen.addItem(t("Where the mouse is"), "")
+        for screen in QApplication.screens():
+            self.indicator_screen.addItem(screen.name(), screen.name())
+        form.addRow(t("Indicator screen"), self.indicator_screen)
 
         self.max_seconds = QSpinBox()
         self.max_seconds.setRange(10, 3600)
@@ -108,6 +119,14 @@ class GeneralTab(Tab):
         self.paste_shortcut.setCurrentText(conf["paste_shortcut"])
         self.restore_clipboard.setChecked(conf["restore_clipboard"])
         select_data(self.corner, conf["overlay_corner"])
+        # A screen named in the settings and not plugged in right now stays
+        # chosen: a monitor taken to a meeting comes back, and a Save that
+        # emptied the setting would not.
+        chosen = conf["overlay_screen"]
+        if chosen and self.indicator_screen.findData(chosen) < 0:
+            self.indicator_screen.addItem(
+                t("{name} (not connected)", name=chosen), chosen)
+        select_data(self.indicator_screen, chosen)
         self.max_seconds.setValue(conf["max_seconds"])
         self.vad_stop_seconds.setValue(float(conf["vad_stop_seconds"]))
         self.skip_silent.setChecked(conf["skip_silent"])
@@ -124,6 +143,7 @@ class GeneralTab(Tab):
             "paste_shortcut": self.paste_shortcut.currentText().strip(),
             "restore_clipboard": self.restore_clipboard.isChecked(),
             "overlay_corner": self.corner.currentData() or "bottom-left",
+            "overlay_screen": self.indicator_screen.currentData() or "",
             "max_seconds": self.max_seconds.value(),
             "vad_stop_seconds": float(self.vad_stop_seconds.value()),
             "skip_silent": self.skip_silent.isChecked(),
