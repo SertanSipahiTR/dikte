@@ -161,7 +161,7 @@ class SettingsWindow(QDialog):
         self.applied.emit()
         QMessageBox.information(self, t("Dikte Settings"), t("Saved successfully."))
 
-    def closeEvent(self, event):
+    def done(self, result):
         """Call off the threads that are reporting back to this window.
 
         A download and a file transcription each run on one, and each holds a
@@ -170,7 +170,12 @@ class SettingsWindow(QDialog):
         that signal, so the next report raises from inside the worker.
         Telling them to stop is both how the thread ends tidily and how the
         part file it was filling gets thrown away rather than left there.
+
+        Here rather than in closeEvent because every way a dialog closes
+        ends here - the close button through closeEvent and reject(), Escape
+        through reject() alone - and the finished signal the application
+        lets go of the window on is emitted below this line.
         """
         for page in self.pages:
             page.stop()
-        super().closeEvent(event)
+        super().done(result)

@@ -44,6 +44,9 @@ follows [Semantic Versioning](https://semver.org/).
   every command on its own, is that now. The age check was skipped at zero,
   so the conversation never ended: a thread from a month ago answered the
   next command.
+- Closing the settings window with Escape stops the download and the file
+  transcription running from it, as the close button already did; they
+  went on reporting to a window the application had let go of.
 
 ## [1.1.0] — 2026-09-04
 

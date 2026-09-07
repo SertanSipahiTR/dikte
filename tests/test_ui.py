@@ -199,6 +199,7 @@ class Settings(DikteTest):
         stopped = []
         for tab in window.pages:
             self.patch_attr(tab, "stop", lambda tab=tab: stopped.append(tab))
+        window.show()
         window.close()
         self.assertEqual(stopped, list(window.pages))
 
@@ -433,13 +434,16 @@ class Settings(DikteTest):
         their own, holding a signal that belongs to this window. Dikte drops
         its reference when the window closes, which deletes the object those
         threads are still reporting to. Nothing was ever told to stop, so a
-        download went on filling a part file for a window nobody could see."""
+        download went on filling a part file for a window nobody could see.
+        Shown first, as every window a user closes was: a dialog closed
+        while hidden never reaches done(), where the stopping is."""
         window = self.window(self.config())
         window.api.local_whisper._downloading = True
         window.api.local_llm._downloading = True
         stopped = []
         self.patch_attr(window.file.transcriber, "stop",
                         lambda: stopped.append(True))
+        window.show()
         window.close()
         self.assertTrue(window.api.local_whisper._stop, "whisper kept downloading")
         self.assertTrue(window.api.local_llm._stop, "the model kept downloading")
@@ -449,6 +453,22 @@ class Settings(DikteTest):
         window = self.window(self.config())
         window.close()
         self.assertFalse(window.api.local_whisper._stop)
+
+    def test_escape_calls_off_what_the_window_started_too(self):
+        """Escape closes a dialog through reject(), not through closeEvent,
+        and only the latter told the threads to stop: a download left
+        running behind a window closed that way went on reporting to
+        widgets the application had let go of."""
+        window = self.window(self.config())
+        window.show()
+        window.api.local_whisper._downloading = True
+        stopped = []
+        self.patch_attr(window.file.transcriber, "stop",
+                        lambda: stopped.append(True))
+        window.reject()
+        self.assertFalse(window.isVisible())
+        self.assertTrue(window.api.local_whisper._stop, "whisper kept downloading")
+        self.assertEqual(stopped, [True])
 
     def test_every_offered_combination_works_on_this_platform(self):
         """The box is editable and this is only a shortlist, but a suggestion
