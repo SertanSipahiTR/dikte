@@ -311,7 +311,9 @@ def _request(url, data, headers, timeout=120, aborter=None):
             raise Aborted from None
         raise ApiError(t("Could not connect: {reason}",
                          reason=getattr(exc, "reason", exc))) from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
+        # JSONDecodeError is one, and so is the UnicodeDecodeError of a body
+        # that is not even text.
         raise ApiError(t("Could not parse the response: {error}", error=exc)) from exc
 
 
@@ -872,7 +874,7 @@ def _get_json(url, headers, timeout=20):
         raise ApiError(f"HTTP {exc.code}: {_extract_error(body)}", exc.code) from exc
     except urllib.error.URLError as exc:
         raise ApiError(t("Could not connect: {reason}", reason=exc.reason)) from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise ApiError(t("Could not parse the response: {error}", error=exc)) from exc
 
 

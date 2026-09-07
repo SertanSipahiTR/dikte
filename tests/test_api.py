@@ -574,6 +574,22 @@ class Cleanup(DikteTest):
         result, _ = self.call(chat_reply("  Hello.  "))
         self.assertEqual(result, "Hello.")
 
+    def test_a_reply_that_is_not_even_text(self):
+        """A body that is not UTF-8 fails before the JSON parse it was
+        guarded against, as a UnicodeDecodeError nobody catches."""
+        resp = raw_body("")
+        resp.read.return_value = b"\xff\xfe"
+        with self.assertRaises(api.ApiError) as caught:
+            self.call(resp)
+        self.assertIn("parse", str(caught.exception))
+
+    def test_a_list_that_is_not_even_text(self):
+        resp = raw_body("")
+        resp.read.return_value = b"\xff\xfe"
+        with fake_urlopen(resp), self.assertRaises(api.ApiError) as caught:
+            api._get_json("https://openrouter.ai/api/v1/models", {})
+        self.assertIn("parse", str(caught.exception))
+
     def test_it_goes_to_chat_completions(self):
         _, calls = self.call(chat_reply("Hello."))
         self.assertEqual(calls[0].full_url,

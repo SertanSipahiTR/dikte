@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import traceback
 import wave
 
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -159,6 +160,12 @@ class FileTranscriber(QObject):
             self.progress.emit(t("Stopped."))
         except (api.ApiError, OSError, subprocess.SubprocessError, wave.Error) as exc:
             self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 - every kind, on purpose
+            # A reply in a shape nobody foresaw raised out of the reader, and
+            # a thread dying of one nobody listed said nothing: the window's
+            # buttons stayed disabled and `dikte transcribe` waited for good.
+            traceback.print_exc()
+            self.failed.emit(t("Unexpected error: {error}", error=exc))
         finally:
             self._local = None
             if workdir:

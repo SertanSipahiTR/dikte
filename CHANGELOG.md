@@ -47,6 +47,11 @@ follows [Semantic Versioning](https://semver.org/).
 - Closing the settings window with Escape stops the download and the file
   transcription running from it, as the close button already did; they
   went on reporting to a window the application had let go of.
+- A file transcription (`dikte transcribe`, the File tab) whose provider
+  answered in a shape nobody foresaw ends with a failure now, instead of a
+  thread dying in silence with the window's buttons disabled and the
+  command waiting for good. A body that is not even text is a parse error,
+  as a body that is not JSON already was.
 
 ## [1.1.0] — 2026-09-04
 

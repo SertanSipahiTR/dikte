@@ -452,6 +452,18 @@ class Transcriber(DikteTest):
             worker._work(self.source, False, False)
         self.assertIn("ffmpeg", failures[0])
 
+    def test_a_failure_nobody_foresaw_still_ends_the_run(self):
+        """A reply whose "text" is a number raises AttributeError out of the
+        reader, and nothing caught it: the thread died in silence, the
+        window's buttons stayed disabled, and `dikte transcribe` waited
+        for good. The dictation and the meeting both end on every kind."""
+        def odd(*args, **kwargs):
+            raise AttributeError("'int' object has no attribute 'strip'")
+        done, failures, _, _ = self.run_chain(fail=odd)
+        self.assertEqual(done, [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("strip", failures[0])
+
     def test_an_api_failure_is_reported_rather_than_raised(self):
         def boom(*args, **kwargs):
             raise api.ApiError("OpenAI rejected the API key")
