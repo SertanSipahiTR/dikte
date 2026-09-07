@@ -1,6 +1,7 @@
 """Who cleans the transcript up, and what they are asked.
 
-The CLIs are faked at subprocess.run: what the tests read is the argument list
+The CLIs are faked at cleanup._run, the one call into subprocess: what the
+tests read is the argument list
 each one is given, where the answer is picked up from, and what happens to the
 chain when the program is missing, slow or unhappy. The OpenRouter path is the
 one that was always there and is checked here only for still being taken.
@@ -33,7 +34,7 @@ class Call(list):
 
 
 def fake_run(stdout="", code=0, stderr="", last_message=""):
-    """Stand in for subprocess.run, writing the file Codex would have written."""
+    """Stand in for cleanup._run, writing the file Codex would have written."""
     calls = []
 
     def run(cmd, **kwargs):
@@ -50,7 +51,7 @@ def fake_run(stdout="", code=0, stderr="", last_message=""):
                 fh.write(last_message)
         return subprocess.CompletedProcess(cmd, code, stdout, stderr)
 
-    return mock.patch.object(subprocess, "run", side_effect=run), calls
+    return mock.patch.object(cleanup, "_run", side_effect=run), calls
 
 
 class Provider(DikteTest):
@@ -265,7 +266,7 @@ class ClaudeCode(DikteTest):
         def run(cmd, **kwargs):
             raise subprocess.TimeoutExpired(cmd, 180)
 
-        with mock.patch.object(subprocess, "run", side_effect=run):
+        with mock.patch.object(cleanup, "_run", side_effect=run):
             with self.assertRaises(cleanup.CleanupError) as caught:
                 cleanup.run("uh, book it", self.conf, "the rules")
         self.assertIn("180", str(caught.exception))

@@ -27,6 +27,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -509,6 +510,12 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
 
 # --- running a CLI --------------------------------------------------------
 
+# A session of its own, so the pid names the CLI and everything it started:
+# the tools it runs are children of its own, and ending the CLI alone left
+# them behind. Windows has no sessions to signal; kill_tree walks the tree.
+GROUPED = {"start_new_session": True} if os.name == "posix" else {}
+
+
 def _stream(cmd, conf, on_event, should_stop, body):
     """Run cmd with body on its stdin, hand every JSON line it prints to on_event.
 
@@ -524,7 +531,7 @@ def _stream(cmd, conf, on_event, should_stop, body):
             cmd, cwd=working_dir(conf), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
-            creationflags=spawn.NO_WINDOW,
+            creationflags=spawn.NO_WINDOW, **GROUPED,
         )
     except OSError as exc:
         raise AssistantError(t("Could not run {binary}: {error}",
@@ -618,17 +625,40 @@ def _watch(proc, deadline, should_stop, ended):
             break
         time.sleep(0.25)
     if ended["cancelled"] or ended["timed_out"]:
-        _kill(proc)
+        kill_tree(proc)
 
 
-def _kill(proc):
+def kill_tree(proc):
+    """End the process and everything it started.
+
+    The CLI is a shim that starts the real program as a child of its own -
+    npm's .cmd on Windows, a script elsewhere - and the program starts its
+    tools the same way. Ending the shim alone left all of them running,
+    still working on a question nobody was waiting for, and holding the
+    pipe this end reads, so the stop itself waited for them to finish.
+    Shared with cleanup, which runs the same programs. Every failure here
+    is swallowed: a process already gone is the outcome being asked for.
+    """
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       capture_output=True, creationflags=spawn.NO_WINDOW)
+        try:
+            proc.wait(timeout=3)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return
     try:
-        proc.terminate()
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        return
+    try:
         proc.wait(timeout=3)
     except subprocess.TimeoutExpired:
-        proc.kill()
-    except OSError:
-        pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=3)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
 
 def _feed(stream, text):

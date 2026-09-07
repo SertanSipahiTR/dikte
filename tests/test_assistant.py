@@ -13,11 +13,13 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
 
 import assistant
+import cleanup
 import config as cfg
 from tests.support import (
     DikteTest,
@@ -872,6 +874,100 @@ class ThroughTheShim(DikteTest):
         arrived = self.what_arrived(fed)
         self.assertTrue(arrived.startswith(conf.assistant_prompt().splitlines()[0]))
         self.assertTrue(arrived.endswith(self.PROMPT))
+
+
+def still_running(pid):
+    """Whether a process by this id is alive, asked of the operating system."""
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        code = ctypes.c_ulong()
+        kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel32.CloseHandle(handle)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def gone_within(pid, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not still_running(pid):
+            return True
+        time.sleep(0.1)
+    return not still_running(pid)
+
+
+class KillingTheTree(DikteTest):
+    """A CLI is a shim that starts the real program as a child of its own -
+    npm's .cmd on Windows, a shell script elsewhere - and the program starts
+    tools of its own in turn. Ending the shim alone left all of them
+    running, still working on a question nobody was waiting for: a stop
+    that came back with the side effects going on behind it.
+    """
+
+    def sleeper(self):
+        """A shim whose child writes its own pid and then sleeps."""
+        here = self.path("tree")
+        here.mkdir()
+        pid_file = here / "child.pid"
+        child = here / "child.py"
+        child.write_text(
+            "import os, pathlib, time\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(120)\n", encoding="utf-8")
+        if sys.platform == "win32":
+            shim = here / "agent.cmd"
+            shim.write_text(f'@echo off\r\n"{sys.executable}" "{child}"\r\n',
+                            encoding="ascii")
+        else:
+            shim = here / "agent.sh"
+            shim.write_text(f'#!/bin/sh\n"{sys.executable}" "{child}"\n',
+                            encoding="ascii")
+            shim.chmod(0o755)
+        return shim, pid_file
+
+    def child_pid(self, pid_file):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                return int(pid_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        self.fail("the child never said its pid")
+
+    def test_a_stop_ends_the_program_the_shim_started(self):
+        """Within seconds, not once the child has closed the pipe by ending
+        on its own: the stop used to wait on that too."""
+        shim, pid_file = self.sleeper()
+        started = time.monotonic()
+        with mock.patch("shutil.which", return_value=str(shim)), \
+                self.assertRaises(assistant.Cancelled):
+            assistant._stream([str(shim)], self.config(), lambda event: None,
+                              pid_file.exists, "body")
+        self.assertLess(time.monotonic() - started, 15,
+                        "the stop waited on the child's pipe")
+        pid = self.child_pid(pid_file)
+        self.addCleanup(assistant.kill_tree, mock.Mock(pid=pid, wait=lambda **kw: 0))
+        self.assertTrue(gone_within(pid, 5), "the child outlived the stop")
+
+    def test_a_cleanup_that_ran_out_of_time_takes_its_program_with_it(self):
+        shim, pid_file = self.sleeper()
+        started = time.monotonic()
+        with self.assertRaises(cleanup.CleanupError) as caught:
+            cleanup._output([str(shim)], 1, "Claude", "body")
+        self.assertIn("did not finish", str(caught.exception))
+        self.assertLess(time.monotonic() - started, 15,
+                        "the timeout waited on the child's pipe")
+        pid = self.child_pid(pid_file)
+        self.addCleanup(assistant.kill_tree, mock.Mock(pid=pid, wait=lambda **kw: 0))
+        self.assertTrue(gone_within(pid, 5), "the child outlived the timeout")
 
 
 class Audit(DikteTest):

@@ -371,6 +371,32 @@ def _read(path):
 
 # --- running a CLI --------------------------------------------------------
 
+def _run(cmd, cwd, input, timeout):
+    """subprocess.run, with the whole tree ended when the clock runs out.
+
+    run() kills the process it started and no more, and that is a shim -
+    npm's .cmd, a script - whose program went on working, and went on
+    holding the pipes, so the timeout came back only when the program
+    chose to end.
+    """
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+        creationflags=spawn.NO_WINDOW, **assistant.GROUPED,
+    )
+    try:
+        out, err = proc.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        assistant.kill_tree(proc)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def _output(cmd, timeout, service, body):
     """Run cmd with body on its stdin to the end and return what it printed.
 
@@ -390,11 +416,7 @@ def _output(cmd, timeout, service, body):
     # for is still a file it refuses to start.
     cmd = [found, *cmd[1:]]
     try:
-        done = subprocess.run(
-            cmd, cwd=os.path.expanduser("~"), input=body,
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, creationflags=spawn.NO_WINDOW,
-        )
+        done = _run(cmd, cwd=os.path.expanduser("~"), input=body, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise CleanupError(t("{service} did not finish within {seconds} seconds.",
                              service=service, seconds=timeout)) from None

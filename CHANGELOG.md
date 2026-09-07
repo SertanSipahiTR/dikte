@@ -57,6 +57,11 @@ follows [Semantic Versioning](https://semver.org/).
   recording that could not take its final name (a file in use, a folder
   gone read-only) is reported with the path the audio is at, instead of
   either leaving the meeting at working for good.
+- Stopping the agent, or a cleanup that ran out of time, ends the program
+  the CLI started and everything it started in turn, on Windows as well.
+  Only the shim npm installs was ended before: the program went on working
+  on a question nobody was waiting for, and the stop itself came back only
+  once it had finished.
 
 ## [1.1.0] — 2026-09-04
 
