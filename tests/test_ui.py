@@ -76,6 +76,8 @@ CHANGED = {
     "local_gpu": False,
     "local_preload": False,
     "local_threads": 6,
+    "local_idle_unload": False,
+    "local_idle_minutes": 25,
     "local_llm_model": "gemma-3-4b-it-Q4_K_M.gguf",
     "local_llm_repo": "ggml-org/gemma-4-E2B-it-GGUF",
     "local_llm_gpu": False,

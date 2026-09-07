@@ -681,6 +681,74 @@ class Servers(Local):
         server.serve()
         self.assertIn("listening", server.error())
 
+    def gone_within(self, server, seconds):
+        deadline = time.monotonic() + seconds
+        while server.running and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return not server.running
+
+    def test_a_model_sitting_unused_is_unloaded_after_the_window(self):
+        """A loaded model holds its memory whether anything is using it or
+        not: over a gigabyte for whisper, several for an LLM. Unloading
+        gives that back, and the next dictation loads it again."""
+        self.patch_attr(ggml, "IDLE_CHECK_SECONDS", 0.05)
+        server = self.server()
+        server.set_idle(0.3)
+        server.serve()
+        self.assertTrue(server.running)
+        self.assertTrue(self.gone_within(server, 3))
+
+    def test_a_request_in_flight_keeps_it_loaded(self):
+        """A file being transcribed is one address lookup and then minutes
+        of work, which to a clock started at the lookup looks exactly like
+        a model nobody wants."""
+        self.patch_attr(ggml, "IDLE_CHECK_SECONDS", 0.05)
+        server = self.server()
+        server.set_idle(0.2)
+        server.serve()
+        with server.busy():
+            time.sleep(0.6)
+            self.assertTrue(server.running)
+        self.assertTrue(self.gone_within(server, 3))
+
+    def test_asking_for_the_address_counts_as_using_it(self):
+        self.patch_attr(ggml, "IDLE_CHECK_SECONDS", 0.05)
+        server = self.server()
+        server.set_idle(0.4)
+        server.serve()
+        time.sleep(0.25)
+        server.serve()
+        time.sleep(0.25)
+        self.assertTrue(server.running)
+        self.assertTrue(self.gone_within(server, 3))
+
+    def test_no_window_keeps_it_loaded(self):
+        self.patch_attr(ggml, "IDLE_CHECK_SECONDS", 0.05)
+        server = self.server()
+        server.set_idle(0)
+        server.serve()
+        time.sleep(0.4)
+        self.assertTrue(server.running)
+
+    def test_the_window_reaches_a_model_already_loaded(self):
+        """Turning the unload on in Settings has to reach a model that was
+        loaded while it was off."""
+        self.patch_attr(ggml, "IDLE_CHECK_SECONDS", 0.05)
+        server = self.server()
+        server.serve()
+        server.set_idle(0.2)
+        self.assertTrue(self.gone_within(server, 3))
+
+    def test_an_unload_by_hand_gives_the_memory_back_unless_it_is_busy(self):
+        server = self.server()
+        server.serve()
+        with server.busy():
+            self.assertFalse(server.unload())
+            self.assertTrue(server.running)
+        self.assertTrue(server.unload())
+        self.assertFalse(server.running)
+        self.assertTrue(server.unload())   # nothing loaded is the outcome asked for
+
     def test_asking_what_is_running_does_not_wait_for_a_start(self):
         """A model being loaded must not freeze the settings window.
 

@@ -9,6 +9,7 @@ is blocked on, and a faked urlopen has no socket to cut, so those tests talk to
 a server of their own on the loopback interface.
 """
 
+import contextlib
 import base64
 import http.server
 import json
@@ -810,6 +811,16 @@ class FakeServer:
     def error(self):
         return self.log
 
+    holding = False
+
+    @contextlib.contextmanager
+    def busy(self):
+        self.holding = True
+        try:
+            yield
+        finally:
+            self.holding = False
+
 
 LOCAL = api.Target("local", "Local whisper", "", "", "ggml-base.bin")
 
@@ -830,6 +841,21 @@ class TranscribeHere(DikteTest):
         self.assertEqual(self.server.starts, 1)
         self.assertEqual(calls[0].full_url,
                          "http://127.0.0.1:9999/v1/audio/transcriptions")
+
+    def test_the_model_is_held_for_the_length_of_the_request(self):
+        """An hour of meeting takes the local server a while, and the idle
+        unload has to count that as the model being used rather than as
+        nobody wanting it."""
+        seen = []
+
+        def answer(*args, **kwargs):
+            seen.append(self.server.holding)
+            return {"text": "hello"}
+
+        with mock.patch.object(api, "_request", side_effect=answer):
+            api.transcribe(LOCAL, self.wav)
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.server.holding)
 
     def test_nothing_local_is_authorised(self):
         with fake_urlopen({"text": "hello"}) as calls:

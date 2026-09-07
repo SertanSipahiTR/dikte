@@ -1418,6 +1418,38 @@ class TheTray(DikteTest):
         self.assertEqual(app.toggle_action.text(), "Stop and transcribe")
         app.tray.setToolTip.assert_called_with("Dikte: recording")
 
+    def loaded(self, whisper=False, llm=False, unloads=True):
+        for name, running in (("whisper", whisper), ("llm", llm)):
+            self.patch_attr(ggml, name, mock.Mock(
+                running=running, unload=mock.Mock(return_value=unloads)))
+
+    def test_the_menu_offers_to_give_a_loaded_model_s_memory_back(self):
+        """A local model holds its memory whether or not anything is using
+        it, so the menu says which are loaded and offers to give it back."""
+        app = self.instance()
+        self.loaded()
+        app._refresh_tray()
+        self.assertEqual(app.unload_action.text(), t("No model loaded"))
+        self.assertFalse(app.unload_action.isEnabled())
+        self.loaded(whisper=True)
+        app._refresh_tray()
+        self.assertEqual(app.unload_action.text(), t("Unload the model"))
+        self.assertTrue(app.unload_action.isEnabled())
+        self.loaded(whisper=True, llm=True)
+        app._refresh_tray()
+        self.assertEqual(app.unload_action.text(), t("Unload the models"))
+
+    def test_unloading_by_hand_asks_each_server_and_says_when_one_is_busy(self):
+        app = self.instance()
+        self.loaded(whisper=True, llm=True)
+        app.unload_models()
+        ggml.whisper.unload.assert_called_once_with()
+        ggml.llm.unload.assert_called_once_with()
+        self.assertFalse(app.tray.showMessage.called)
+        self.loaded(whisper=True, unloads=False)
+        app.unload_models()
+        self.assertTrue(app.tray.showMessage.called)
+
     def test_a_meeting_speaks_last(self):
         """It runs for an hour and then works for minutes, so it would
         otherwise own the icon for most of the day."""

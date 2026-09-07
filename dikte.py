@@ -364,6 +364,11 @@ class Dikte:
         self.menu.addAction(self.meeting_work_cancel_action)
         self.menu.addSeparator()
 
+        # Named in _refresh_tray, which is where the loaded models are known.
+        self.unload_action = QAction("", self.menu)
+        self.unload_action.triggered.connect(self.unload_models)
+        self.menu.addAction(self.unload_action)
+
         self.settings_action = QAction(t("Settings…"), self.menu)
         self.settings_action.triggered.connect(self.open_settings)
         self.menu.addAction(self.settings_action)
@@ -378,6 +383,10 @@ class Dikte:
         self.menu.addAction(self.quit_action)
 
         self.tray.setContextMenu(self.menu)
+        # A model unloads itself in the background, so what the unload row
+        # says goes stale between state changes. Refreshed as the menu opens,
+        # which is the only moment anybody reads it.
+        self.menu.aboutToShow.connect(self._refresh_tray)
         self.tray.setToolTip(t("Dikte: ready"))
         # Once, not once per build: this runs again on every Apply and every
         # reload, and each connection is another call for the same click.
@@ -464,6 +473,15 @@ class Dikte:
         self.pause_action.setText(t("Resume the recording") if runs.paused
                                   else t("Pause the recording"))
         self.pause_action.setEnabled(runs.recording)
+        # A local model holds its memory whether or not anything is using
+        # it, so the menu says which of the two are loaded and offers to give
+        # it back.
+        loaded = [server for server in (ggml.whisper, ggml.llm) if server.running]
+        self.unload_action.setText(
+            t("Unload the models") if len(loaded) > 1
+            else t("Unload the model") if loaded
+            else t("No model loaded"))
+        self.unload_action.setEnabled(bool(loaded))
         # A command to the agent is the one job long enough to be worth calling
         # off once it is already running.
         self.ask_cancel_action.setText(
@@ -1177,6 +1195,18 @@ class Dikte:
         overlay.show_error(first_line)
         if len(message) > len(first_line):
             self.tray.showMessage("Dikte", message, QSystemTrayIcon.MessageIcon.Warning, 8000)
+
+    def unload_models(self):
+        """Give the memory back now rather than when the idle window closes."""
+        held = [server for server in (ggml.whisper, ggml.llm)
+                if not server.unload()]
+        self._refresh_tray()
+        if held:
+            self.tray.showMessage(
+                "Dikte",
+                t("A model is loading or answering right now. Try again in a "
+                  "moment."),
+                QSystemTrayIcon.MessageIcon.Information, 5000)
 
     # ---- settings ---------------------------------------------------------
 

@@ -82,6 +82,23 @@ TR = {
     "Working…": "İşleniyor…",
     "Discard the recording": "Kaydı iptal et",
     "Pause the recording": "Kaydı duraklat",
+    "Unload the models": "Modelleri bellekten çıkar",
+    "Unload the model": "Modeli bellekten çıkar",
+    "No model loaded": "Yüklü model yok",
+    "A model is loading or answering right now. Try again in a moment.":
+        "Bir model şu an yükleniyor ya da cevap veriyor. Birazdan yeniden dene.",
+    "Models on this machine": "Bu makinedeki modeller",
+    "Unload a model that is sitting unused": "Kullanılmayan modeli bellekten çıkar",
+    "A loaded model holds its memory whether anything is using it or not: over "
+    "a gigabyte for whisper, several for an LLM. Unloading gives that back to "
+    "the rest of the desktop, and the next dictation loads it again at the cost "
+    "of the seconds that takes.":
+        "Yüklü bir model kullanılsın kullanılmasın belleğini tutar: whisper için "
+        "bir gigabayttan fazla, bir LLM için birkaç. Çıkarmak bunu masaüstünün "
+        "geri kalanına verir; sonraki dikte modeli yeniden yükler, birkaç saniyeye.",
+    "After": "Şu kadar sonra",
+    " minute": " dakika",
+    " minutes": " dakika",
     "Resume the recording": "Kayda devam et",
     "Dikte: paused": "Dikte: duraklatıldı",
     "Settings…": "Ayarlar…",

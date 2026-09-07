@@ -7,6 +7,7 @@ chain when the program is missing, slow or unhappy. The OpenRouter path is the
 one that was always there and is checked here only for still being taken.
 """
 
+import contextlib
 import os
 import re
 import subprocess
@@ -52,6 +53,39 @@ def fake_run(stdout="", code=0, stderr="", last_message=""):
         return subprocess.CompletedProcess(cmd, code, stdout, stderr)
 
     return mock.patch.object(cleanup, "_run", side_effect=run), calls
+
+
+class TheLocalModel(DikteTest):
+    """llama.cpp on this machine, held for the length of the request so the
+    idle unload does not take the model away from a block still being
+    cleaned up."""
+
+    def test_the_model_is_held_while_it_answers(self):
+        seen = []
+        server = mock.Mock()
+        server.serve.return_value = "http://127.0.0.1:1/v1"
+        server.holding = False
+
+        @contextlib.contextmanager
+        def busy():
+            server.holding = True
+            try:
+                yield
+            finally:
+                server.holding = False
+
+        server.busy = busy
+        self.patch_attr(ggml, "llm", server)
+
+        def answer(*args, **kwargs):
+            seen.append(server.holding)
+            return "Clean."
+
+        with mock.patch.object(api, "cleanup", side_effect=answer):
+            self.assertEqual(cleanup._local("dirty", self.config(), "rules", 30),
+                             "Clean.")
+        self.assertEqual(seen, [True])
+        self.assertFalse(server.holding)
 
 
 class Provider(DikteTest):

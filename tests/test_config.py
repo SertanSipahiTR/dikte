@@ -1026,6 +1026,22 @@ class ReadyToRun(DikteTest):
         conf = self.config(transcribe_provider="openai", openai_api_key="sk-test")
         self.assertTrue(conf.transcribe_ready())
 
+    def test_how_long_a_model_may_sit_unused(self):
+        """Ten minutes by default; off means kept; a window is a minute at
+        the least, since the spin box starts there."""
+        self.assertEqual(self.config().idle_seconds(), 600)
+        self.assertEqual(self.config(local_idle_unload=False).idle_seconds(), 0)
+        self.assertEqual(self.config(local_idle_minutes=0).idle_seconds(), 60)
+        self.assertEqual(self.config(local_idle_minutes=25).idle_seconds(), 1500)
+
+    def test_the_window_reaches_both_servers(self):
+        conf = self.config(local_idle_minutes=3)
+        with mock.patch.object(ggml.whisper, "set_idle") as whisper, \
+                mock.patch.object(ggml.llm, "set_idle") as llm:
+            conf.apply_local()
+        whisper.assert_called_once_with(180)
+        llm.assert_called_once_with(180)
+
     def test_the_settings_reach_the_servers(self):
         conf = self.config(local_model="ggml-base.bin", local_threads=4,
                            local_gpu=False, local_llm_model="gemma.gguf",

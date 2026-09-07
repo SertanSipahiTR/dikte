@@ -267,6 +267,23 @@ class ApiTab(Tab):
         orr_form.addRow(self.local_llm_options)
 
         outer.addWidget(orr)
+
+        local_box = QGroupBox(t("Models on this machine"))
+        local_form = QFormLayout(local_box)
+        self.local_idle_unload = QCheckBox(t("Unload a model that is sitting unused"))
+        self.local_idle_unload.setToolTip(
+            t("A loaded model holds its memory whether anything is using it or "
+              "not: over a gigabyte for whisper, several for an LLM. Unloading "
+              "gives that back to the rest of the desktop, and the next "
+              "dictation loads it again at the cost of the seconds that takes."))
+        self.local_idle_minutes = QSpinBox()
+        self.local_idle_minutes.setRange(1, 720)
+        self.local_idle_minutes.valueChanged.connect(self._idle_suffix)
+        self._idle_suffix(self.local_idle_minutes.value())
+        self.local_idle_unload.toggled.connect(self.local_idle_minutes.setEnabled)
+        local_form.addRow("", self.local_idle_unload)
+        local_form.addRow(t("After"), self.local_idle_minutes)
+        outer.addWidget(local_box)
         outer.addStretch(1)
 
         self._models_loaded.connect(self._on_models_loaded)
@@ -309,6 +326,9 @@ class ApiTab(Tab):
         self.local_gpu.setChecked(conf["local_gpu"])
         self.local_preload.setChecked(conf["local_preload"])
         self.local_threads.setValue(int(conf["local_threads"]))
+        self.local_idle_unload.setChecked(conf["local_idle_unload"])
+        self.local_idle_minutes.setValue(int(conf["local_idle_minutes"]))
+        self.local_idle_minutes.setEnabled(conf["local_idle_unload"])
         self.local_whisper.load(conf["local_model"])
 
         self.cleanup_enabled.setChecked(conf["cleanup_enabled"])
@@ -341,6 +361,8 @@ class ApiTab(Tab):
         entered["local_gpu"] = self.local_gpu.isChecked()
         entered["local_preload"] = self.local_preload.isChecked()
         entered["local_threads"] = self.local_threads.value()
+        entered["local_idle_unload"] = self.local_idle_unload.isChecked()
+        entered["local_idle_minutes"] = self.local_idle_minutes.value()
 
         entered["cleanup_enabled"] = self.cleanup_enabled.isChecked()
         entered["cleanup_provider"] = self.cleanup_provider.currentData() or "openrouter"
@@ -372,6 +394,13 @@ class ApiTab(Tab):
             box.cancel_download()
 
     # ---- the providers -----------------------------------------------------
+
+    def _idle_suffix(self, minutes):
+        """The spin box's own noun, since its lowest value is one of them.
+        Turkish is handed both and translates them the same: a number there
+        is followed by the singular however many it counts."""
+        self.local_idle_minutes.setSuffix(
+            t(" minute") if minutes == 1 else t(" minutes"))
 
     def _provider_changed(self):
         """Swap the model box over to the newly chosen provider's own model."""

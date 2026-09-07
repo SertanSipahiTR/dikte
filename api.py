@@ -594,10 +594,14 @@ def _local_transcribe(target, audio_path, language, prompt, response_format,
     # bill running. Locally the only thing being spent is time.
     target = target._replace(base_url=serving(ggml.whisper))
     timeout = max(timeout, LOCAL_TIMEOUT)
+    # Held for the length of the request: an hour of meeting takes the
+    # server a while, and the idle unload has to count that as the model
+    # being used rather than as nobody wanting it.
     try:
-        return _multipart_transcribe(target, audio_path, language, prompt,
-                                     response_format, granularity, timeout,
-                                     aborter)
+        with ggml.whisper.busy():
+            return _multipart_transcribe(target, audio_path, language, prompt,
+                                         response_format, granularity, timeout,
+                                         aborter)
     except ApiError as exc:
         raise local_failure(target.service, ggml.whisper, exc) from None
 

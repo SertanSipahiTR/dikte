@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- A local model that has sat unused for ten minutes (Settings → API and
+  models → Models on this machine, off or any number of minutes) is unloaded
+  and its memory given back, over a gigabyte for whisper and several for an
+  LLM; the next dictation loads it again. A request in flight, a file being
+  transcribed or an hour of meeting, keeps it loaded. The tray menu says
+  which models are loaded and unloads them by hand.
 - A recording can be paused and resumed: a shortcut of your choosing under
   Settings → Shortcuts, the tray menu, or `dikte pause`. The microphone stays
   Dikte's and what was said so far stays; what is said while it is held is
