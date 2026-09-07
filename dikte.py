@@ -131,14 +131,20 @@ def replier(conn):
     """The one answer a connection gets, and then it is done.
 
     A request that waited for its run may find the terminal gone by the
-    time the answer is ready, which is a closed socket and not an error.
+    time the answer is ready, which is a closed socket and not an error -
+    or a socket freed altogether, since one is deleted with its disconnect,
+    and that is not an error either: the reply is to nobody, and the others
+    waiting on the same run are answered after it.
     """
     def reply(payload):
-        if conn.state() != QLocalSocket.LocalSocketState.ConnectedState:
-            return
-        conn.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        conn.flush()
-        conn.disconnectFromServer()
+        try:
+            if conn.state() != QLocalSocket.LocalSocketState.ConnectedState:
+                return
+            conn.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            conn.flush()
+            conn.disconnectFromServer()
+        except RuntimeError:
+            pass
     return reply
 
 

@@ -20,6 +20,7 @@ import threading
 import unittest
 from unittest import mock
 
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
@@ -33,6 +34,7 @@ import hub
 import meeting
 import worker
 from overlay import Overlay
+from runstate import DICTATION, RunState
 from tests.support import DikteTest, linux_only, tone, windows_only
 
 ALIVE = audio.MicProbe(-6.0, -25.0, True)
@@ -1450,6 +1452,27 @@ class ReadingTheSocket(unittest.TestCase):
         self.assertTrue(conn.disconnected)
         self.assertEqual(requests, [])
 
+
+
+class AWaiterWhoseTerminalHungUp(DikteTest):
+    """A `--wait` request whose terminal closed before its run was over.
+
+    The socket is freed the moment it hangs up (disconnected, then
+    deleteLater), and the reply kept for it among the waiters is then a
+    reply to nobody. It raised a RuntimeError out of settle(), which had
+    already taken the whole list: whoever else was waiting on the same run
+    was never answered, and their terminal waited for good.
+    """
+
+    def test_the_others_waiting_on_the_run_are_still_answered(self):
+        gone = QLocalSocket()
+        heard = []
+        runs = RunState()
+        runs.waiters[DICTATION] = [dikte.replier(gone), heard.append]
+        sip.delete(gone)
+        runs.settle(DICTATION, {"ok": True, "state": "idle"})
+        self.assertEqual(heard, [{"ok": True, "state": "idle"}])
+        self.assertEqual(runs.waiters, {})
 
 
 class Subscribing(DikteTest):

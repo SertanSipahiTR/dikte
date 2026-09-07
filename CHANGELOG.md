@@ -34,6 +34,13 @@ follows [Semantic Versioning](https://semver.org/).
   settings it shows; the window itself is what reads them together and
   what a Save merges. The tabs look and save exactly as they did.
 
+### Fixed
+- A `dikte record --wait` (or `ask --wait`, `meeting --wait`) whose
+  terminal closed before its run was over no longer leaves everyone else
+  waiting on the same run without an answer. Qt frees the socket of a
+  terminal that hangs up, and the reply kept for it raised on the way to
+  the others.
+
 ## [1.1.0] — 2026-09-04
 
 Why 1.1.0: the User-Agent has claimed 1.0 since the first request, and what has
