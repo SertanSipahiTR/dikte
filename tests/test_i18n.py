@@ -226,39 +226,41 @@ class DynamicLabels(unittest.TestCase):
                 self.assertIn(label, i18n.TR)
 
     def test_every_provider_label_offered_is_in_the_table(self):
-        import settings_ui
-        offered = (settings_ui.TRANSCRIBE_PROVIDERS
-                   + settings_ui.CLEANUP_PROVIDERS
-                   + settings_ui.ASSISTANT_PROVIDERS)
+        import settings_agent
+        import settings_api
+        offered = (settings_api.TRANSCRIBE_PROVIDERS
+                   + settings_api.CLEANUP_PROVIDERS
+                   + settings_agent.ASSISTANT_PROVIDERS)
         for label, _ in offered:
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
 
     def test_permission_and_sandbox_labels(self):
-        import settings_ui
-        for label, _ in (settings_ui.PERMISSION_MODES
-                         + settings_ui.CODEX_SANDBOXES):
+        import settings_agent
+        for label, _ in (settings_agent.PERMISSION_MODES
+                         + settings_agent.CODEX_SANDBOXES):
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
 
     def test_reasoning_level_labels(self):
-        import settings_ui
-        for label, _ in settings_ui.REASONING_LEVELS:
+        import settings_widgets
+        for label, _ in settings_widgets.REASONING_LEVELS:
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
 
     def test_language_and_corner_labels(self):
-        import settings_ui
-        for label, _ in settings_ui.UI_LANGUAGES + settings_ui.LANGUAGES:
+        import settings_general
+        import settings_widgets
+        for label, _ in settings_general.UI_LANGUAGES + settings_widgets.LANGUAGES:
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
-        for corner in settings_ui.CORNERS:
+        for corner in settings_general.CORNERS:
             with self.subTest(corner=corner):
                 self.assertIn(corner, i18n.TR)
 
     def test_meeting_status_labels(self):
-        import settings_ui
-        for label in settings_ui.MEETING_STATUS.values():
+        import settings_minutes
+        for label in settings_minutes.MEETING_STATUS.values():
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
 

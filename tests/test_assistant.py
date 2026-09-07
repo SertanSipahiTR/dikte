@@ -1062,8 +1062,8 @@ class TheAgentTable(DikteTest):
                          "assistant_openrouter_model")
 
     def test_the_labels_are_the_ones_the_settings_window_shows(self):
-        import settings_ui
-        self.assertEqual(settings_ui.ASSISTANT_PROVIDERS,
+        import settings_agent
+        self.assertEqual(settings_agent.ASSISTANT_PROVIDERS,
                          [(row.label, name)
                           for name, row in assistant.AGENTS.items()])
 

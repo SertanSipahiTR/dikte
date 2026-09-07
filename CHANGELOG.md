@@ -24,6 +24,9 @@ follows [Semantic Versioning](https://semver.org/).
   setting and the run for the third. The meeting's key check, the settings
   boxes and `dikte ask --model` read the rows. Nothing changes in what any
   provider does.
+- The settings window is nine modules, one per tab, each answering for the
+  settings it shows; the window itself is what reads them together and
+  what a Save merges. The tabs look and save exactly as they did.
 
 ## [1.1.0] — 2026-09-04
 

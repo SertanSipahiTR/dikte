@@ -1,0 +1,151 @@
+"""The History tab: what was dictated, and how much of it is kept."""
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+    QMenu, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
+)
+
+import config as cfg
+from i18n import t
+from settings_widgets import Tab
+
+
+class HistoryTab(Tab):
+
+    def __init__(self, conf):
+        super().__init__(conf)
+        layout = QVBoxLayout(self)
+        self.history = QListWidget()
+        self.history.setWordWrap(True)
+        self.history.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self._history_menu)
+        delete_key = QShortcut(QKeySequence.StandardKey.Delete, self.history)
+        delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete_key.activated.connect(self._delete_history)
+        layout.addWidget(self.history, 1)
+
+        self.history_limit = QSpinBox()
+        self.history_limit.setRange(0, 10000)
+        self.history_limit.setSpecialValueText(t("no limit"))
+        self.history_limit.setSuffix(t(" entries"))
+        self.history_limit.setToolTip(t(
+            "Once the history passes this many entries, the oldest one is dropped "
+            "every time a new one arrives. Set it to 0 to keep everything."
+        ))
+        limit_row = QHBoxLayout()
+        limit_row.addWidget(QLabel(t("Keep at most")))
+        limit_row.addWidget(self.history_limit)
+        limit_row.addStretch(1)
+        layout.addLayout(limit_row)
+
+        copy = QPushButton(t("Copy selected to clipboard"))
+        copy.clicked.connect(self._copy_history)
+        delete = QPushButton(t("Delete selected"))
+        delete.clicked.connect(self._delete_history)
+        clear = QPushButton(t("Clear history"))
+        clear.clicked.connect(self._clear_history)
+        reload_ = QPushButton(t("Reload"))
+        reload_.clicked.connect(self.reload)
+        row = QHBoxLayout()
+        row.addWidget(copy)
+        row.addWidget(delete)
+        row.addStretch(1)
+        row.addWidget(clear)
+        row.addWidget(reload_)
+        layout.addLayout(row)
+
+    def load(self):
+        self.history_limit.setValue(max(0, int(self.conf["history_limit"])))
+        self.reload()
+
+    def entered(self):
+        return {"history_limit": self.history_limit.value()}
+
+    def reload(self):
+        self.history.clear()
+        for row in reversed(cfg.read_history(self.conf["history_limit"])):
+            text = (row.get("text") or "").replace("\n", " ")
+            preview = text[:110] + ("…" if len(text) > 110 else "")
+            header = t("{ts}  ({duration} s)",
+                       ts=row.get("ts", ""), duration=row.get("duration", 0))
+            if row.get("mode") == "ask":
+                # The text of an answer says nothing about what was asked, and
+                # out of that context half of them read like non sequiturs.
+                asked = (row.get("question") or row.get("raw") or "").replace("\n", " ")
+                header += t("  ·  asked Claude: {question}",
+                            question=asked[:60] + ("…" if len(asked) > 60 else ""))
+            item = QListWidgetItem(f"{header}\n{preview}")
+            item.setData(Qt.ItemDataRole.UserRole, row)
+            self.history.addItem(item)
+
+    def _selected_rows(self):
+        """Selected entries, newest first, the order they are listed in."""
+        items = sorted(self.history.selectedItems(), key=self.history.row)
+        return [item.data(Qt.ItemDataRole.UserRole) for item in items]
+
+    def _copy_history(self):
+        rows = self._selected_rows()
+        if rows:
+            QGuiApplication.clipboard().setText(
+                "\n\n".join(row.get("text", "") for row in rows)
+            )
+
+    def _delete_history(self):
+        rows = self._selected_rows()
+        if not rows:
+            return
+        # One entry goes without asking; a multi-selection is easy to make by
+        # accident, and there is no undo.
+        if len(rows) > 1 and not self._confirm(
+            t("Delete the {count} selected entries?", count=len(rows))
+        ):
+            return
+        self._rewrite_history(lambda: cfg.delete_history(rows))
+
+    def _clear_history(self):
+        if not self.history.count():
+            return
+        if not self._confirm(t("Delete the whole history? This cannot be undone.")):
+            return
+        self._rewrite_history(cfg.clear_history)
+
+    def _confirm(self, question, title=None):
+        answer = QMessageBox.question(
+            self, title or t("History"), question,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _rewrite_history(self, action):
+        try:
+            action()
+        except OSError as exc:
+            QMessageBox.warning(self, t("History"), t("Failed: {error}", error=exc))
+        self.reload()
+
+    def _history_menu(self, pos):
+        item = self.history.itemAt(pos)
+        if item is not None and not item.isSelected():
+            self.history.setCurrentItem(item)
+        menu = QMenu(self)
+        copy = menu.addAction(t("Copy selected to clipboard"))
+        delete = menu.addAction(t("Delete selected"))
+        menu.addSeparator()
+        clear = menu.addAction(t("Clear history"))
+        has_selection = bool(self.history.selectedItems())
+        copy.setEnabled(has_selection)
+        delete.setEnabled(has_selection)
+        clear.setEnabled(self.history.count() > 0)
+        chosen = menu.exec(self.history.viewport().mapToGlobal(pos))
+        if chosen is copy:
+            self._copy_history()
+        elif chosen is delete:
+            self._delete_history()
+        elif chosen is clear:
+            self._clear_history()

@@ -193,7 +193,9 @@ worker.py         transkript → temizleme → pano → yapıştırma
 vad.py            kayıtta gerçekten konuşma var mı kararı
 filetranscribe.py dosyadan transkript: ffmpeg, parçalama, zaman damgaları
 overlay.py        köşedeki gösterge
-settings_ui.py    ayarlar penceresi
+settings_ui.py    ayarlar penceresi: sekmeler bir arada, tek Kaydet
+settings_*.py     sekme başına bir modül: general, api, rules, agent, meeting, minutes, file, shortcuts, history
+modelbox.py       yerel modeli listeleyen, indiren ve silen kutu
 hotkey.py         kısayol kurulumu (KDE, GNOME, Windows) ile evdev ve RegisterHotKey dinleyicileri
 paste.py          pano ve yapıştırma tuşu: wl-clipboard/ydotool, xclip/xdotool ya da Win32
 trayicon.py       simge, dosya olarak değil çizilerek

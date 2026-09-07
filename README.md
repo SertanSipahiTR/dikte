@@ -191,7 +191,9 @@ worker.py         transcribe → clean up → clipboard → paste
 vad.py            deciding whether a recording holds speech at all
 filetranscribe.py file transcription: ffmpeg, chunking, timestamps
 overlay.py        the corner indicator
-settings_ui.py    settings window
+settings_ui.py    the settings window: the tabs together, one Save
+settings_*.py     one tab each: general, api, rules, agent, meeting, minutes, file, shortcuts, history
+modelbox.py       the box that lists, downloads and deletes a local model
 hotkey.py         shortcut installation (KDE, GNOME, Windows) and the evdev and RegisterHotKey listeners
 paste.py          the clipboard and the paste key: wl-clipboard/ydotool, xclip/xdotool or Win32
 trayicon.py       the icon, drawn rather than shipped

@@ -678,7 +678,7 @@ class TheCleanerTable(DikteTest):
         self.assertEqual(cleanup.CLEANERS["codex"].fallback, "codex")
 
     def test_the_labels_are_the_ones_the_settings_window_shows(self):
-        import settings_ui
-        self.assertEqual(settings_ui.CLEANUP_PROVIDERS,
+        import settings_api
+        self.assertEqual(settings_api.CLEANUP_PROVIDERS,
                          [(row.label, name)
                           for name, row in cleanup.CLEANERS.items()])

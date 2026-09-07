@@ -9,14 +9,21 @@ next time anybody presses Save. That is the failure this catches.
 import unittest
 from unittest import mock
 
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QApplication, QMessageBox, QTabWidget
 
 import assistant
+import audio
 import cleanup
 import config as cfg
 import hotkey
 import overlay as overlay_module
+import settings_api
+import settings_shortcuts
 import settings_ui
+import settings_widgets
+from i18n import t
+from settings_widgets import select_data
 from tests.support import (
     DikteTest,
     linux_only,
@@ -119,13 +126,11 @@ class Settings(DikteTest):
         # waiting for somebody to press OK.
         self.enterContext(only_these_tools())
         self.enterContext(mock.patch.object(QMessageBox, "information"))
-        self.enterContext(mock.patch.object(settings_ui.SettingsWindow,
-                                            "_load_models"))
-        self.enterContext(mock.patch.object(settings_ui.SettingsWindow,
-                                            "_load_transcribe_models"))
-        self.enterContext(mock.patch.object(settings_ui.hotkey, "APPLICATIONS_DIR",
+        self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_models"))
+        self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_transcribe_models"))
+        self.enterContext(mock.patch.object(hotkey, "APPLICATIONS_DIR",
                                             self.path("applications")))
-        self.enterContext(mock.patch.object(settings_ui.hotkey, "SHORTCUTS_FILE",
+        self.enterContext(mock.patch.object(hotkey, "SHORTCUTS_FILE",
                                             self.path("kglobalshortcutsrc")))
 
     def window(self, conf):
@@ -139,7 +144,7 @@ class Settings(DikteTest):
         reaches for afterwards is not, so a provider added to the first and not
         to the second closes the window the moment somebody chooses it."""
         window = self.window(cfg.Config())
-        box = window.transcribe_provider
+        box = window.api.transcribe_provider
         self.assertEqual(box.count(), len(cfg.TRANSCRIBERS) + 1)   # and local
         for index in range(box.count()):
             with self.subTest(provider=box.itemData(index)):
@@ -150,7 +155,7 @@ class Settings(DikteTest):
         nobody can guess what to type into."""
         for name in cfg.TRANSCRIBERS:
             with self.subTest(provider=name):
-                self.assertTrue(settings_ui.TRANSCRIBE_MODELS.get(name))
+                self.assertTrue(settings_api.TRANSCRIBE_MODELS.get(name))
 
     def test_the_window_carries_the_application_icon(self):
         """The one in the corner of the title bar and on the taskbar button.
@@ -162,9 +167,40 @@ class Settings(DikteTest):
 
     def test_the_window_opens_with_every_tab_on_it(self):
         window = self.window(cfg.Config())
-        tabs = window.findChildren(settings_ui.QTabWidget)[0]
+        tabs = window.findChildren(QTabWidget)[0]
         self.assertEqual(tabs.count(), 9)
         self.assertEqual(window.windowTitle(), "Dikte Settings")
+
+    def test_every_tab_answers_for_settings_of_its_own(self):
+        """Save reads one dictionary off the tabs together, so two tabs
+        claiming the same key would have one silently overrule the other,
+        and a key no tab claims would never be written."""
+        window = self.window(cfg.Config())
+        claimed = {}
+        for tab in window.pages:
+            for key in tab.entered():
+                self.assertNotIn(key, claimed,
+                                 f"{key} is read by two tabs: {claimed.get(key)}"
+                                 f" and {type(tab).__name__}")
+                claimed[key] = type(tab).__name__
+        self.assertEqual(set(claimed), set(window._snapshot))
+
+    def test_an_openrouter_model_list_reaches_the_meeting_tab_too(self):
+        """One fetch serves both boxes that offer OpenRouter models."""
+        window = self.window(cfg.Config())
+        window.api._on_models_loaded(["a/model", "b/model"], "")
+        for box in (window.api.cleanup_model, window.meeting.meeting_model):
+            with self.subTest(box=box):
+                self.assertEqual([box.itemText(i) for i in range(box.count())],
+                                 ["a/model", "b/model"])
+
+    def test_closing_the_window_reaches_every_tab(self):
+        window = self.window(self.config())
+        stopped = []
+        for tab in window.pages:
+            self.patch_attr(tab, "stop", lambda tab=tab: stopped.append(tab))
+        window.close()
+        self.assertEqual(stopped, list(window.pages))
 
     def test_saving_without_touching_anything_changes_nothing(self):
         """Every widget has to load what is stored, or Save writes its default
@@ -180,8 +216,8 @@ class Settings(DikteTest):
         merged values sat in memory until a restart lost them."""
         window = self.window(cfg.Config())
         with mock.patch.object(cfg.Config, "save", side_effect=OSError("disk full")), \
-                mock.patch.object(settings_ui.QMessageBox, "warning") as warned, \
-                mock.patch.object(settings_ui.QMessageBox, "information") as saved:
+                mock.patch.object(QMessageBox, "warning") as warned, \
+                mock.patch.object(QMessageBox, "information") as saved:
             window._save()
         warned.assert_called_once()
         self.assertIn("disk full", warned.call_args.args[2])
@@ -194,8 +230,8 @@ class Settings(DikteTest):
         stood open was reverted by ticking a box."""
         window = self.window(cfg.Config())
         self.write_config({"cleanup_model": "changed/outside"})
-        window.file_timestamps.setChecked(True)
-        window._remember_file_choices()
+        window.file.file_timestamps.setChecked(True)
+        window.file.remember()
         stored = self.read_config_file()
         self.assertEqual(stored["cleanup_model"], "changed/outside")
         self.assertTrue(stored["file_timestamps"])
@@ -203,14 +239,14 @@ class Settings(DikteTest):
     def test_installing_a_shortcut_keeps_a_change_made_outside(self):
         window = self.window(cfg.Config())
         self.write_config({"cleanup_model": "changed/outside"})
-        with mock.patch.object(settings_ui.hotkey, "conflicting_shortcuts",
+        with mock.patch.object(hotkey, "conflicting_shortcuts",
                                return_value=[]), \
-                mock.patch.object(settings_ui.hotkey, "install_shortcut",
+                mock.patch.object(hotkey, "install_shortcut",
                                   return_value=(True, "installed")):
-            window._install_shortcut("toggle")
+            window.shortcuts.install("toggle")
         stored = self.read_config_file()
         self.assertEqual(stored["cleanup_model"], "changed/outside")
-        self.assertEqual(stored["shortcut"], settings_ui.hotkey.DEFAULT_TOGGLE)
+        self.assertEqual(stored["shortcut"], hotkey.DEFAULT_TOGGLE)
 
     def test_a_setting_of_your_own_survives_the_round_trip(self):
         self.write_config(CHANGED)
@@ -234,14 +270,14 @@ class Settings(DikteTest):
     def test_the_model_box_on_screen_belongs_to_whoever_cleans_up(self):
         """An OpenRouter id and a Claude alias are not the same field."""
         window = self.window(cfg.Config())
-        boxes = {"openrouter": window.cleanup_model_row,
-                 "google": window.cleanup_google_model_row,
-                 "zai": window.cleanup_zai_model_row,
-                 "claude": window.cleanup_claude_model,
-                 "codex": window.cleanup_codex_model}
+        boxes = {"openrouter": window.api.cleanup_model_row,
+                 "google": window.api.cleanup_google_model_row,
+                 "zai": window.api.cleanup_zai_model_row,
+                 "claude": window.api.cleanup_claude_model,
+                 "codex": window.api.cleanup_codex_model}
         for provider, box in boxes.items():
             with self.subTest(provider=provider):
-                window._select_data(window.cleanup_provider, provider)
+                select_data(window.api.cleanup_provider, provider)
                 shown = [name for name, other in boxes.items()
                          if not other.isHidden()]
                 self.assertEqual(shown, [provider])
@@ -268,7 +304,7 @@ class Settings(DikteTest):
         outside = cfg.Config()
         outside["silence_db"] = -42.0
         outside.save()                      # what `dikte config set` leaves
-        window.max_seconds.setValue(120)    # the window's own edit
+        window.general.max_seconds.setValue(120)    # the window's own edit
         window._save()
         stored = self.read_config_file()
         self.assertEqual(stored["silence_db"], -42.0)
@@ -279,7 +315,7 @@ class Settings(DikteTest):
         """An edit somebody can see beats one they cannot."""
         conf = cfg.Config()
         window = self.window(conf)
-        window.silence_db.setValue(-70)
+        window.general.silence_db.setValue(-70)
         outside = cfg.Config()
         outside["silence_db"] = -42.0
         outside.save()
@@ -294,7 +330,7 @@ class Settings(DikteTest):
         edit only counts once."""
         conf = cfg.Config()
         window = self.window(conf)
-        window.max_seconds.setValue(120)    # the window's own edit
+        window.general.max_seconds.setValue(120)    # the window's own edit
         window._save()
         outside = cfg.Config()
         outside["max_seconds"] = 600        # what `dikte config set` leaves
@@ -307,7 +343,7 @@ class Settings(DikteTest):
         swap is said out loud, and so is the fact that nothing but dictation
         is touched."""
         window = self.window(cfg.Config())
-        tip = window.spoken_punctuation.toolTip()
+        tip = window.rules.spoken_punctuation.toolTip()
         self.assertIn("Speech language", tip)
         self.assertIn("ordinary words", tip)
         self.assertIn("dictation tool", tip)
@@ -315,7 +351,7 @@ class Settings(DikteTest):
 
     def test_the_silence_stop_tooltip_names_what_it_reaches(self):
         window = self.window(cfg.Config())
-        self.assertIn("agent prompts", window.vad_stop_seconds.toolTip())
+        self.assertIn("agent prompts", window.general.vad_stop_seconds.toolTip())
 
     def test_a_setting_without_a_widget_survives_a_save(self):
         """Base URLs and the finer recording thresholds have no boxes, and
@@ -341,7 +377,7 @@ class Settings(DikteTest):
         conf = self.config(openai_api_key="sk-mine", cleanup_model="some/model")
         conf.save()
         window = self.window(conf)
-        window.max_seconds.setValue(120)
+        window.general.max_seconds.setValue(120)
         cfg.CONFIG_FILE.write_text("{not json any more", encoding="utf-8")
         window._save()
         stored = self.read_config_file()
@@ -361,8 +397,8 @@ class Settings(DikteTest):
         wrong moment. The box that offers local models has guarded against
         exactly this since it was written; these three never did.
         """
-        self.patch_attr(settings_ui.audio, "list_sources", lambda: [])
-        self.patch_attr(settings_ui.audio, "list_monitors", lambda: [])
+        self.patch_attr(audio, "list_sources", lambda: [])
+        self.patch_attr(audio, "list_monitors", lambda: [])
         chosen = {
             "mic_target": "OpenAL Soft on Kulaklık (AirPods Pro)",
             "meeting_mic_target": "OpenAL Soft on Mikrofon Dizisi",
@@ -375,20 +411,20 @@ class Settings(DikteTest):
                 self.assertEqual(conf[setting], value)
 
     def test_a_device_that_is_there_is_still_chosen_from_the_list(self):
-        self.patch_attr(settings_ui.audio, "list_sources",
+        self.patch_attr(audio, "list_sources",
                         lambda: [("a-mic", "A Microphone")])
         conf = self.config(mic_target="a-mic")
         window = self.window(conf)
-        self.assertEqual(window.mic.currentText(), "A Microphone")
+        self.assertEqual(window.general.mic.currentText(), "A Microphone")
         window._save()
         self.assertEqual(conf["mic_target"], "a-mic")
 
     def test_choosing_the_default_still_empties_the_setting(self):
         """Keeping a missing device must not make "no choice" unreachable."""
-        self.patch_attr(settings_ui.audio, "list_sources", lambda: [])
+        self.patch_attr(audio, "list_sources", lambda: [])
         conf = self.config(mic_target="OpenAL Soft on gone")
         window = self.window(conf)
-        window.mic.setCurrentIndex(0)
+        window.general.mic.setCurrentIndex(0)
         window._save()
         self.assertEqual(conf["mic_target"], "")
 
@@ -399,25 +435,25 @@ class Settings(DikteTest):
         threads are still reporting to. Nothing was ever told to stop, so a
         download went on filling a part file for a window nobody could see."""
         window = self.window(self.config())
-        window.local_whisper._downloading = True
-        window.local_llm._downloading = True
+        window.api.local_whisper._downloading = True
+        window.api.local_llm._downloading = True
         stopped = []
-        self.patch_attr(window.transcriber, "stop",
+        self.patch_attr(window.file.transcriber, "stop",
                         lambda: stopped.append(True))
         window.close()
-        self.assertTrue(window.local_whisper._stop, "whisper kept downloading")
-        self.assertTrue(window.local_llm._stop, "the model kept downloading")
+        self.assertTrue(window.api.local_whisper._stop, "whisper kept downloading")
+        self.assertTrue(window.api.local_llm._stop, "the model kept downloading")
         self.assertEqual(stopped, [True])
 
     def test_closing_it_while_nothing_runs_is_harmless(self):
         window = self.window(self.config())
         window.close()
-        self.assertFalse(window.local_whisper._stop)
+        self.assertFalse(window.api.local_whisper._stop)
 
     def test_every_offered_combination_works_on_this_platform(self):
         """The box is editable and this is only a shortlist, but a suggestion
         the listener here cannot register is a suggestion that does nothing."""
-        for combination in settings_ui.SHORTCUTS:
+        for combination in settings_shortcuts.SHORTCUTS:
             with self.subTest(combination=combination):
                 self.assertTrue(hotkey.parses(combination))
 
@@ -426,10 +462,10 @@ class Settings(DikteTest):
         and never fired: the setting looked right and the key did nothing."""
         conf = self.config()
         window = self.window(conf)
-        box, _status, _missing = window._shortcut_rows["toggle"]
+        box, _status, _missing = window.shortcuts.rows["toggle"]
         box.setCurrentText("Ctrl+;")
-        with mock.patch.object(settings_ui.QMessageBox, "warning") as warned, \
-                mock.patch.object(settings_ui.QMessageBox, "information"):
+        with mock.patch.object(QMessageBox, "warning") as warned, \
+                mock.patch.object(QMessageBox, "information"):
             window._save()
         warned.assert_called_once()
         self.assertIn("Ctrl+;", warned.call_args.args[2])
@@ -444,26 +480,26 @@ class Settings(DikteTest):
         and every row read "No global shortcut installed" while the shortcut
         was working."""
         window = self.window(self.config())
-        self.assertEqual(window._install_buttons, {})
+        self.assertEqual(window.shortcuts.buttons, {})
         for which in hotkey.SHORTCUTS:
             with self.subTest(shortcut=which):
-                _box, status, _missing = window._shortcut_rows[which]
+                _box, status, _missing = window.shortcuts.rows[which]
                 self.assertNotIn("installed", status.text().lower())
 
     @linux_only
     def test_a_desktop_register_still_gets_its_buttons(self):
         window = self.window(self.config())
-        self.assertEqual(set(window._install_buttons), set(hotkey.SHORTCUTS))
+        self.assertEqual(set(window.shortcuts.buttons), set(hotkey.SHORTCUTS))
 
     def test_the_buttons_are_named_after_the_desktop_they_install_into(self):
         window = self.window(self.config())
-        for which, (install, _remove) in window._install_buttons.items():
+        for which, (install, _remove) in window.shortcuts.buttons.items():
             with self.subTest(shortcut=which):
                 self.assertIn(hotkey.desktop_name(), install.text())
 
     def test_every_global_shortcut_has_a_row_of_its_own(self):
         window = self.window(cfg.Config())
-        self.assertEqual(set(window._shortcut_rows), set(hotkey.SHORTCUTS))
+        self.assertEqual(set(window.shortcuts.rows), set(hotkey.SHORTCUTS))
 
     def test_the_box_offers_the_combination_it_defaults_to(self):
         """A shortlist that leaves out the default is a settings window
@@ -473,14 +509,14 @@ class Settings(DikteTest):
             if not default:
                 continue
             with self.subTest(shortcut=spec.verb, combination=default):
-                self.assertIn(default, settings_ui.SHORTCUTS)
+                self.assertIn(default, settings_shortcuts.SHORTCUTS)
 
     def test_emptying_a_shortcut_turns_it_off_but_not_the_toggle(self):
         """The application is unusable without the toggle, so that one box
         falls back. The rest stay empty, which is how they are switched off."""
         conf = cfg.Config()
         window = self.window(conf)
-        for box, _status, _missing in window._shortcut_rows.values():
+        for box, _status, _missing in window.shortcuts.rows.values():
             box.setCurrentText("")
         window._save()
         self.assertEqual(conf["shortcut"], hotkey.SHORTCUTS["toggle"].fallback)
@@ -491,10 +527,10 @@ class Settings(DikteTest):
     def test_installing_the_discard_key_writes_its_own_entry(self):
         conf = cfg.Config()
         window = self.window(conf)
-        window._shortcut_rows["cancel"][0].setCurrentText("Meta+Shift+Space")
-        with mock.patch.object(settings_ui.hotkey, "install_shortcut",
+        window.shortcuts.rows["cancel"][0].setCurrentText("Meta+Shift+Space")
+        with mock.patch.object(hotkey, "install_shortcut",
                                return_value=(True, "saved")) as install:
-            window._install_shortcut("cancel")
+            window.shortcuts.install("cancel")
         combo, command = install.call_args.args
         self.assertEqual(combo, "Meta+Shift+Space")
         self.assertTrue(command.endswith(" cancel"))
@@ -518,8 +554,8 @@ class Settings(DikteTest):
         conf = cfg.Config()
         window = self.window(conf)
         for provider in ("groq", "openrouter"):
-            window.transcribe_provider.setCurrentIndex(
-                window.transcribe_provider.findData(provider))
+            window.api.transcribe_provider.setCurrentIndex(
+                window.api.transcribe_provider.findData(provider))
         window._save()
         self.assertEqual(conf["transcribe_provider"], "openrouter")
         self.assertEqual(conf["transcribe_model"], "gpt-4o-transcribe")
@@ -527,14 +563,14 @@ class Settings(DikteTest):
 
     def test_the_provider_box_offers_every_provider_config_knows(self):
         window = self.window(cfg.Config())
-        offered = [window.transcribe_provider.itemData(i)
-                   for i in range(window.transcribe_provider.count())]
+        offered = [window.api.transcribe_provider.itemData(i)
+                   for i in range(window.api.transcribe_provider.count())]
         self.assertEqual(offered, ["local"] + list(cfg.TRANSCRIBERS))
 
     def test_the_cleanup_box_offers_everyone_cleanup_py_dispatches_to(self):
         window = self.window(cfg.Config())
-        offered = [window.cleanup_provider.itemData(i)
-                   for i in range(window.cleanup_provider.count())]
+        offered = [window.api.cleanup_provider.itemData(i)
+                   for i in range(window.api.cleanup_provider.count())]
         self.assertEqual(sorted(offered), sorted(cleanup.PROVIDERS))
 
     def test_the_agent_box_offers_everyone_assistant_py_dispatches_to(self):
@@ -542,15 +578,15 @@ class Settings(DikteTest):
         This one did not, and a list typed out beside a list it has to agree
         with is how this project has gone wrong five times now."""
         window = self.window(cfg.Config())
-        offered = [window.assistant_provider.itemData(i)
-                   for i in range(window.assistant_provider.count())]
+        offered = [window.agent.assistant_provider.itemData(i)
+                   for i in range(window.agent.assistant_provider.count())]
         self.assertEqual(sorted(offered), sorted(assistant.PROVIDERS))
 
     def test_every_thinking_level_offered_is_one_a_cli_understands(self):
         """Each maps the words to what its own flag accepts, and a level with
         no row in those tables falls to "" - which is the same answer as "the
         model's own default", so choosing High would quietly mean nothing."""
-        for label, value in settings_ui.REASONING_LEVELS:
+        for label, value in settings_widgets.REASONING_LEVELS:
             if not value:
                 continue
             with self.subTest(level=label):
@@ -563,7 +599,7 @@ class Settings(DikteTest):
         the window down with a KeyError the moment it was chosen."""
         for provider in cfg.TRANSCRIBERS:
             with self.subTest(provider=provider):
-                self.assertIn(provider, settings_ui.TRANSCRIBE_MODELS)
+                self.assertIn(provider, settings_api.TRANSCRIBE_MODELS)
 
     def test_the_round_trip_covers_every_provider_key_and_model(self):
         """CHANGED is what proves a setting survives being saved and read
@@ -581,7 +617,7 @@ class Settings(DikteTest):
         settings sit on different rows with nothing linking them. The line
         under the provider said where cleanup runs, not where the words go."""
         window = self.window(self.config(cleanup_provider="openrouter"))
-        said = window.models_label.text().lower()
+        said = window.api.models_label.text().lower()
         self.assertIn("sent", said)
         self.assertIn("openrouter", said)
 
@@ -589,7 +625,7 @@ class Settings(DikteTest):
         """The Google key is the one speech to text already uses; the line
         under the provider is where that is said."""
         window = self.window(self.config(cleanup_provider="google"))
-        said = window.models_label.text().lower()
+        said = window.api.models_label.text().lower()
         self.assertIn("google", said)
         self.assertIn("key", said)
 
@@ -597,46 +633,46 @@ class Settings(DikteTest):
         """The Z.ai key is the one a coding plan opens; the line under the
         provider is where that is said."""
         window = self.window(self.config(cleanup_provider="zai"))
-        said = window.models_label.text().lower()
+        said = window.api.models_label.text().lower()
         self.assertIn("z.ai", said)
         self.assertIn("key", said)
 
     def test_the_zai_key_row_is_round_tripped_like_the_others(self):
         self.write_config({"zai_api_key": "zk-mine"})
         window = self.window(cfg.Config())
-        self.assertEqual(window.zai_key.text(), "zk-mine")
-        window.zai_key.setText("zk-typed")
+        self.assertEqual(window.api.zai_key.text(), "zk-mine")
+        window.api.zai_key.setText("zk-typed")
         window._save()
         self.assertEqual(self.read_config_file()["zai_api_key"], "zk-typed")
 
     def test_the_disallowed_tools_row_is_round_tripped_like_the_others(self):
         self.write_config({"assistant_disallowed_tools": "Bash"})
         window = self.window(cfg.Config())
-        self.assertEqual(window.assistant_disallowed_tools.text(), "Bash")
-        window.assistant_disallowed_tools.setText("Bash, WebFetch")
+        self.assertEqual(window.agent.assistant_disallowed_tools.text(), "Bash")
+        window.agent.assistant_disallowed_tools.setText("Bash, WebFetch")
         window._save()
         self.assertEqual(self.read_config_file()["assistant_disallowed_tools"],
                          "Bash, WebFetch")
 
     def test_cleaning_up_here_says_that_nothing_leaves(self):
         window = self.window(self.config(cleanup_provider="local"))
-        said = window.models_label.text().lower()
+        said = window.api.models_label.text().lower()
         self.assertIn("nothing", said)
 
     def test_the_answer_to_a_test_lands_under_the_key_it_was_asked_about(self):
         """One signal serves all three buttons, so it carries which one asked."""
         window = self.window(cfg.Config())
-        window._on_test_done("groq", True, "it works")
-        button, answer = window._testers["groq"]
+        window.api._on_test_done("groq", True, "it works")
+        button, answer = window.api._testers["groq"]
         self.assertEqual(answer.text(), "✓ it works")
         self.assertTrue(button.isEnabled())
-        self.assertEqual(window._testers["openai"][1].text(), "")
+        self.assertEqual(window.api._testers["openai"][1].text(), "")
 
     def test_a_key_lands_in_the_field_of_its_own_provider(self):
         self.write_config({"groq_api_key": "gsk-mine"})
         window = self.window(cfg.Config())
-        self.assertEqual(window.groq_key.text(), "gsk-mine")
-        self.assertEqual(window.openai_key.text(), "")
+        self.assertEqual(window.api.groq_key.text(), "gsk-mine")
+        self.assertEqual(window.api.openai_key.text(), "")
 
     def test_saving_applies_the_lowered_history_limit_at_once(self):
         for index in range(10):
@@ -662,8 +698,8 @@ class Settings(DikteTest):
         """They are ticked to transcribe one file, not to fill in a form."""
         self.write_config({"file_timestamps": False, "file_cleanup": True})
         window = self.window(cfg.Config())
-        window.file_timestamps.setChecked(True)
-        window.file_cleanup.setChecked(False)
+        window.file.file_timestamps.setChecked(True)
+        window.file.file_cleanup.setChecked(False)
         stored = self.read_config_file()
         self.assertTrue(stored["file_timestamps"])
         self.assertFalse(stored["file_cleanup"])
@@ -674,8 +710,8 @@ class Settings(DikteTest):
         with mock.patch.object(conf, "save") as save:
             window = self.window(conf)
         save.assert_not_called()
-        self.assertTrue(window.file_timestamps.isChecked())
-        self.assertFalse(window.file_cleanup.isChecked())
+        self.assertTrue(window.file.file_timestamps.isChecked())
+        self.assertFalse(window.file.file_cleanup.isChecked())
 
     def test_the_run_button_comes_back_when_the_stop_lands(self):
         """In whichever language, since the worker says so through t() too."""
@@ -683,17 +719,17 @@ class Settings(DikteTest):
             with self.subTest(language=language):
                 self.write_config({"ui_language": language})
                 window = self.window(cfg.Config())
-                window.file_run.setEnabled(False)
-                window._on_file_progress(settings_ui.t("Stopped."))
-                self.assertTrue(window.file_run.isEnabled())
+                window.file.file_run.setEnabled(False)
+                window.file._on_progress(t("Stopped."))
+                self.assertTrue(window.file.file_run.isEnabled())
 
     def test_stop_leaves_nothing_to_press_twice(self):
         window = self.window(cfg.Config())
-        with mock.patch.object(window.transcriber, "stop") as stop:
-            window.file_stop.setEnabled(True)
-            window._stop_file()
+        with mock.patch.object(window.file.transcriber, "stop") as stop:
+            window.file.file_stop.setEnabled(True)
+            window.file._halt()
         stop.assert_called_once_with()
-        self.assertFalse(window.file_stop.isEnabled())
+        self.assertFalse(window.file.file_stop.isEnabled())
 
 
 class Overlay(DikteTest):
@@ -812,12 +848,12 @@ class LocalModels(DikteTest):
         # DikteTest closes the network, so a request would fail the test. The
         # lists are asked for when the box is shown, not when it is built.
         window = self.window(cfg.Config())
-        self.assertTrue(window.local_whisper._pending)
+        self.assertTrue(window.api.local_whisper._pending)
 
     def test_a_model_bigger_than_two_gigabytes_counts_up_rather_than_down(self):
         # Qt's int is C++'s 32-bit one, and a 2.3 GB model is more than fits in
         # it: the count came out the far side negative, at "-1%".
-        box = self.window(cfg.Config()).local_llm
+        box = self.window(cfg.Config()).api.local_llm
         box._downloading = True
         box._report(1_048_576, 2_489_757_856)
         _app.processEvents()
@@ -827,32 +863,32 @@ class LocalModels(DikteTest):
     def test_a_long_model_name_is_not_cut_in_half(self):
         # The list under a combo box takes the box's width and elides what does
         # not fit, in the middle: "ggml-org/Qwen....7B-Base-GGUF".
-        box = self.window(cfg.Config()).local_llm
+        box = self.window(cfg.Config()).api.local_llm
         box.repo.addItem("ggml-org/a-model-with-a-name-that-runs-on-and-on-GGUF")
         box._fit_popup(box.repo)
         view = box.repo.view()
-        self.assertEqual(view.textElideMode(), settings_ui.Qt.TextElideMode.ElideNone)
+        self.assertEqual(view.textElideMode(), Qt.TextElideMode.ElideNone)
         widest = max(box.repo.fontMetrics().horizontalAdvance(box.repo.itemText(row))
                      for row in range(box.repo.count()))
         self.assertGreaterEqual(view.minimumWidth(), widest)
 
     def test_only_the_chosen_transcriber_is_on_screen(self):
         window = self.window(self.config(transcribe_provider="openai"))
-        self.assertTrue(window.stt_form.isRowVisible(window.transcribe_model_row))
-        self.assertFalse(window.stt_form.isRowVisible(window.local_whisper))
-        window._select_data(window.transcribe_provider, "local")
-        self.assertFalse(window.stt_form.isRowVisible(window.transcribe_model_row))
-        self.assertTrue(window.stt_form.isRowVisible(window.local_whisper))
+        self.assertTrue(window.api.stt_form.isRowVisible(window.api.transcribe_model_row))
+        self.assertFalse(window.api.stt_form.isRowVisible(window.api.local_whisper))
+        select_data(window.api.transcribe_provider, "local")
+        self.assertFalse(window.api.stt_form.isRowVisible(window.api.transcribe_model_row))
+        self.assertTrue(window.api.stt_form.isRowVisible(window.api.local_whisper))
 
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())
-        self.assertTrue(window.cleanup_form.isRowVisible(window.cleanup_model_row))
-        self.assertFalse(window.cleanup_form.isRowVisible(window.local_llm))
-        window._select_data(window.cleanup_provider, "local")
-        self.assertTrue(window.cleanup_form.isRowVisible(window.local_llm))
-        self.assertFalse(window.cleanup_form.isRowVisible(window.cleanup_model_row))
+        self.assertTrue(window.api.cleanup_form.isRowVisible(window.api.cleanup_model_row))
+        self.assertFalse(window.api.cleanup_form.isRowVisible(window.api.local_llm))
+        select_data(window.api.cleanup_provider, "local")
+        self.assertTrue(window.api.cleanup_form.isRowVisible(window.api.local_llm))
+        self.assertFalse(window.api.cleanup_form.isRowVisible(window.api.cleanup_model_row))
         # Its own thinking box, because the two default to opposite things.
-        self.assertFalse(window.cleanup_form.isRowVisible(window.cleanup_reasoning))
+        self.assertFalse(window.api.cleanup_form.isRowVisible(window.api.cleanup_reasoning))
 
     def test_the_meeting_model_rows_belong_to_openrouter_alone(self):
         """The minutes follow the cleanup provider, so the Model and
@@ -860,11 +896,11 @@ class LocalModels(DikteTest):
         minutes run on Z.ai or Claude Code - a list with nothing to do
         with their meeting."""
         window = self.window(cfg.Config())
-        self.assertTrue(window.meeting_form.isRowVisible(window.meeting_model))
+        self.assertTrue(window.meeting.meeting_form.isRowVisible(window.meeting.meeting_model))
         self.assertTrue(
-            window.meeting_form.isRowVisible(window.meeting_reasoning))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_reasoning))
         self.assertFalse(
-            window.meeting_form.isRowVisible(window.meeting_writer))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_writer))
 
     def test_whoever_else_cleans_up_says_who_writes_the_minutes(self):
         """In place of the two rows, one line naming the writer and its
@@ -873,28 +909,28 @@ class LocalModels(DikteTest):
         window = self.window(
             self.config(cleanup_provider="zai", cleanup_zai_model="glm-4.6"))
         self.assertFalse(
-            window.meeting_form.isRowVisible(window.meeting_model))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_model))
         self.assertFalse(
-            window.meeting_form.isRowVisible(window.meeting_reasoning))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_reasoning))
         self.assertTrue(
-            window.meeting_form.isRowVisible(window.meeting_writer))
-        said = window.meeting_writer.text()
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_writer))
+        said = window.meeting.meeting_writer.text()
         self.assertIn("Z.ai", said)
         self.assertIn("glm-4.6", said)
         self.assertIn("API and models", said)
 
     def test_flipping_the_cleanup_provider_flips_the_meeting_rows(self):
         window = self.window(cfg.Config())
-        window._select_data(window.cleanup_provider, "zai")
+        select_data(window.api.cleanup_provider, "zai")
         self.assertFalse(
-            window.meeting_form.isRowVisible(window.meeting_model))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_model))
         self.assertTrue(
-            window.meeting_form.isRowVisible(window.meeting_writer))
-        window._select_data(window.cleanup_provider, "openrouter")
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_writer))
+        select_data(window.api.cleanup_provider, "openrouter")
         self.assertTrue(
-            window.meeting_form.isRowVisible(window.meeting_model))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_model))
         self.assertFalse(
-            window.meeting_form.isRowVisible(window.meeting_writer))
+            window.meeting.meeting_form.isRowVisible(window.meeting.meeting_writer))
 
     def test_the_writer_line_names_the_model_of_the_choice_on_screen(self):
         """The line took the provider from the combo and the model from the
@@ -903,10 +939,10 @@ class LocalModels(DikteTest):
         provider nobody has picked. The model has to come from the choice
         on screen whenever the two can disagree."""
         window = self.window(self.config(cleanup_provider="openrouter"))
-        window._select_data(window.cleanup_provider, "zai")
-        said = window.meeting_writer.text()
+        select_data(window.api.cleanup_provider, "zai")
+        said = window.meeting.meeting_writer.text()
         self.assertIn("Z.ai", said)
-        self.assertIn(window.cleanup_zai_model.currentText(), said)
+        self.assertIn(window.api.cleanup_zai_model.currentText(), said)
         self.assertNotIn("google/", said)
 
     def test_the_writer_line_keeps_the_saved_model_while_the_combo_agrees(self):
@@ -914,15 +950,15 @@ class LocalModels(DikteTest):
         that Save has not heard, and the saved model remains the truth."""
         window = self.window(
             self.config(cleanup_provider="zai", cleanup_zai_model="glm-4.5-flash"))
-        self.assertIn("glm-4.5-flash", window.meeting_writer.text())
+        self.assertIn("glm-4.5-flash", window.meeting.meeting_writer.text())
 
     def test_the_writer_line_falls_back_where_cleanup_would_on_a_blank_box(self):
         """Claude Code with nothing typed in names haiku - the model
         cleanup itself falls back to - rather than an empty name."""
         window = self.window(self.config(cleanup_provider="openrouter"))
-        window.cleanup_claude_model.setCurrentText("")
-        window._select_data(window.cleanup_provider, "claude")
-        self.assertIn("haiku", window.meeting_writer.text())
+        window.api.cleanup_claude_model.setCurrentText("")
+        select_data(window.api.cleanup_provider, "claude")
+        self.assertIn("haiku", window.meeting.meeting_writer.text())
 
 
 if __name__ == "__main__":
