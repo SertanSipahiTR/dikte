@@ -88,6 +88,7 @@ to it.
 | --- | --- |
 | Start / stop recording | `Ctrl+Space` (`Ctrl+J` on Windows), or click the tray icon |
 | Discard the recording | `Ctrl+Alt+Space` (`Ctrl+Alt+J` on Windows), tray menu, or `dikte cancel` |
+| Pause and resume | a shortcut of your choosing under Settings → Shortcuts, tray menu, or `dikte pause` |
 | Speak a command to an agent | Tray menu → *Ask Claude*, or `dikte ask` |
 | Start / end a meeting | Tray menu → *Record a meeting*, or `dikte meeting` |
 | Settings | Tray menu → *Settings*, or `dikte settings` |

@@ -8,6 +8,13 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- A recording can be paused and resumed: a shortcut of your choosing under
+  Settings → Shortcuts, the tray menu, or `dikte pause`. The microphone stays
+  Dikte's and what was said so far stays; what is said while it is held is
+  dropped, so the phone call in the middle of a dictation never reaches the
+  model, and the clock, the length limit and the silence watch leave the
+  held time out. The indicator shows two bars in place of the pulse, and
+  `dikte status` says "(paused)".
 - A Windows setup program: `python build_windows.py --setup` builds two
   executables (`Dikte.exe`, windowed, and `dikte-cli.exe`, with a console,
   which the `dikte` command runs), checks that the two really are two,

@@ -299,6 +299,10 @@ class Dikte:
         self.meeting_elapsed = QElapsedTimer()
         self.last_toggle = QElapsedTimer()
         self.last_evdev = {}
+        # How long the recording has been held, in all, and since when: the
+        # clock the limit and the silence watch read leaves the held time out.
+        self._paused_ms = 0
+        self._paused_at = 0
         self.ticker = QTimer()
         self.ticker.setInterval(100)
         self.ticker.timeout.connect(self._tick)
@@ -339,6 +343,10 @@ class Dikte:
         self.cancel_action.triggered.connect(self._cancel)
         self.cancel_action.setEnabled(False)
         self.menu.addAction(self.cancel_action)
+        self.pause_action = QAction(t("Pause the recording"), self.menu)
+        self.pause_action.triggered.connect(self._toggle_pause)
+        self.pause_action.setEnabled(False)
+        self.menu.addAction(self.pause_action)
         self.menu.addSeparator()
 
         self.meeting_action = QAction(t("Record a meeting"), self.menu)
@@ -453,6 +461,9 @@ class Dikte:
         )
         self.reset_action.setEnabled(runs.ask_state != BUSY)
         self.cancel_action.setEnabled(runs.recording)
+        self.pause_action.setText(t("Resume the recording") if runs.paused
+                                  else t("Pause the recording"))
+        self.pause_action.setEnabled(runs.recording)
         # A command to the agent is the one job long enough to be worth calling
         # off once it is already running.
         self.ask_cancel_action.setText(
@@ -467,6 +478,8 @@ class Dikte:
                 icon, tip = "media-record", "Dikte: recording for Claude"
             else:
                 icon, tip = "view-refresh", "Dikte: talking to Claude"
+        if runs.paused:
+            icon, tip = "media-playback-pause", "Dikte: paused"
 
         meeting_labels = {
             M_IDLE: "Record a meeting",
@@ -510,6 +523,9 @@ class Dikte:
     def cancel(self):
         self._external("cancel", self._cancel)
 
+    def toggle_pause(self):
+        self._external("pause", self._toggle_pause)
+
     def _external(self, name, handler):
         # The built-in listener sees the key press the instant it happens, so a
         # toggle arriving right behind one is the KDE shortcut catching up on
@@ -534,7 +550,7 @@ class Dikte:
             timer = self.last_evdev[name] = QElapsedTimer()
         timer.restart()
         handlers = {"meeting": self._toggle_meeting, "ask": self._toggle_ask,
-                    "cancel": self._cancel}
+                    "cancel": self._cancel, "pause": self._toggle_pause}
         handlers.get(name, self._toggle)()
 
     def _retire_listener(self):
@@ -587,6 +603,7 @@ class Dikte:
         else:
             handler = {
                 "cancel": self.cancel,
+                "pause": self.toggle_pause,
                 "ask-cancel": self.cancel_ask,
                 "ask-reset": self.reset_conversation,
                 "meeting-cancel": self.cancel_meeting,
@@ -660,6 +677,7 @@ class Dikte:
             "ok": True,
             "running": True,
             "dictation": self.runs.state,
+            "paused": self.runs.paused,
             "ask": self.runs.ask_state,
             "meeting": self.runs.meeting_state,
             "meeting_base": self.meetings.running_base,
@@ -717,6 +735,7 @@ class Dikte:
         fresh silence watch, and the recorder itself. True when it took the
         start; False when it refused, with the ticker stopped again."""
         self.elapsed.restart()
+        self._paused_ms = self._paused_at = 0
         self.ticker.start()
         # A fresh watch per recording: the last one's floor says nothing
         # about this one's room. Meetings are left out on purpose - an hour
@@ -801,13 +820,44 @@ class Dikte:
     def _recording_overlay(self):
         return self.ask_overlay if self.runs.recorder_owner == ASK else self.overlay
 
+    def _toggle_pause(self):
+        """Hold the recording where it is, or take it up again.
+
+        A pause is not a stop: the microphone stays ours and what has been
+        said so far stays in the buffer. What is said while it is held is
+        dropped, so the phone call in the middle of a dictation never
+        reaches the model and the sentence around it is still one sentence.
+        """
+        paused = self.runs.toggle_pause()
+        if paused is None:
+            return
+        if paused:
+            self._paused_at = self.elapsed.elapsed()
+        else:
+            self._paused_ms += self.elapsed.elapsed() - self._paused_at
+        self.recorder.pause(paused)
+        self._recording_overlay().set_paused(paused)
+        self._refresh_tray()
+
+    def _recorded_seconds(self):
+        """Wall clock less whatever was held: the length of what will be
+        transcribed, which is what the limit and the silence watch have to
+        be measured against too. A held recording is as long now as it was
+        when it was held."""
+        now = self._paused_at if self.runs.paused else self.elapsed.elapsed()
+        return max(0.0, (now - self._paused_ms) / 1000.0)
+
     def _on_level(self, level):
         self._recording_overlay().push_level(level)
-        self.silence.feed(level, self.elapsed.elapsed() / 1000.0)
+        self.silence.feed(level, self._recorded_seconds())
 
     def _tick(self):
-        seconds = self.elapsed.elapsed() / 1000.0
+        seconds = self._recorded_seconds()
         self._recording_overlay().set_seconds(seconds)
+        # Nothing is being added to the recording while it is held, so
+        # neither limit below has anything new to measure.
+        if self.runs.paused:
+            return
         # The second way a recording ends, alongside the longest-it-may-be
         # one above: the user said everything they wanted, and the silence
         # said so.

@@ -69,6 +69,12 @@ class ShortcutsTab(Tab):
                       "on a dictation and on a command for the agent alike, "
                       "whichever is running."),
         )
+        self.add(
+            form, "pause", t("Pause and resume"),
+            t("No global shortcut installed. The tray menu pauses it too."),
+            tooltip=t("Holds the recording without ending it. Nothing said "
+                      "while it is paused is kept, and the clock stops with it."),
+        )
         layout.addLayout(form)
 
         self.evdev_enabled = QCheckBox(t(

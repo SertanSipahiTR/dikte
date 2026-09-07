@@ -195,7 +195,7 @@ class Parser(unittest.TestCase):
                 self.assertTrue(callable(opts.func))
 
     def test_the_old_spellings_still_parse(self):
-        for verb in ("ask-cancel", "ask-reset", "meeting-cancel"):
+        for verb in ("ask-cancel", "ask-reset", "meeting-cancel", "pause"):
             with self.subTest(verb=verb):
                 self.assertEqual(self.parse(verb).verb, verb)
 
@@ -643,7 +643,7 @@ class WithoutAnInstance(DikteTest):
         launch.assert_not_called()
 
     def test_asking_it_to_stop_when_it_is_not_going_is_not_a_failure(self):
-        for verb in ("cancel", "quit", "restart", "ask-reset"):
+        for verb in ("cancel", "quit", "restart", "ask-reset", "pause"):
             with self.subTest(verb=verb):
                 code, _, _, _ = self.run_verb([verb])
                 self.assertEqual(code, 0)
@@ -664,6 +664,15 @@ class WithoutAnInstance(DikteTest):
     def test_status_as_json_says_so_in_a_field(self):
         _, out, _, _ = self.run_verb(["--json", "status"])
         self.assertFalse(json.loads(out)["running"])
+
+    def test_status_says_when_the_recording_is_held(self):
+        reply = {"ok": True, "running": True, "dictation": "recording",
+                 "paused": True, "ask": "idle", "meeting": "idle",
+                 "agent": "Claude", "listener": True}
+        with mock.patch.object(ipc, "send", return_value=reply), \
+                captured() as (out, _):
+            cli.run(["status"])
+        self.assertIn("dictation: recording  (paused)", out.getvalue())
 
     def test_the_answer_says_so_in_json_too(self):
         code, out, _, _ = self.run_verb(["--json", "record"])

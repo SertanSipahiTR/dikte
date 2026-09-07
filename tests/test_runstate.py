@@ -255,6 +255,53 @@ class Cancelling(unittest.TestCase):
         self.assertEqual(told.moves, [])
 
 
+class Holding(unittest.TestCase):
+    """A pause is not a stop: the microphone stays this run's and what has
+    been said so far stays. It is not a state of its own either - the run
+    is still recording - so it is a flag every move clears."""
+
+    def test_nothing_recording_means_nothing_to_hold(self):
+        runs = RunState()
+        self.assertIsNone(runs.toggle_pause())
+        self.assertFalse(runs.paused)
+
+    def test_a_recording_is_held_and_taken_up_again(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        self.assertIs(runs.toggle_pause(), True)
+        self.assertTrue(runs.paused)
+        self.assertIs(runs.toggle_pause(), False)
+        self.assertFalse(runs.paused)
+
+    def test_the_agent_s_recording_can_be_held_too(self):
+        runs = RunState()
+        runs.try_start(ASK, taken)
+        self.assertIs(runs.toggle_pause(), True)
+
+    def test_a_stop_ends_the_hold(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.toggle_pause()
+        runs.stop(DICTATION)
+        self.assertFalse(runs.paused)
+        self.assertIsNone(runs.toggle_pause())
+
+    def test_a_cancel_ends_the_hold(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.toggle_pause()
+        runs.cancel()
+        self.assertFalse(runs.paused)
+
+    def test_the_next_start_takes_sound_in(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.toggle_pause()
+        runs.cancel()
+        runs.try_start(DICTATION, taken)
+        self.assertFalse(runs.paused)
+
+
 class WhoWaits(unittest.TestCase):
     """A request can ask to be answered late: not when the recording starts
     but when the transcript is there."""

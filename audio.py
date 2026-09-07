@@ -68,6 +68,7 @@ class Recorder(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._paused = False
         self._proc = None
         self._thread = None
         self._finisher = None
@@ -100,11 +101,29 @@ class Recorder(QObject):
     def active(self):
         return self._thread is not None and self._thread.is_alive()
 
+    @property
+    def paused(self):
+        return self._paused
+
+    def pause(self, value=True):
+        """Stop taking sound in without letting go of the microphone.
+
+        The capture program keeps running and keeps handing blocks over;
+        they are dropped as they arrive rather than kept. Stopping it
+        instead would mean asking the sound server for the device again on
+        the way back, and that is the one moment another application can
+        take it: a recording would be lost to the phone call it was held
+        for. What was said while it was held is gone, which is the point.
+        The two halves meet as one splice, with none of the room between.
+        """
+        self._paused = bool(value)
+
     def start(self, target="", max_seconds=300):
         """Start capturing. True when it began; False when it was refused,
         which `failed` says the reason of when there is one to say."""
         if self.active:
             return False
+        self._paused = False
         if self._finisher is not None and self._finisher.is_alive():
             # The recording before this one is still being finished, and the
             # finisher has yet to take what the buffer holds: a capture
@@ -155,6 +174,12 @@ class Recorder(QObject):
                 chunk = stdout.read(CHUNK_BYTES)
                 if not chunk:
                     break
+                if self._paused:
+                    # Read and thrown away rather than left in the pipe: a
+                    # pipe nobody empties fills up, and the capture program
+                    # blocks on a full one instead of waiting for the resume.
+                    # Nothing is said about it either: the ribbon holds still.
+                    continue
                 peak, rms = chunk_levels(chunk)
                 with self._lock:
                     self._buffer.extend(chunk)

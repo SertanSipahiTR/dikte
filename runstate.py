@@ -72,6 +72,10 @@ class RunState:
         # a failure arriving from any other run can be told from the real one.
         self.working_base = ""
         self.meeting_message = ""
+        # Whether the recording is held: not taking sound in, the microphone
+        # still this run's. Not a state of its own - the run is recording
+        # all the while - so it is a flag, and every move clears it.
+        self.paused = False
 
     # ---- dictation and the agent ------------------------------------------
 
@@ -89,6 +93,7 @@ class RunState:
         return self.ask_state if owner == ASK else self.state
 
     def _move(self, owner, state):
+        self.paused = False
         if owner == ASK:
             self.ask_state = state
         else:
@@ -124,6 +129,14 @@ class RunState:
             return False
         self._move(owner, BUSY)
         return True
+
+    def toggle_pause(self):
+        """Hold the recording where it is, or take it up again: whether it
+        is held now, or None when nothing is recording."""
+        if not self.recording:
+            return None
+        self.paused = not self.paused
+        return self.paused
 
     def recorded(self):
         """The audio has landed: whose it is, and whether that run pastes."""

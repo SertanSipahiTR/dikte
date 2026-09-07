@@ -81,6 +81,9 @@ TR = {
     "Stop and transcribe": "Kaydı bitir ve yaz",
     "Working…": "İşleniyor…",
     "Discard the recording": "Kaydı iptal et",
+    "Pause the recording": "Kaydı duraklat",
+    "Resume the recording": "Kayda devam et",
+    "Dikte: paused": "Dikte: duraklatıldı",
     "Settings…": "Ayarlar…",
     "Restart": "Yeniden başlat",
     "Quit": "Çık",
@@ -482,6 +485,13 @@ TR = {
         "Global kısayol kurulu değil. Toplantı tepsi menüsünden de başlatılabilir.",
     "No global shortcut installed. The tray menu asks it too.":
         "Global kısayol kurulu değil. Tepsi menüsünden de soru sorulabilir.",
+    "Pause and resume": "Duraklat ve devam et",
+    "No global shortcut installed. The tray menu pauses it too.":
+        "Global kısayol kurulu değil. Tepsi menüsü de duraklatır.",
+    "Holds the recording without ending it. Nothing said while it is paused "
+    "is kept, and the clock stops with it.":
+        "Kaydı bitirmeden bekletir. Duraklatılmışken söylenen hiçbir şey "
+        "tutulmaz, saat de onunla durur.",
     "No global shortcut installed. The tray menu discards it too.":
         "Global kısayol kurulu değil. Kayıt tepsi menüsünden de iptal edilebilir.",
     "Start and stop": "Başlat ve bitir",

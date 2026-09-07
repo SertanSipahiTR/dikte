@@ -33,6 +33,7 @@ import ggml
 import hub
 import meeting
 import worker
+from i18n import t
 from overlay import Overlay
 from runstate import DICTATION, RunState
 from tests.support import DikteTest, linux_only, tone, windows_only
@@ -759,6 +760,99 @@ class ARecordingFromStartToEnd(DikteTest):
                          "the first run's timer stopped the second")
         app._auto_stop(app.runs.run_id)
         self.assertEqual(app.runs.state, dikte.BUSY)
+
+
+class HoldingARecording(DikteTest):
+    """Pause and resume: the recorder told, the indicator told, the status
+    saying so, and the clock leaving the held time out."""
+
+    def instance(self, **settings):
+        settings.setdefault("transcribe_provider", "groq")
+        app = built(self.config(**settings))
+        app.recorder.start.return_value = True
+        return app
+
+    def test_a_hold_reaches_the_recorder_the_indicator_and_the_status(self):
+        app = self.instance()
+        app.start()
+        app.toggle_pause()
+        app.recorder.pause.assert_called_once_with(True)
+        app.overlay.set_paused.assert_called_once_with(True)
+        self.assertIs(app.status()["paused"], True)
+        app.toggle_pause()
+        app.recorder.pause.assert_called_with(False)
+        app.overlay.set_paused.assert_called_with(False)
+        self.assertIs(app.status()["paused"], False)
+
+    def test_nothing_recording_means_nothing_to_hold(self):
+        app = self.instance()
+        app.toggle_pause()
+        app.recorder.pause.assert_not_called()
+        self.assertIs(app.status()["paused"], False)
+
+    def test_the_agent_s_recording_is_held_on_its_own_indicator(self):
+        app = self.instance()
+        app.start_ask()
+        app.toggle_pause()
+        app.ask_overlay.set_paused.assert_called_once_with(True)
+        app.overlay.set_paused.assert_not_called()
+
+    def test_the_verb_and_the_key_both_hold_it(self):
+        app = self.instance()
+        app.start()
+        replies = []
+        app.handle({"cmd": "pause"}, replies.append)
+        self.assertEqual(replies, [{"ok": True}])
+        self.assertIs(app.status()["paused"], True)
+        app._on_evdev("pause")
+        self.assertIs(app.status()["paused"], False)
+
+    def test_a_stop_ends_the_hold(self):
+        app = self.instance()
+        app.start()
+        app.toggle_pause()
+        app.stop()
+        self.assertIs(app.status()["paused"], False)
+
+    def clock(self, app, ms):
+        app.elapsed = mock.Mock(elapsed=lambda: ms[0])
+
+    def test_a_held_recording_is_not_ended_by_the_clock(self):
+        """The longest-it-may-be limit and the silence watch are measured
+        against what will be transcribed, and nothing is being added to
+        that while it is held."""
+        app = self.instance(max_seconds=1)
+        app.start()
+        ms = [500]
+        self.clock(app, ms)
+        app.toggle_pause()
+        ms[0] = 5000
+        app._tick()
+        self.assertEqual(app.runs.state, dikte.RECORDING)
+        app.recorder.stop.assert_not_called()
+
+    def test_the_clock_leaves_the_held_time_out(self):
+        app = self.instance(max_seconds=120)
+        app.start()
+        ms = [1000]
+        self.clock(app, ms)
+        app.toggle_pause()
+        ms[0] = 3000
+        app._tick()
+        app.overlay.set_seconds.assert_called_with(1.0)
+        app.toggle_pause()
+        ms[0] = 4000
+        app._tick()
+        app.overlay.set_seconds.assert_called_with(2.0)
+
+    def test_the_tray_offers_the_hold_while_recording_only(self):
+        app = self.instance()
+        self.assertFalse(app.pause_action.isEnabled())
+        app.start()
+        self.assertTrue(app.pause_action.isEnabled())
+        self.assertEqual(app.pause_action.text(), t("Pause the recording"))
+        app.toggle_pause()
+        self.assertEqual(app.pause_action.text(), t("Resume the recording"))
 
 
 class SpeculativeWarmup(DikteTest):

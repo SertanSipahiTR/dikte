@@ -531,6 +531,7 @@ DEFAULTS = {
     # with, one modifier along. Escape belongs to whatever window has focus, and
     # while you are dictating something else usually has it.
     "cancel_shortcut": hotkey.DEFAULT_CANCEL,
+    "pause_shortcut": "",           # empty -> tray only
     "evdev_hotkey": False,
     "overlay_corner": "bottom-left",
     "keep_audio": False,

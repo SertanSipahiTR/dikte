@@ -51,6 +51,9 @@ class Overlay(QWidget):
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS   # the other side, while a meeting records
         self.seconds = 0.0
+        # A pause is not a state of its own: what is on screen is still the
+        # recording, held where the pause found it.
+        self.paused = False
         self._phase = 0.0
         self._concealed = True
 
@@ -89,6 +92,7 @@ class Overlay(QWidget):
         self.state = "asking" if asking else "recording"
         self.message = ""
         self.seconds = 0.0
+        self.paused = False
         self.levels = [0.0] * BARS
         self.muted = False   # a new run starts visible, whatever the last one did
         self._hide_timer.stop()
@@ -161,6 +165,13 @@ class Overlay(QWidget):
 
     def set_seconds(self, seconds):
         self.seconds = seconds
+
+    def set_paused(self, paused):
+        """Held, or taken up again. The ribbon and the clock stop of their
+        own accord, since nothing feeds them while it is held; the pulse
+        in the corner is what says so out loud."""
+        self.paused = bool(paused)
+        self.update()
 
     # ---- internals -----------------------------------------------------
 
@@ -265,7 +276,11 @@ class Overlay(QWidget):
     def _draw_indicator(self, painter, accent):
         cx, cy = 26.0, self.height() / 2
         painter.setPen(Qt.PenStyle.NoPen)
-        if self.state in LIVE:
+        if self.state in LIVE and self.paused:
+            painter.setBrush(accent)
+            for x in (cx - 5.0, cx + 1.5):
+                painter.drawRoundedRect(QRectF(x, cy - 6.5, 3.5, 13.0), 1.2, 1.2)
+        elif self.state in LIVE:
             pulse = 0.62 + 0.38 * (0.5 + 0.5 * math.sin(self._phase * 1.6))
             glow = QColor(accent)
             glow.setAlphaF(0.22 * pulse)

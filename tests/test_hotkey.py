@@ -69,6 +69,11 @@ class Table(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(spec.setting, cfg.DEFAULTS)
 
+    def test_a_hold_has_a_key_of_its_own_in_the_table(self):
+        """Off until you pick one, like cancel: the tray menu holds it too."""
+        self.assertEqual(hotkey.SHORTCUTS["pause"].setting, "pause_shortcut")
+        self.assertEqual(hotkey.SHORTCUTS["pause"].fallback, "")
+
     def test_no_two_share_a_desktop_entry(self):
         ids = [spec.desktop_id for spec in hotkey.SHORTCUTS.values()]
         self.assertEqual(len(ids), len(set(ids)))

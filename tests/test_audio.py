@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import unittest
 import wave
 from unittest import mock
@@ -1180,6 +1181,92 @@ class RecorderChain(DikteTest):
             recorder.start()
         self.assertEqual(len(failures), 1)
         self.assertFalse(recorder.active)
+
+
+class GatedProcess(FakeProcess):
+    """A recorder whose stdout stops answering after `gate_after` chunks
+    until the test lets it go on: the one way to get a word in between two
+    chunks of a buffer that is otherwise read in a moment."""
+
+    def __init__(self, data, gate_after):
+        super().__init__(data)
+        self.gate = threading.Event()
+        self._reads = 0
+        self._gate_after = gate_after
+        self._data = self.stdout
+        self.stdout = self
+
+    def read(self, count):
+        self._reads += 1
+        if self._reads == self._gate_after + 1:
+            self.gate.wait(5)
+        return self._data.read(count)
+
+
+class Holding(DikteTest):
+    """Stop taking sound in without letting go of the microphone.
+
+    The capture program keeps running and keeps handing blocks over; they
+    are dropped as they arrive rather than kept. Stopping it instead would
+    mean asking the sound server for the device again on the way back, and
+    that is the one moment another application can take it. What was said
+    while it was held is gone, which is the point: the two halves meet as
+    one splice, with none of the phone call in between.
+    """
+
+    def recorder_on(self, proc, hearing=None):
+        """A recorder started on `proc`, with `hearing(recorder, level)`
+        told of every chunk as it lands, on the pump's own thread: connected
+        before the start, since a buffer held in memory is read in a moment."""
+        recorder = audio.Recorder()
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        if hearing is not None:
+            recorder.level.connect(lambda level: hearing(recorder, level),
+                                   Qt.ConnectionType.DirectConnection)
+        with mock.patch.object(subprocess, "Popen", return_value=proc):
+            recorder.start()
+        return recorder, results
+
+    def test_what_arrives_while_held_is_dropped_and_the_rest_kept(self):
+        chunk = audio.CHUNK_FRAMES / audio.RATE
+        data = tone(2.0)
+        total = -(-len(data) // audio.CHUNK_BYTES)   # the last one is a short one
+        proc = GatedProcess(data, gate_after=12)
+        heard = []
+
+        def hearing(recorder, level):
+            heard.append(level)
+            if len(heard) == 8:
+                recorder.pause()
+
+        recorder, results = self.recorder_on(proc, hearing)
+        # Chunks 9 to 12 arrive held and go; the read of the 13th waits on
+        # the gate, which opens once the recording is taken up again.
+        deadline = time.monotonic() + 5
+        while proc._reads < 13 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(recorder.paused)
+        recorder.pause(False)
+        proc.gate.set()
+        recorder._thread.join(timeout=5)
+        recorder.stop()
+        settle(recorder)
+        self.addCleanup(os.unlink, results[0][0])
+        duration = results[0][1]
+        self.assertAlmostEqual(duration, (total - 4) * chunk, delta=chunk)
+        # Nothing was said about the chunks that went: the ribbon holds still.
+        self.assertEqual(len(heard), total - 4)
+
+    def test_a_new_start_takes_sound_in(self):
+        recorder = audio.Recorder()
+        recorder.pause()
+        self.assertTrue(recorder.paused)
+        proc = FakeProcess(tone(0.5))
+        recorder, _ = self.recorder_on(proc)
+        self.assertFalse(recorder.paused)
 
 
 class FinishingOffTheInterfaceThread(DikteTest):

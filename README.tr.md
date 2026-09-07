@@ -89,6 +89,7 @@ yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebili
 | --- | --- |
 | Kaydı başlat / bitir | `Ctrl+Space` (Windows'ta `Ctrl+J`), ya da tepsi simgesine tıkla |
 | Kaydı iptal et | `Ctrl+Alt+Space` (Windows'ta `Ctrl+Alt+J`), tepsi menüsü, ya da `dikte cancel` |
+| Duraklat ve devam et | Ayarlar → Kısayollar'dan seçeceğin bir kısayol, tepsi menüsü, ya da `dikte pause` |
 | Ajana sesle komut ver | Tepsi menüsü → *Claude'a sor*, ya da `dikte ask` |
 | Toplantıyı başlat / bitir | Tepsi menüsü → *Toplantı kaydet*, ya da `dikte meeting` |
 | Ayarlar | Tepsi menüsü → *Ayarlar*, ya da `dikte settings` |
