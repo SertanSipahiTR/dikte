@@ -9,6 +9,7 @@ import contextlib
 import getpass
 import io
 import os
+import threading
 import unittest
 from unittest import mock
 
@@ -428,14 +429,51 @@ class Chain(DikteTest):
         self.assertEqual(cfg.RECORDINGS_DIR.stat().st_mode & 0o777, 0o700)
 
 
-class Busy(DikteTest):
-    def test_a_second_run_while_one_is_going_is_ignored(self):
+class Queue(DikteTest):
+    """A run started while one is going waits its turn rather than being
+    dropped, on the one thread, in the order it was spoken."""
+
+    def test_runs_are_worked_in_order_on_one_thread(self):
         pipeline = worker.Pipeline(self.config())
+        worked, threads = [], set()
+        started = threading.Event()
+
+        def work(wav_path, *args, **kwargs):
+            threads.add(threading.get_ident())
+            started.wait(5)
+            worked.append(wav_path)
+
+        with mock.patch.object(pipeline, "_work", side_effect=work):
+            pipeline.run("first.wav", 1.0)
+            pipeline.run("second.wav", 1.0)
+            started.set()
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(worked, ["first.wav", "second.wav"])
+        self.assertEqual(len(threads), 1)
+        self.assertFalse(pipeline.busy)
+
+    def test_a_run_arriving_as_the_last_ends_is_not_left_behind(self):
+        pipeline = worker.Pipeline(self.config())
+        worked = []
+        with mock.patch.object(pipeline, "_work",
+                               side_effect=lambda path, *a, **k: worked.append(path)):
+            pipeline.run("first.wav", 1.0)
+            pipeline._thread.join(timeout=5)
+            pipeline.run("second.wav", 1.0)
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(worked, ["first.wav", "second.wav"])
+
+
+class Busy(DikteTest):
+    def test_a_second_run_while_one_is_going_waits_its_turn(self):
+        pipeline = worker.Pipeline(self.config())
+        pipeline._draining = True
         pipeline._thread = mock.Mock(is_alive=lambda: True)
         self.assertTrue(pipeline.busy)
         with mock.patch.object(worker.threading, "Thread") as thread:
-            pipeline.run("/tmp/nope.wav", 1.0)
+            pipeline.run("/tmp/next.wav", 1.0)
         thread.assert_not_called()
+        self.assertEqual([job[0] for job in pipeline._jobs], ["/tmp/next.wav"])
 
     def test_the_chunk_length_matches_the_level_meter(self):
         """The silence thresholds are read in seconds, so the two must agree."""

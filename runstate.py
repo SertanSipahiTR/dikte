@@ -76,6 +76,12 @@ class RunState:
         # still this run's. Not a state of its own - the run is recording
         # all the while - so it is a flag, and every move clears it.
         self.paused = False
+        # Dictations recorded and not yet answered for. The next one can be
+        # spoken while the last is still being cleaned up: each is finished
+        # and reported in the order it was spoken, and a request that waited
+        # is answered once the count is back at zero, since the run it
+        # stopped is the last of them.
+        self.transcripts_pending = 0
 
     # ---- dictation and the agent ------------------------------------------
 
@@ -108,7 +114,14 @@ class RunState:
         the last stop is still on its way - or when the recorder refused
         it, with nothing of this start left behind.
         """
-        if self.state_of(owner) != IDLE or self.recording or self.recorder_owner:
+        # A dictation may start while the last is still being worked, once
+        # its audio has landed: recorder_owner is still set until then, and a
+        # capture started while the finisher copies the buffer would have its
+        # copy walk off with the new one's opening. The agent waits for its
+        # own turn: one conversation, one command at a time.
+        taken = (self.ask_state != IDLE if owner == ASK
+                 else self.state == RECORDING)
+        if taken or self.recording or self.recorder_owner:
             return False
         self.recorder_owner = owner
         self.run_id += 1
@@ -141,6 +154,8 @@ class RunState:
     def recorded(self):
         """The audio has landed: whose it is, and whether that run pastes."""
         owner, self.recorder_owner = self.recorder_owner, None
+        if owner == DICTATION:
+            self.transcripts_pending += 1
         return owner, self.paste_override.pop(owner, None)
 
     def recorder_failed(self):
@@ -150,9 +165,23 @@ class RunState:
         return owner
 
     def ended(self, owner, payload):
-        """The run is over, well or badly, and whoever waited is told."""
-        self._move(owner, IDLE)
-        self.settle(owner, payload)
+        """The run is over, well or badly, and whoever waited is told.
+
+        A dictation is one of a queue: the state follows the queue down,
+        never over a recording in progress, and the waiting is answered
+        once the queue is empty.
+        """
+        if owner != DICTATION:
+            self._move(owner, IDLE)
+            self.settle(owner, payload)
+            return
+        self.transcripts_pending = max(0, self.transcripts_pending - 1)
+        if self.state != RECORDING:
+            target = BUSY if self.transcripts_pending else IDLE
+            if self.state != target:
+                self._move(DICTATION, target)
+        if not self.transcripts_pending:
+            self.settle(DICTATION, payload)
 
     def cancel(self):
         """Throw away whichever recording is running: whose it was, or
@@ -165,8 +194,19 @@ class RunState:
         # answer a waiting one was given has to survive the other being
         # thrown away.
         self.paste_override.pop(owner, None)
-        self.ended(owner, _cancelled())
+        self.dropped(owner, _cancelled())
         return owner
+
+    def dropped(self, owner, payload):
+        """A recording over before it reached the pipeline - thrown away,
+        or the microphone failed under it. The state is whatever the queue
+        says, and whoever waited on it is told now: a run that never joined
+        the queue is not answered by the queue."""
+        target = (BUSY if owner == DICTATION and self.transcripts_pending
+                  else IDLE)
+        if self.state_of(owner) != target:
+            self._move(owner, target)
+        self.settle(owner, payload)
 
     # ---- the meeting --------------------------------------------------------
 

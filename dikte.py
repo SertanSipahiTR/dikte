@@ -268,7 +268,7 @@ class Dikte:
         self.recorder.level.connect(self._on_level)
         self.recorder.stopped.connect(self._on_recorded)
         self.recorder.failed.connect(self._on_recorder_error)
-        self.pipeline.stage.connect(self.overlay.show_busy)
+        self.pipeline.stage.connect(self._on_stage)
         self.pipeline.finished.connect(self._on_finished)
         self.pipeline.failed.connect(self._on_error)
         self.ask_pipeline.stage.connect(self.ask_overlay.show_busy)
@@ -453,12 +453,17 @@ class Dikte:
         label, icon, tip = labels[runs.state]
         agent = assistant.display_name(self.conf)
 
+        # Working the last dictation is no reason to refuse the next: it
+        # waits its turn in the pipeline, once the last audio has landed.
+        can_start = ((runs.state == IDLE and not runs.recording)
+                     or (runs.state == BUSY and not runs.recording
+                         and not runs.recorder_owner))
+        if runs.state == BUSY and can_start:
+            label = "Start recording"
         self.toggle_action.setText(t(label))
         # Free while the other one is thinking, blocked only while it is holding
         # the microphone.
-        self.toggle_action.setEnabled(
-            runs.state == RECORDING or (runs.state == IDLE and not runs.recording)
-        )
+        self.toggle_action.setEnabled(runs.state == RECORDING or can_start)
         asked = i18n.name(agent, "dative")
         self.ask_action.setText(
             t("Stop and ask {name}", name=asked) if runs.ask_state == RECORDING
@@ -718,9 +723,12 @@ class Dikte:
             return
         if self.runs.state == RECORDING:
             self.stop()
-        elif self.runs.state == IDLE:
+        else:
+            # Idle, or still working the last one: the next dictation can
+            # be spoken meanwhile and waits its turn in the pipeline. The
+            # start is refused on its own while the last audio is still on
+            # its way, which is the one moment the microphone is not free.
             self.start()
-        # a request during its own BUSY is ignored; nothing queues up
 
     def _toggle_ask(self):
         if self._repeated():
@@ -1131,18 +1139,26 @@ class Dikte:
         else:
             self.pipeline.run(wav_path, duration, rms_values, paste=wants_paste)
 
+    def _on_stage(self, message):
+        # The corner belongs to the recording when one is on: the last run's
+        # progress must not wipe the waveform mid-sentence.
+        if self.runs.state != RECORDING:
+            self.overlay.show_busy(message)
+
     def _on_finished(self, _raw, text, warning):
         if warning:
             # The text was still pasted, but cleanup did not run. Say so loudly:
             # a rejected key otherwise looks exactly like working dictation.
-            self.overlay.show_warning(
-                t("Pasted raw, cleanup failed: {error}", error=warning.splitlines()[0])
-            )
+            if self.runs.state != RECORDING:
+                self.overlay.show_warning(
+                    t("Pasted raw, cleanup failed: {error}",
+                      error=warning.splitlines()[0])
+                )
             self.tray.showMessage(
                 t("Dikte: cleanup failed"), warning,
                 QSystemTrayIcon.MessageIcon.Warning, 10000,
             )
-        else:
+        elif self.runs.state != RECORDING:
             action = t("Pasted") if self.conf["auto_paste"] else t("Copied")
             self.overlay.show_done(
                 t("{action}: {preview}", action=action, preview=_preview(text))
@@ -1180,10 +1196,18 @@ class Dikte:
         """The microphone itself could not run, so it belongs to whoever asked."""
         owner = self.runs.recorder_failed()
         self.ticker.stop()
-        (self._on_ask_error if owner == ASK else self._on_error)(message)
+        self._report(message, self.ask_overlay if owner == ASK else self.overlay)
+        # Dropped rather than ended: this recording never reached the
+        # pipeline, so the queue has nothing to say about it.
+        self.runs.dropped(owner, {"ok": False, "error": message})
 
     def _on_error(self, message):
-        self._report(message, self.overlay)
+        if self.runs.state == RECORDING:
+            # The corner is the recording's; the tray says it instead.
+            self.tray.showMessage("Dikte", message,
+                                  QSystemTrayIcon.MessageIcon.Warning, 8000)
+        else:
+            self._report(message, self.overlay)
         self.runs.ended(DICTATION, {"ok": False, "error": message})
 
     def _on_ask_error(self, message):

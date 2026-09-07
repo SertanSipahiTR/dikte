@@ -114,11 +114,13 @@ class StartingARun(unittest.TestCase):
         self.assertTrue(runs.try_start(ASK, taken))
         self.assertEqual(runs.ask_state, RECORDING)
 
-    def test_a_start_during_its_own_busy_is_refused(self):
+    def test_a_start_while_its_audio_is_still_on_its_way_is_refused(self):
+        """Between the stop and the audio landing the recorder's finisher
+        is still copying the buffer; a capture started now would have its
+        copy walk off with the new one's opening."""
         runs = RunState()
         runs.try_start(DICTATION, taken)
         runs.stop(DICTATION)
-        runs.recorded()
         self.assertFalse(runs.try_start(DICTATION, taken))
         self.assertEqual(runs.state, BUSY)
 
@@ -253,6 +255,84 @@ class Cancelling(unittest.TestCase):
         runs = RunState(changed=told)
         self.assertIsNone(runs.cancel())
         self.assertEqual(told.moves, [])
+
+
+class Queueing(unittest.TestCase):
+    """The next dictation can be spoken while the last is still being
+    cleaned up: each is finished, pasted and reported in the order it was
+    spoken, and whoever waited is answered once the queue is empty, since
+    the run they stopped is the last of it."""
+
+    def landed(self, runs):
+        """One dictation recorded, its audio handed to the pipeline."""
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        runs.recorded()
+
+    def test_a_dictation_may_start_while_the_last_is_still_being_worked(self):
+        runs = RunState()
+        self.landed(runs)
+        self.assertEqual(runs.state, BUSY)
+        self.assertEqual(runs.transcripts_pending, 1)
+        self.assertTrue(runs.try_start(DICTATION, taken))
+        self.assertEqual(runs.state, RECORDING)
+
+    def test_the_agent_still_waits_for_its_own_turn(self):
+        """One conversation, one command at a time."""
+        runs = RunState()
+        runs.try_start(ASK, taken)
+        runs.stop(ASK)
+        runs.recorded()
+        self.assertFalse(runs.try_start(ASK, taken))
+        self.assertEqual(runs.ask_state, BUSY)
+
+    def test_the_state_follows_the_queue_down(self):
+        runs = RunState()
+        self.landed(runs)
+        self.landed(runs)
+        self.assertEqual(runs.transcripts_pending, 2)
+        runs.ended(DICTATION, {"ok": True})
+        self.assertEqual(runs.state, BUSY)
+        self.assertEqual(runs.transcripts_pending, 1)
+        runs.ended(DICTATION, {"ok": True})
+        self.assertEqual(runs.state, IDLE)
+        self.assertEqual(runs.transcripts_pending, 0)
+
+    def test_a_recording_in_progress_is_not_moved_by_the_last_run_ending(self):
+        runs = RunState()
+        self.landed(runs)
+        runs.try_start(DICTATION, taken)
+        runs.ended(DICTATION, {"ok": True})
+        self.assertEqual(runs.state, RECORDING)
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.ended(DICTATION, {"ok": True})
+        self.assertEqual(runs.state, IDLE)
+
+    def test_whoever_waits_is_answered_once_the_queue_is_empty(self):
+        runs = RunState()
+        self.landed(runs)
+        runs.try_start(DICTATION, taken)
+        replies = []
+        runs.answer(DICTATION, BUSY, RECORDING, True, replies.append)
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.ended(DICTATION, {"ok": True, "text": "the first"})
+        self.assertEqual(replies, [])
+        runs.ended(DICTATION, {"ok": True, "text": "the second"})
+        self.assertEqual(replies, [{"ok": True, "text": "the second"}])
+
+    def test_a_cancel_answers_at_once_and_leaves_the_queue_working(self):
+        runs = RunState()
+        self.landed(runs)
+        runs.try_start(DICTATION, taken)
+        replies = []
+        runs.answer(DICTATION, BUSY, RECORDING, True, replies.append)
+        self.assertEqual(runs.cancel(), DICTATION)
+        self.assertEqual(replies[0]["cancelled"], True)
+        self.assertEqual(runs.state, BUSY)
+        runs.ended(DICTATION, {"ok": True})
+        self.assertEqual(runs.state, IDLE)
 
 
 class Holding(unittest.TestCase):

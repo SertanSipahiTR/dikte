@@ -764,6 +764,50 @@ class ARecordingFromStartToEnd(DikteTest):
         self.assertEqual(app.runs.state, dikte.BUSY)
 
 
+class AQueueOfDictations(DikteTest):
+    """The next dictation spoken while the last is still being cleaned up:
+    the corner belongs to the recording, and the last run's progress and
+    result must not wipe the waveform mid-sentence."""
+
+    def instance(self):
+        app = built(self.config(transcribe_provider="groq"))
+        app.recorder.start.return_value = True
+        return app
+
+    def landed(self, app):
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+
+    def test_the_next_dictation_starts_while_the_last_is_worked(self):
+        app = self.instance()
+        self.landed(app)
+        self.assertEqual(app.runs.state, dikte.BUSY)
+        app.toggle()
+        self.assertEqual(app.runs.state, dikte.RECORDING)
+        self.assertEqual(app.recorder.start.call_count, 2)
+
+    def test_the_last_run_s_progress_and_result_leave_the_recording_alone(self):
+        app = self.instance()
+        self.landed(app)
+        app.toggle()
+        app.overlay.reset_mock()
+        app._on_stage("Cleaning up…")
+        app._on_finished("raw", "The first.", "")
+        self.assertFalse(app.overlay.show_busy.called)
+        self.assertFalse(app.overlay.show_done.called)
+        self.assertEqual(app.runs.state, dikte.RECORDING)
+
+    def test_with_nothing_recording_the_result_shows_as_before(self):
+        app = self.instance()
+        self.landed(app)
+        app._on_stage("Cleaning up…")
+        app.overlay.show_busy.assert_called_with("Cleaning up…")
+        app._on_finished("raw", "The first.", "")
+        app.overlay.show_done.assert_called_once()
+        self.assertEqual(app.runs.state, dikte.IDLE)
+
+
 class TheIndicatorsSettings(DikteTest):
     def test_a_save_moves_both_indicators(self):
         app = built(self.config(transcribe_provider="groq"))

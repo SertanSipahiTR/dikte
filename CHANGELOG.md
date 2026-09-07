@@ -8,6 +8,11 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- The next dictation can be spoken while the last is still being cleaned
+  up: it waits its turn and each is finished, pasted and reported in the
+  order it was spoken. The corner stays the recording's meanwhile, and a
+  `dikte record --wait` is answered once the queue is empty. The start is
+  refused only for the moment the last recording is still being finished.
 - The indicator can be pinned to one screen (Settings → General → Indicator
   screen). By default it appears on the screen the mouse is on, as before;
   a screen named and not plugged in right now stays chosen, and the
