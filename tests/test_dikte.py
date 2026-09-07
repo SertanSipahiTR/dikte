@@ -867,7 +867,10 @@ class SpeculativeWarmup(DikteTest):
 
     class Server:
         """A ggml server as far as the warmup goes: serve() counted, and
-        able to raise the way a missing binary does."""
+        able to raise the way a missing binary does. Never running, as far
+        as the tray that asks is concerned."""
+
+        running = False
 
         def __init__(self, error=None):
             self.served = 0
