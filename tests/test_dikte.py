@@ -1,8 +1,12 @@
-"""The main application's platform edges.
+"""The main application: what it is wired to, and its platform edges.
 
-Most of what dikte.py does needs a tray icon and a session to sit in. What is
-here is the part decided before any of that exists and answered differently on
-each platform, which is exactly the part a port gets wrong quietly.
+The rules of the runs - which state is which, who holds the microphone, who
+waits on what - are RunState's and tested in test_runstate with nothing
+else in the way. What is tested here is the wiring around them: that a
+start the recorder refused shows no indicator, that the meeting asks the
+microphone on a thread and starts the recorder with the right target, that
+the tray and the socket say what the machines are doing. Every Dikte here
+is built the way run_app builds one, on a real config and fake machines.
 """
 
 import contextlib
@@ -16,19 +20,39 @@ import threading
 import unittest
 from unittest import mock
 
-from PyQt6.QtCore import QElapsedTimer, QEvent, QTimer
+from PyQt6.QtCore import QEvent, QTimer
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
-import api
 import audio
 import cleanup
 import config as cfg
 import dikte
 import ggml
 import hub
-import i18n
+import meeting
+import worker
+from overlay import Overlay
 from tests.support import DikteTest, linux_only, tone, windows_only
+
+ALIVE = audio.MicProbe(-6.0, -25.0, True)
+DEAD = audio.MicProbe(-11.2, -55.0, False)
+
+
+def fake_parts(**real):
+    """The machines a Dikte is wired to, each a Mock unless a real one is
+    given. A Mock recorder takes every start; a test that wants a refusal
+    says so on its start()."""
+    return dikte.Parts(**{name: real.get(name, mock.Mock())
+                          for name in dikte.Parts._fields})
+
+
+def built(conf, **real):
+    """A Dikte built the way run_app builds one, on fakes: the config is a
+    real one, and every machine it is wired to is a Mock unless given here.
+    The tray is one of them, so nothing lands in the system tray."""
+    app = QApplication.instance() or QApplication([])
+    return dikte.Dikte(app, conf, fake_parts(**real))
 
 
 class ShutdownSignals(unittest.TestCase):
@@ -113,60 +137,28 @@ class UncaughtExceptions(unittest.TestCase):
         self.assertIsInstance(hooked[0], RuntimeError)
 
 
-class PasteOverride(unittest.TestCase):
-    """Whether the next run pastes, when a request said so.
 
-    `dikte record` always says so - the flag defaults to False rather than to
-    nothing - so the override is set on every one. It was taken back out in
-    the one place a run ends well, and a recording that was too short, or
-    errored, or was cancelled ends somewhere else. What was left behind then
-    answered for the next dictation started from the tray or the shortcut,
-    which copied the text and pasted nothing, with no way to tell why.
-    """
+class TheRealParts(DikteTest):
+    """What run_app wires a Dikte to, built for real once and checked for
+    what they are: nothing else in the suite constructs them."""
 
-    def instance(self, owner, asking=False):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.recorder_owner = owner
-        app.paste_override = {owner: False}
-        app.state = dikte.RECORDING if not asking else dikte.IDLE
-        app.ask_state = dikte.RECORDING if asking else dikte.IDLE
-        for name in ("ticker", "recorder", "overlay", "ask_overlay"):
-            setattr(app, name, mock.Mock())
-        return app
-
-    def quietly(self, *names):
-        return [mock.patch.object(dikte.Dikte, name) for name in names]
-
-    def run_quietly(self, method, app, *args):
-        patches = self.quietly("_on_error", "_on_ask_error", "_set_state",
-                               "_set_ask_state", "_settle")
-        with contextlib.ExitStack() as stack:
-            for patch in patches:
-                stack.enter_context(patch)
-            getattr(dikte.Dikte, method)(app, *args)
-
-    def test_a_microphone_that_would_not_start_leaves_nothing_behind(self):
-        app = self.instance(dikte.DICTATION)
-        self.run_quietly("_on_recorder_error", app, "no microphone")
-        self.assertEqual(app.paste_override, {})
-
-    def test_a_cancelled_recording_leaves_nothing_behind(self):
-        app = self.instance(dikte.DICTATION)
-        self.run_quietly("_cancel", app)
-        self.assertEqual(app.paste_override, {})
-
-    def test_the_agent_side_is_cleared_too(self):
-        app = self.instance(dikte.ASK, asking=True)
-        self.run_quietly("_cancel", app)
-        self.assertEqual(app.paste_override, {})
-
-    def test_only_the_run_that_ended_is_cleared(self):
-        """The two run side by side, so an agent that failed must not take
-        the answer a waiting dictation was given with it."""
-        app = self.instance(dikte.ASK, asking=True)
-        app.paste_override[dikte.DICTATION] = True
-        self.run_quietly("_cancel", app)
-        self.assertEqual(app.paste_override, {dikte.DICTATION: True})
+    def test_the_parts_are_the_machines_the_application_runs_on(self):
+        QApplication.instance() or QApplication([])
+        conf = self.config(overlay_corner="top-right")
+        parts = dikte.build_parts(conf)
+        self.assertIsInstance(parts.overlay, Overlay)
+        self.assertIsInstance(parts.ask_overlay, Overlay)
+        self.assertIs(parts.ask_overlay.below, parts.overlay)
+        self.assertTrue(parts.ask_overlay.dismissable)
+        self.assertEqual(parts.overlay.corner, "top-right")
+        self.assertIsInstance(parts.recorder, audio.Recorder)
+        self.assertIsInstance(parts.pipeline, worker.Pipeline)
+        self.assertIsInstance(parts.ask_pipeline, worker.Pipeline)
+        self.assertIsNot(parts.pipeline, parts.ask_pipeline)
+        self.assertIsInstance(parts.meeting_recorder, audio.MeetingRecorder)
+        self.assertIsInstance(parts.meetings, meeting.MeetingPipeline)
+        self.assertTrue(hasattr(parts.evdev, "triggered"))
+        self.assertIsInstance(parts.tray, QSystemTrayIcon)
 
 
 def threads_that_run_inline():
@@ -183,7 +175,8 @@ def threads_that_run_inline():
     return mock.patch.object(dikte.threading, "Thread", Thread)
 
 
-class MeetingsNeedTimes(unittest.TestCase):
+
+class MeetingsNeedTimes(DikteTest):
     """A meeting is written up by who said what and when, so its transcription
     asks for segment times. Google is a chat model told to transcribe: it
     answers with the words and nothing else, and the request is refused.
@@ -194,33 +187,32 @@ class MeetingsNeedTimes(unittest.TestCase):
     it is known the moment the meeting starts.
     """
 
+    def setUp(self):
+        super().setUp()
+        # The keys fall back to the environment, and this machine may have
+        # some: a "no key" here has to mean none anywhere.
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in ("OPENROUTER_API_KEY", "GOOGLE_API_KEY", "ZAI_API_KEY",
+                     "GROQ_API_KEY"):
+            os.environ.pop(name, None)
+
     def instance(self, provider, openrouter_key="sk-or-test",
                  cleanup_provider="openrouter", google_key="AIza-test",
                  zai_key="zk-test"):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.meeting_state = dikte.M_IDLE
-        app.conf = mock.Mock()
-        app.conf.transcribe_target.return_value = api.Target(
-            provider, "Google AI Studio", "a-key", "https://example", "m")
-        app.conf.openrouter_key.return_value = openrouter_key
-        app.conf.google_key.return_value = google_key
-        app.conf.zai_key.return_value = zai_key
-        settings = {"cleanup_provider": cleanup_provider}
-        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
-        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
-                     "meeting_ticker"):
-            setattr(app, name, mock.Mock())
+        conf = self.config(transcribe_provider=provider, groq_api_key="a-key",
+                           cleanup_provider=cleanup_provider,
+                           openrouter_api_key=openrouter_key,
+                           google_api_key=google_key, zai_api_key=zai_key)
+        app = built(conf)
         app.meeting_recorder.active = True
         return app
 
     def start(self, app):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
-                mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
-                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"), \
+                mock.patch.object(dikte.Dikte, "_prewarm_for_recording"), \
                 threads_that_run_inline(), \
-                mock.patch.object(audio, "mic_probe",
-                                  return_value=audio.MicProbe(-6.0, -25.0, True)):
-            dikte.Dikte.start_meeting(app)
+                mock.patch.object(audio, "mic_probe", return_value=ALIVE):
+            app.start_meeting()
         return report
 
     def test_a_provider_with_no_times_is_turned_down_before_the_hour(self):
@@ -237,6 +229,7 @@ class MeetingsNeedTimes(unittest.TestCase):
         report = self.start(app)
         self.assertFalse(report.called)
         self.assertTrue(app.meeting_recorder.start.called)
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
 
     def test_the_minutes_needing_a_key_is_said_before_the_hour_as_well(self):
         """On OpenRouter the write-up is an OpenRouter job, deliberately:
@@ -322,7 +315,7 @@ class MeetingsNeedTimes(unittest.TestCase):
              if hasattr(cfg.Config, f"{name}_key")})
 
 
-class MeetingsNeedAMicrophone(unittest.TestCase):
+class MeetingsNeedAMicrophone(DikteTest):
     """Whether the microphone is carrying anything, asked before the hour.
 
     A meeting was once recorded for thirteen minutes with the microphone
@@ -334,60 +327,51 @@ class MeetingsNeedAMicrophone(unittest.TestCase):
     real reason says so itself, through the start that fails.
     """
 
-    DEAD = audio.MicProbe(-11.2, -55.0, False)
-    ALIVE = audio.MicProbe(-6.0, -25.0, True)
-
     def instance(self, meeting_mic="Mikrofon (Toplantı)", mic="Mikrofon"):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.meeting_state = dikte.M_IDLE
-        app.conf = mock.Mock()
-        app.conf.transcribe_target.return_value = api.Target(
-            "groq", "Groq", "a-key", "https://example", "m")
-        app.conf.openrouter_key.return_value = "sk-or-test"
-        settings = {"meeting_mic_target": meeting_mic, "mic_target": mic}
-        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
-        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
-                     "meeting_ticker"):
-            setattr(app, name, mock.Mock())
+        conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
+                           openrouter_api_key="sk-or-test",
+                           meeting_mic_target=meeting_mic, mic_target=mic)
+        app = built(conf)
         app.meeting_recorder.active = True
-        app._waiters = {}
         return app
 
     def start(self, app, probe):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
-                mock.patch.object(dikte.Dikte, "_set_meeting_state"), \
-                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"), \
+                mock.patch.object(dikte.Dikte, "_prewarm_for_recording"), \
                 threads_that_run_inline(), \
                 mock.patch.object(audio, "mic_probe", **probe) as listened:
-            dikte.Dikte.start_meeting(app)
+            app.start_meeting()
         return report, listened
 
     def test_a_microphone_coming_through_as_silence_is_refused_before_the_hour(self):
         app = self.instance()
-        report, _ = self.start(app, {"return_value": self.DEAD})
+        report, _ = self.start(app, {"return_value": DEAD})
         report.assert_called_once()
         said = report.call_args.args[0]
         self.assertIn("silence", said)
         self.assertIn("meeting was not started", said)
         self.assertFalse(app.meeting_recorder.start.called, "it recorded anyway")
-        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
 
     def test_a_healthy_microphone_starts_the_meeting_as_it_always_did(self):
         app = self.instance()
-        report, _ = self.start(app, {"return_value": self.ALIVE})
+        report, _ = self.start(app, {"return_value": ALIVE})
         self.assertFalse(report.called)
         app.meeting_recorder.start.assert_called_once()
         started = app.meeting_recorder.start.call_args.args
         self.assertEqual(started[1], "Mikrofon (Toplantı)")
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
+        app.overlay.show_meeting.assert_called_once()
+        self.assertTrue(app.meeting_ticker.isActive())
 
     def test_the_probe_listens_to_the_microphone_the_meeting_would_record(self):
         app = self.instance()
-        _, listened = self.start(app, {"return_value": self.ALIVE})
+        _, listened = self.start(app, {"return_value": ALIVE})
         listened.assert_called_once_with("Mikrofon (Toplantı)")
 
     def test_without_a_meeting_microphone_it_listens_to_the_dictation_one(self):
         app = self.instance(meeting_mic="")
-        _, listened = self.start(app, {"return_value": self.ALIVE})
+        _, listened = self.start(app, {"return_value": ALIVE})
         listened.assert_called_once_with("Mikrofon")
 
     def test_a_probe_that_could_not_listen_is_not_a_refusal(self):
@@ -399,8 +383,18 @@ class MeetingsNeedAMicrophone(unittest.TestCase):
         self.assertFalse(report.called)
         app.meeting_recorder.start.assert_called_once()
 
+    def test_a_recorder_that_would_not_start_leaves_the_meeting_idle(self):
+        """The meeting recorder says what went wrong through `failed`; the
+        start is not taken for a meeting on top of that."""
+        app = self.instance()
+        app.meeting_recorder.active = False
+        report, _ = self.start(app, {"return_value": ALIVE})
+        app.meeting_recorder.start.assert_called_once()
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
+        self.assertFalse(app.overlay.show_meeting.called)
 
-class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
+
+class TheProbeRunsOffTheInterfaceThread(DikteTest):
     """The microphone probe is the one part of starting a meeting that
     takes as long as it listens, and the first meeting of the day pays
     the soundcard and numpy imports on top of that. Run where
@@ -411,23 +405,13 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
     moment before.
     """
 
-    ALIVE = audio.MicProbe(-6.0, -25.0, True)
-
     def instance(self):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.meeting_state = dikte.M_IDLE
-        app.conf = mock.Mock()
-        app.conf.transcribe_target.return_value = api.Target(
-            "groq", "Groq", "a-key", "https://example", "m")
-        app.conf.openrouter_key.return_value = "sk-or-test"
-        settings = {"meeting_mic_target": "Mikrofon (Toplantı)",
-                    "mic_target": "Mikrofon"}
-        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
-        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
-                     "meeting_ticker"):
-            setattr(app, name, mock.Mock())
+        conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
+                           openrouter_api_key="sk-or-test",
+                           meeting_mic_target="Mikrofon (Toplantı)",
+                           mic_target="Mikrofon")
+        app = built(conf)
         app.meeting_recorder.active = True
-        app._waiters = {}
         return app
 
     def slow_probe(self, answer):
@@ -445,12 +429,11 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         return answered, probe, asked
 
     @contextlib.contextmanager
-    def starting(self, app, probe):
+    def starting(self, probe):
         """start_meeting's patches held open for as long as the test
         needs them, with the probe's thread left real but remembered, so
         the moment before the microphone answers stands still until the
-        test lets it move. The report and the state change are handed
-        back for the asking."""
+        test lets it move."""
         real_thread = threading.Thread
         made = []
 
@@ -460,21 +443,15 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
             return started
 
         with contextlib.ExitStack() as stack:
-            # The answer comes back as a queued event, so there has to
-            # be an application to carry it before the probe is put on
-            # the microphone, not only once it has answered.
-            QApplication.instance() or QApplication([])
             report = stack.enter_context(
                 mock.patch.object(dikte.Dikte, "_report"))
-            set_state = stack.enter_context(
-                mock.patch.object(dikte.Dikte, "_set_meeting_state"))
             stack.enter_context(
-                mock.patch.object(dikte.Dikte, "_conceal_meeting_overlay"))
+                mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
             stack.enter_context(
                 mock.patch.object(dikte.threading, "Thread", thread))
             stack.enter_context(
                 mock.patch.object(audio, "mic_probe", side_effect=probe))
-            yield report, set_state, made
+            yield report, made
 
     def let_it_answer(self, answered, made):
         """Let the probe answer, wait its thread out, and hand the
@@ -482,19 +459,19 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         answered.set()
         for thread in made:
             thread.join(timeout=5)
-        (QApplication.instance() or QApplication([])).processEvents()
+        QApplication.instance().processEvents()
 
     def test_the_start_returns_before_the_microphone_has_answered(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(self.ALIVE)
-        with self.starting(app, probe) as (report, set_state, made):
-            dikte.Dikte.start_meeting(app)
+        answered, probe, _ = self.slow_probe(ALIVE)
+        with self.starting(probe) as (report, made):
+            app.start_meeting()
             self.assertFalse(app.meeting_recorder.start.called,
                              "the meeting began before the microphone answered")
-            self.assertEqual(app.meeting_state, dikte.M_IDLE)
+            self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
             self.let_it_answer(answered, made)
             app.meeting_recorder.start.assert_called_once()
-            set_state.assert_called_once_with(dikte.M_RECORDING)
+            self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
             self.assertFalse(report.called)
 
     def answer_arriving_late(self, meanwhile, end_state):
@@ -502,16 +479,16 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         moved: whatever moved must be left exactly as it was, with no
         meeting started and nothing said about it."""
         app = self.instance()
-        answered, probe, _ = self.slow_probe(self.ALIVE)
-        with self.starting(app, probe) as (report, _set_state, made):
-            dikte.Dikte.start_meeting(app)
+        answered, probe, _ = self.slow_probe(ALIVE)
+        with self.starting(probe) as (report, made):
+            app.start_meeting()
             meanwhile(app)
             self.let_it_answer(answered, made)
             self.assertFalse(app.meeting_recorder.start.called,
                              "a stale answer started a meeting")
             self.assertFalse(report.called,
                              "a stale answer was spoken of as news")
-            self.assertEqual(app.meeting_state, end_state)
+            self.assertEqual(app.runs.meeting_state, end_state)
 
     def test_a_probe_answered_after_the_meeting_started_another_way_starts_nothing(self):
         """A stale probe must not start a meeting: the meeting may have
@@ -519,22 +496,22 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         asked, and a second start under it is the recorder's way of
         losing the first hour."""
         self.answer_arriving_late(
-            lambda app: setattr(app, "meeting_state", dikte.M_RECORDING),
+            lambda app: setattr(app.runs, "meeting_state", dikte.M_RECORDING),
             dikte.M_RECORDING)
 
     def test_a_probe_answered_after_a_quit_starts_nothing(self):
         """The instance may be on its way out while the microphone is
         being asked, and a meeting begun by an answer nobody waited for
         anymore is one started into a shutdown."""
-        self.answer_arriving_late(lambda app: setattr(app, "_quitting", True),
+        self.answer_arriving_late(lambda app: setattr(app.runs, "quitting", True),
                                   dikte.M_IDLE)
 
     def test_a_second_start_while_the_probe_listens_puts_no_second_probe_on_it(self):
         app = self.instance()
-        answered, probe, asked = self.slow_probe(self.ALIVE)
-        with self.starting(app, probe) as (_report, _set_state, made):
-            dikte.Dikte.start_meeting(app)
-            dikte.Dikte.start_meeting(app)
+        answered, probe, asked = self.slow_probe(ALIVE)
+        with self.starting(probe) as (_report, made):
+            app.start_meeting()
+            app.start_meeting()
             self.let_it_answer(answered, made)
         self.assertEqual(len(made), 1,
                          "a second probe was put on the microphone")
@@ -548,51 +525,48 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         told nothing was started, and the meeting began a second later
         with nobody waiting on it."""
         app = self.instance()
-        answered, probe, _ = self.slow_probe(self.ALIVE)
+        answered, probe, _ = self.slow_probe(ALIVE)
         replies = []
-        with self.starting(app, probe) as (_report, _set_state, made):
-            dikte.Dikte._meeting_request(app, "meeting-start", {"wait": True},
-                                         replies.append)
+        with self.starting(probe) as (_report, made):
+            app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
             self.assertEqual(replies, [], "answered before the microphone had")
             self.let_it_answer(answered, made)
             app.meeting_recorder.start.assert_called_once()
         self.assertEqual(replies, [], "answered before the meeting had ended")
-        self.assertEqual(app._waiters, {dikte.MEETING: [replies.append]})
+        self.assertEqual(app.runs.waiters, {dikte.MEETING: [replies.append]})
 
     def test_a_request_that_does_not_wait_is_told_the_start_is_under_way(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(self.ALIVE)
+        answered, probe, _ = self.slow_probe(ALIVE)
         replies = []
-        with self.starting(app, probe) as (_report, _set_state, made):
-            dikte.Dikte._meeting_request(app, "meeting-start", {}, replies.append)
+        with self.starting(probe) as (_report, made):
+            app.handle({"cmd": "meeting-start"}, replies.append)
             self.assertEqual(replies, [{"ok": True, "state": "starting"}])
             self.let_it_answer(answered, made)
 
     def test_a_waiting_request_hears_the_microphone_s_refusal(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(audio.MicProbe(-11.2, -55.0, False))
+        answered, probe, _ = self.slow_probe(DEAD)
         replies = []
-        with self.starting(app, probe) as (_report, _set_state, made):
-            dikte.Dikte._meeting_request(app, "meeting-start", {"wait": True},
-                                         replies.append)
+        with self.starting(probe) as (_report, made):
+            app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
             self.let_it_answer(answered, made)
         self.assertEqual(len(replies), 1)
         self.assertFalse(replies[0]["ok"])
         self.assertIn("silence", replies[0]["error"])
-        self.assertEqual(app._waiters, {})
+        self.assertEqual(app.runs.waiters, {})
 
     def test_a_waiting_request_is_let_go_when_the_answer_arrives_too_late(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(self.ALIVE)
+        answered, probe, _ = self.slow_probe(ALIVE)
         replies = []
-        with self.starting(app, probe) as (_report, _set_state, made):
-            dikte.Dikte._meeting_request(app, "meeting-start", {"wait": True},
-                                         replies.append)
-            app._quitting = True
+        with self.starting(probe) as (_report, made):
+            app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
+            app.runs.quitting = True
             self.let_it_answer(answered, made)
         self.assertEqual(len(replies), 1)
         self.assertFalse(replies[0]["ok"])
-        self.assertEqual(app._waiters, {})
+        self.assertEqual(app.runs.waiters, {})
 
     def test_a_refusal_from_the_settings_answers_before_any_probe_is_started(self):
         """The questions that cost nothing - the provider's timestamps,
@@ -600,18 +574,18 @@ class TheProbeRunsOffTheInterfaceThread(unittest.TestCase):
         once, before any thread is put on the microphone. A refusal is
         not the place to go listening."""
         app = self.instance()
-        app.conf.transcribe_target.return_value = api.Target(
-            "google", "Google AI Studio", "a-key", "https://example", "m")
-        _answered, probe, asked = self.slow_probe(self.ALIVE)
-        with self.starting(app, probe) as (report, _set_state, made):
-            dikte.Dikte.start_meeting(app)
+        app.conf["transcribe_provider"] = "google"
+        app.conf["google_api_key"] = "a-key"
+        _answered, probe, asked = self.slow_probe(ALIVE)
+        with self.starting(probe) as (report, made):
+            app.start_meeting()
             report.assert_called_once()
         self.assertEqual(made, [], "a probe was put on the microphone anyway")
         self.assertEqual(asked, [])
 
 
 class WhenTheRecorderRefuses(DikteTest):
-    """A start the recorder did not take, seen from the state machine.
+    """A start the recorder did not take, seen from the application.
 
     Every start was taken for a recording: the state went to recording
     with no recorder under it, the next press "stopped" it into busy, and
@@ -622,53 +596,37 @@ class WhenTheRecorderRefuses(DikteTest):
     """
 
     def instance(self):
-        QApplication.instance() or QApplication([])
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.conf = self.config()
-        app.state = app.ask_state = dikte.IDLE
-        app.meeting_state = dikte.M_IDLE
-        app.recorder_owner = None
-        app.paste_override = {}
-        app._waiters = {}
-        app._run_id = 0
-        app.bus = None
-        app.elapsed = QElapsedTimer()
-        app.last_toggle = QElapsedTimer()
-        for name in ("ticker", "overlay", "ask_overlay", "tray",
-                     "pipeline", "ask_pipeline"):
-            setattr(app, name, mock.Mock())
-        # The real one, wired as __init__ wires it: a Mock never refuses.
-        app.recorder = audio.Recorder()
-        app.recorder.failed.connect(app._on_recorder_error)
-        app.recorder.stopped.connect(app._on_recorded)
-        self.enterContext(mock.patch.object(dikte.Dikte, "_refresh_tray"))
+        # The real recorder, wired as run_app wires it: a Mock never refuses.
+        app = built(self.config(), recorder=audio.Recorder())
         self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
         self.report = self.enterContext(mock.patch.object(dikte.Dikte, "_report"))
         return app
 
     def test_a_recorder_that_would_not_start_leaves_the_machine_idle(self):
         app = self.instance()
-        app.paste_override[dikte.DICTATION] = True
+        app.runs.paste_override[dikte.DICTATION] = True
         with mock.patch.object(audio, "recording_command", return_value=[]):
             app.start()
-            self.assertEqual(app.state, dikte.IDLE)
-            self.assertIsNone(app.recorder_owner)
-            self.assertEqual(app.paste_override, {})
+            self.assertEqual(app.runs.state, dikte.IDLE)
+            self.assertIsNone(app.runs.recorder_owner)
+            self.assertEqual(app.runs.paste_override, {})
+            self.assertFalse(app.overlay.show_recording.called)
+            self.assertFalse(app.ticker.isActive())
             self.report.assert_called_once()
             self.assertIn("recorder", self.report.call_args.args[0])
             # The next press is a start again, not a stop of nothing.
             app.last_toggle.invalidate()
             app._toggle()
-            self.assertEqual(app.state, dikte.IDLE)
+            self.assertEqual(app.runs.state, dikte.IDLE)
 
     def test_a_start_while_the_last_stop_is_still_finishing_does_nothing(self):
         app = self.instance()
-        app.state = dikte.BUSY                   # stopped; audio not landed yet
-        app.recorder_owner = dikte.DICTATION
+        app.runs.state = dikte.BUSY              # stopped; audio not landed yet
+        app.runs.recorder_owner = dikte.DICTATION
         app.recorder._finisher = mock.Mock(is_alive=lambda: True)
         app.start_ask()
-        self.assertEqual(app.ask_state, dikte.IDLE)
-        self.assertEqual(app.recorder_owner, dikte.DICTATION)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        self.assertEqual(app.runs.recorder_owner, dikte.DICTATION)
         self.assertFalse(app.ask_overlay.show_recording.called)
         self.assertFalse(self.report.called)
         # And the dictation's audio, when it lands, goes where it was meant.
@@ -681,19 +639,118 @@ class WhenTheRecorderRefuses(DikteTest):
         until it arrives the owner is still set and the audio still on its
         way. That gap is the recorder's own start refusing nothing."""
         app = self.instance()
-        app.state = dikte.BUSY
-        app.recorder_owner = dikte.DICTATION
+        app.runs.state = dikte.BUSY
+        app.runs.recorder_owner = dikte.DICTATION
         app.recorder._finisher = None
         with mock.patch.object(audio, "recording_command",
                                return_value=["a-recorder"]), \
                 mock.patch.object(audio.subprocess, "Popen") as popen:
             app.start_ask()
         self.assertFalse(popen.called)
-        self.assertEqual(app.ask_state, dikte.IDLE)
-        self.assertEqual(app.recorder_owner, dikte.DICTATION)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        self.assertEqual(app.runs.recorder_owner, dikte.DICTATION)
 
 
-class SpeculativeWarmup(unittest.TestCase):
+class ARecordingFromStartToEnd(DikteTest):
+    """The wiring around a dictation and a command to the agent: the
+    indicator, the ticker, the recorder and the pipeline each told at
+    the right moment, and the answer down the socket at the end."""
+
+    def instance(self, **settings):
+        settings.setdefault("transcribe_provider", "groq")
+        app = built(self.config(**settings))
+        app.recorder.start.return_value = True
+        return app
+
+    def test_a_start_shows_the_indicator_and_runs_the_clock(self):
+        app = self.instance(mic_target="Mikrofon", max_seconds=120)
+        app.start()
+        self.assertEqual(app.runs.state, dikte.RECORDING)
+        app.recorder.start.assert_called_once_with("Mikrofon", 120)
+        app.overlay.show_recording.assert_called_once()
+        self.assertTrue(app.ticker.isActive())
+        self.assertFalse(app.ask_overlay.show_recording.called)
+
+    def test_the_agent_s_start_uses_its_own_indicator(self):
+        app = self.instance()
+        app.start_ask()
+        self.assertEqual(app.runs.ask_state, dikte.RECORDING)
+        app.ask_overlay.show_recording.assert_called_once_with(asking=True)
+        self.assertFalse(app.overlay.show_recording.called)
+
+    def test_a_stop_asks_the_recorder_and_says_transcribing(self):
+        app = self.instance()
+        app.start()
+        app.stop()
+        self.assertEqual(app.runs.state, dikte.BUSY)
+        app.recorder.stop.assert_called_once()
+        app.overlay.show_busy.assert_called_once()
+        self.assertFalse(app.ticker.isActive())
+
+    def test_the_audio_goes_to_the_pipeline_of_whoever_recorded_it(self):
+        app = self.instance()
+        app.handle({"cmd": "start", "paste": False}, lambda *_: None)
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1],
+                                                 paste=False)
+        self.assertFalse(app.ask_pipeline.run.called)
+
+    def test_the_agent_s_audio_goes_to_the_agent_s_pipeline(self):
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])
+        app.ask_pipeline.run.assert_called_once_with("asked.wav", 3.0, [],
+                                                     ask=True, paste=None)
+
+    def test_a_finished_dictation_answers_who_waited(self):
+        app = self.instance()
+        replies = []
+        app.handle({"cmd": "start", "wait": True}, replies.append)
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [])
+        app._on_finished("raw words", "Clean words.", "")
+        self.assertEqual(app.runs.state, dikte.IDLE)
+        self.assertEqual(replies, [{"ok": True, "text": "Clean words.",
+                                    "raw": "raw words", "warning": ""}])
+        app.overlay.show_done.assert_called_once()
+
+    def test_a_cancel_dismisses_the_indicator_of_the_run_it_threw_away(self):
+        app = self.instance()
+        replies = []
+        app.handle({"cmd": "ask", "wait": True}, replies.append)
+        app.cancel()
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        app.recorder.cancel.assert_called_once()
+        app.ask_overlay.dismiss.assert_called_once()
+        self.assertFalse(app.overlay.dismiss.called)
+        self.assertEqual(replies, [{"ok": False, "cancelled": True,
+                                    "error": "cancelled"}])
+
+    def test_a_request_that_waits_on_a_held_microphone_is_told_at_once(self):
+        app = self.instance()
+        app.start()
+        replies = []
+        app.handle({"cmd": "ask", "wait": True}, replies.append)
+        self.assertEqual(replies, [{"ok": False, "state": "idle",
+                                    "error": "nothing was started; ask is idle"}])
+
+    def test_a_timed_recording_stops_its_own_run_and_no_other(self):
+        app = self.instance()
+        app.handle({"cmd": "record", "seconds": 0.05}, lambda *_: None)
+        first = app.runs.run_id
+        app.cancel()
+        app.start()
+        self.assertNotEqual(app.runs.run_id, first)
+        app._auto_stop(first)
+        self.assertEqual(app.runs.state, dikte.RECORDING,
+                         "the first run's timer stopped the second")
+        app._auto_stop(app.runs.run_id)
+        self.assertEqual(app.runs.state, dikte.BUSY)
+
+
+class SpeculativeWarmup(DikteTest):
     """What the starts do about the local models before the first request.
 
     A local dictation used to pay the model load (5-30s) after the
@@ -716,67 +773,28 @@ class SpeculativeWarmup(unittest.TestCase):
             if self.error:
                 raise self.error
 
-    def warm_synchronously(self):
-        """threading with the wait taken out: the warmup target runs where
-        start() is called, so a test reads its result on the next line
-        rather than sleeping for a thread it cannot join."""
-        class Thread:
-            def __init__(self, target, daemon=False):
-                self.target = target
-
-            def start(self):
-                self.target()
-
-        return mock.patch.object(dikte.threading, "Thread", Thread)
-
     def begin(self, method, app, whisper, llm):
         """Run one of the three recording starts with the servers faked."""
         with contextlib.ExitStack() as stack:
             for patch in (mock.patch.object(dikte.ggml, "whisper", whisper),
                           mock.patch.object(dikte.ggml, "llm", llm),
-                          mock.patch.object(dikte.Dikte, "_refresh_tray"),
                           mock.patch.object(dikte.Dikte, "_report"),
-                          mock.patch.object(dikte.Dikte, "_set_meeting_state"),
-                          mock.patch.object(dikte.Dikte,
-                                            "_conceal_meeting_overlay"),
                           mock.patch.object(audio, "mic_probe",
-                                            return_value=audio.MicProbe(
-                                                -6.0, -25.0, True)),
-                          self.warm_synchronously()):
+                                            return_value=ALIVE),
+                          threads_that_run_inline()):
                 stack.enter_context(patch)
-            getattr(dikte.Dikte, method)(app)
+            getattr(app, method)()
 
     def instance(self, transcribe_provider="local",
                  cleanup_provider="openrouter", cleanup_enabled=True,
                  recorder_active=True):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.state = dikte.IDLE
-        app.ask_state = dikte.IDLE
-        app._run_id = 0
-        app.recorder_owner = None
-        app.paste_override = {}
-        for name in ("overlay", "ask_overlay", "recorder", "elapsed",
-                     "ticker"):
-            setattr(app, name, mock.Mock())
+        # Built before the servers are faked: the config hands the real
+        # ones their settings on the way in, as it does in run_app.
+        app = built(self.config(transcribe_provider=transcribe_provider,
+                                cleanup_provider=cleanup_provider,
+                                cleanup_enabled=cleanup_enabled))
         app.recorder.active = recorder_active
         app.recorder.start.return_value = recorder_active
-        settings = {"transcribe_provider": transcribe_provider,
-                    "cleanup_provider": cleanup_provider,
-                    "cleanup_enabled": cleanup_enabled,
-                    "mic_target": "", "max_seconds": 300}
-        app.conf = mock.Mock()
-        app.conf.__getitem__ = lambda _self, key: settings.get(key, "")
-        return app
-
-    def meeting_instance(self, **settings):
-        app = self.instance(recorder_active=True, **settings)
-        app.meeting_state = dikte.M_IDLE
-        app.conf.transcribe_target.return_value = api.Target(
-            settings.get("transcribe_provider", "local"),
-            "Local whisper", "", "", "m")
-        for name in ("meeting_recorder", "overlay", "meeting_elapsed",
-                     "meeting_ticker"):
-            setattr(app, name, mock.Mock())
         app.meeting_recorder.active = True
         return app
 
@@ -811,7 +829,7 @@ class SpeculativeWarmup(unittest.TestCase):
         self.assertEqual(llm.served, 1)
 
     def test_the_meeting_start_loads_the_models_too(self):
-        app = self.meeting_instance(cleanup_provider="local")
+        app = self.instance(cleanup_provider="local")
         whisper, llm = self.Server(), self.Server()
         self.begin("start_meeting", app, whisper, llm)
         self.assertEqual(whisper.served, 1)
@@ -825,7 +843,7 @@ class SpeculativeWarmup(unittest.TestCase):
         whisper = self.Server(error=ggml.LocalError("no binary"))
         llm = self.Server()
         self.begin("start", app, whisper, llm)
-        self.assertEqual(app.state, dikte.RECORDING)
+        self.assertEqual(app.runs.state, dikte.RECORDING)
         self.assertTrue(app.recorder.start.called)
         self.assertEqual(llm.served, 1)
 
@@ -837,7 +855,7 @@ class SpeculativeWarmup(unittest.TestCase):
         self.assertEqual(llm.served, 0)
 
 
-class HandsFreeStopping(unittest.TestCase):
+class HandsFreeStopping(DikteTest):
     """A recording that ends itself when the silence says it is over.
 
     The second keypress is the one thing every other dictation tool had
@@ -848,40 +866,22 @@ class HandsFreeStopping(unittest.TestCase):
     """
 
     def instance(self, **settings):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.state = dikte.IDLE
-        app.ask_state = dikte.IDLE
-        app._run_id = 0
-        app.recorder_owner = None
-        for name in ("overlay", "ask_overlay", "recorder", "ticker"):
-            setattr(app, name, mock.Mock())
-        app.recorder.active = False   # no models warmed, no real capture
+        settings.setdefault("transcribe_provider", "groq")   # nothing to warm
+        app = built(self.config(**settings))
+        app.recorder.start.return_value = True
+        # The clock is the test's to set.
         app.elapsed = mock.Mock()
         app.elapsed.elapsed.return_value = 0.0
-        base = {"mic_target": "", "max_seconds": 300,
-                "meeting_max_seconds": 14400,
-                "speech_margin_db": 10.0, "vad_stop_seconds": 0.0,
-                "silence_db": -55.0}
-        base.update(settings)
-        app.conf = mock.Mock()
-        app.conf.__getitem__ = lambda _self, key: base.get(key, "")
         return app
-
-    def start(self, app, asking=False):
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            dikte.Dikte.start_ask(app) if asking else dikte.Dikte.start(app)
 
     def heard(self, app, seconds, level):
         """One level sample at seconds into the recording, as _on_level gets it."""
         app.elapsed.elapsed.return_value = seconds * 1000.0
-        dikte.Dikte._on_level(app, level)
+        app._on_level(level)
 
     def tick(self, app, seconds):
         app.elapsed.elapsed.return_value = seconds * 1000.0
-        # The real stop path runs here, and it ends by redrawing the tray,
-        # which a Dikte built with __new__ does not have.
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            dikte.Dikte._tick(app)
+        app._tick()
 
     def dictated(self, app):
         """Two seconds of quiet, one of speech, then the room goes quiet."""
@@ -893,47 +893,53 @@ class HandsFreeStopping(unittest.TestCase):
 
     def test_the_recording_ends_itself_once_the_user_has_gone_quiet(self):
         app = self.instance(vad_stop_seconds=1.0)
-        self.start(app)
+        app.start()
         speech_ended = self.dictated(app)
         self.tick(app, speech_ended + 0.5)
-        self.assertEqual(app.state, dikte.RECORDING)
+        self.assertEqual(app.runs.state, dikte.RECORDING)
         self.assertFalse(app.recorder.stop.called)
         self.tick(app, speech_ended + 1.5)
-        self.assertEqual(app.state, dikte.BUSY)
+        self.assertEqual(app.runs.state, dikte.BUSY)
         self.assertTrue(app.recorder.stop.called)
 
     def test_with_the_setting_at_zero_nothing_stops_early(self):
         app = self.instance()
-        self.start(app)
+        app.start()
         speech_ended = self.dictated(app)
         self.tick(app, speech_ended + 120.0)
-        self.assertEqual(app.state, dikte.RECORDING)
+        self.assertEqual(app.runs.state, dikte.RECORDING)
         self.assertFalse(app.recorder.stop.called)
 
     def test_the_agent_recording_ends_itself_the_same_way(self):
         app = self.instance(vad_stop_seconds=1.0)
-        self.start(app, asking=True)
+        app.start_ask()
         speech_ended = self.dictated(app)
         self.tick(app, speech_ended + 1.5)
-        self.assertEqual(app.ask_state, dikte.BUSY)
+        self.assertEqual(app.runs.ask_state, dikte.BUSY)
         self.assertTrue(app.recorder.stop.called)
+
+    def test_the_longest_a_recording_may_be_ends_it_as_well(self):
+        app = self.instance(max_seconds=30)
+        app.start()
+        self.tick(app, 29.0)
+        self.assertEqual(app.runs.state, dikte.RECORDING)
+        self.tick(app, 30.0)
+        self.assertEqual(app.runs.state, dikte.BUSY)
 
     def test_a_meeting_is_not_ended_by_the_silence(self):
         """An hour of meeting is half somebody else talking, so the watch
         that ends a dictation on quiet has no business with one."""
         app = self.instance(vad_stop_seconds=1.0)
-        app.meeting_state = dikte.M_RECORDING
+        app.runs.meeting_state = dikte.M_RECORDING
         app.meeting_elapsed = mock.Mock()
         app.meeting_elapsed.elapsed.return_value = 120.0 * 1000.0
-        app.meeting_recorder = mock.Mock()
-        app.tray = mock.Mock()
-        dikte.Dikte._on_meeting_levels(app, 0.2, 0.0005)
-        dikte.Dikte._meeting_tick(app)
-        self.assertEqual(app.meeting_state, dikte.M_RECORDING)
+        app._on_meeting_levels(0.2, 0.0005)
+        app._meeting_tick()
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
         self.assertFalse(app.meeting_recorder.stop.called)
 
 
-class StoppingTheMinutes(unittest.TestCase):
+class StoppingTheMinutes(DikteTest):
     """Writing the minutes up is the one job long enough to be called off.
 
     The abort plumbing has to reach the request the worker thread is blocked
@@ -943,18 +949,14 @@ class StoppingTheMinutes(unittest.TestCase):
     """
 
     def instance(self, state):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.app = mock.Mock()
-        app.meetings = mock.Mock()
-        app.meeting_state = state
-        app.meeting_message = ""
-        app._waiters = {}
+        app = built(self.config())
+        app.runs.meeting_state = state
         return app
 
     def test_the_socket_verb_stops_the_pipeline(self):
         app = self.instance(dikte.M_IDLE)
         replies = []
-        dikte.Dikte.handle(app, {"cmd": "meeting-work-cancel"}, replies.append)
+        app.handle({"cmd": "meeting-work-cancel"}, replies.append)
         app.meetings.stop.assert_called_once_with()
         self.assertEqual(replies, [{"ok": True}])
 
@@ -963,17 +965,15 @@ class StoppingTheMinutes(unittest.TestCase):
         settled by the stop itself rather than waited on."""
         app = self.instance(dikte.M_WORKING)
         waiter = mock.Mock()
-        app._waiters[dikte.MEETING] = [waiter]
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            dikte.Dikte.handle(app, {"cmd": "meeting-work-cancel"},
-                               lambda *_: None)
+        app.runs.waiters[dikte.MEETING] = [waiter]
+        app.handle({"cmd": "meeting-work-cancel"}, lambda *_: None)
         app.meetings.stop.assert_called_once_with()
-        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
         waiter.assert_called_once_with(
             {"ok": False, "cancelled": True, "error": "cancelled"})
 
 
-class TheLateAnswerOfAStoppedRun(unittest.TestCase):
+class TheLateAnswerOfAStoppedRun(DikteTest):
     """What arrives after "Stop the minutes" was obeyed.
 
     The CLI providers cannot be interrupted, so their answer can come back
@@ -985,59 +985,57 @@ class TheLateAnswerOfAStoppedRun(unittest.TestCase):
     """
 
     def instance(self, state, working_base="20260801-100000"):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.meeting_state = state
-        app.meeting_message = ""
-        app._working_base = working_base if state == dikte.M_WORKING else ""
-        app.overlay = mock.Mock()
-        app.tray = mock.Mock()
-        app._waiters = {}
-        app._settle = mock.Mock()
+        app = built(self.config())
+        app.runs.meeting_state = state
+        app.runs.working_base = working_base if state == dikte.M_WORKING else ""
+        self.told = []
+        app.runs.waiters[dikte.MEETING] = [self.told.append]
         return app
-
-    def finished(self, app, base, title="Kickoff"):
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            dikte.Dikte._on_meeting_finished(app, base, title)
-
-    def failed(self, app, base):
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            dikte.Dikte._on_meeting_failed(app, base, "the CLI died")
 
     def test_a_finished_from_another_run_ends_nothing(self):
         """A new meeting was stopped and is being waited on while the
         called-off one's CLI is still thinking; the old answer must not end
         the new run's waiting."""
         app = self.instance(dikte.M_WORKING, working_base="20260802-090000")
-        self.finished(app, "20260801-100000")
-        self.assertEqual(app.meeting_state, dikte.M_WORKING)
+        app._on_meeting_finished("20260801-100000", "Kickoff")
+        self.assertEqual(app.runs.meeting_state, dikte.M_WORKING)
         self.assertFalse(app.overlay.show_done.called)
         self.assertFalse(app.tray.showMessage.called)
-        self.assertFalse(app._settle.called)
+        self.assertEqual(self.told, [])
 
     def test_a_finished_that_arrives_after_the_waiting_was_called_off(self):
         app = self.instance(dikte.M_IDLE)
-        self.finished(app, "20260801-100000")
-        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        app._on_meeting_finished("20260801-100000", "Kickoff")
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
         self.assertFalse(app.overlay.show_done.called)
         self.assertFalse(app.tray.showMessage.called)
-        self.assertFalse(app._settle.called)
+        self.assertEqual(self.told, [])
 
     def test_a_failure_nobody_is_waiting_on_says_nothing(self):
         app = self.instance(dikte.M_IDLE)
-        self.failed(app, "20260801-100000")
-        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        app._on_meeting_failed("20260801-100000", "the CLI died")
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
         self.assertFalse(app.overlay.show_error.called)
         self.assertFalse(app.tray.showMessage.called)
-        self.assertFalse(app._settle.called)
+        self.assertEqual(self.told, [])
 
     def test_the_answer_of_the_run_being_waited_on_still_lands(self):
         app = self.instance(dikte.M_WORKING, working_base="20260801-100000")
-        self.finished(app, "20260801-100000")
-        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        app._on_meeting_finished("20260801-100000", "Kickoff")
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
         app.overlay.show_done.assert_called_once()
         app.tray.showMessage.assert_called_once()
-        app._settle.assert_called_once()
-        self.assertTrue(app._settle.call_args.args[1]["ok"])
+        self.assertEqual(len(self.told), 1)
+        self.assertTrue(self.told[0]["ok"])
+        self.assertEqual(self.told[0]["title"], "Kickoff")
+
+    def test_the_failure_of_the_run_being_waited_on_still_lands(self):
+        app = self.instance(dikte.M_WORKING, working_base="20260801-100000")
+        app._on_meeting_failed("20260801-100000", "the CLI died")
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
+        app.overlay.show_error.assert_called_once()
+        self.assertEqual(self.told, [{"ok": False, "base": "20260801-100000",
+                                      "error": "the CLI died"}])
 
 
 class EchoSuppression(DikteTest):
@@ -1059,69 +1057,70 @@ class EchoSuppression(DikteTest):
     setting.
     """
 
-    def instance(self, since_the_press, conf=None):
+    class FakeListener:
+        """One whose `running` tells the truth about start and stop, which
+        is what the retire's promise and the status line are both read off."""
+
+        def __init__(self):
+            self.running = False
+            self.starts = 0
+            self.triggered = mock.Mock()
+            self.failed = mock.Mock()
+
+        def start(self, shortcuts):
+            self.running = True
+            self.starts += 1
+
+        def stop(self):
+            self.running = False
+
+    def instance(self, since_the_press, listener_required=False):
+        """A Dikte whose listener saw the toggle key since_the_press ms
+        ago, built on a desktop with or without a register of its own."""
+        self.write_config({"evdev_hotkey": True})
+        self.enterContext(mock.patch.object(
+            dikte.hotkey, "listener_required", return_value=listener_required))
+        app = built(cfg.Config(), evdev=self.FakeListener())
         timer = mock.Mock()
         timer.elapsed.return_value = since_the_press
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.evdev = mock.Mock(running=True)
         app.last_evdev = {"toggle": timer}
-        app.conf = conf if conf is not None else mock.MagicMock()
-        app.tray = mock.Mock()
         return app
 
-    def external(self, app):
-        """Returns (whether the listener was retired, whether it acted)."""
-        handled = []
-        with mock.patch.object(dikte.Dikte, "_retire_listener") as retire:
-            dikte.Dikte._external(app, "toggle", lambda: handled.append(True))
-        return retire.called, bool(handled)
-
     def fire(self, app):
-        """Run _external for real, the way the socket would deliver it."""
+        """Run _external as the socket would deliver a toggle, with the
+        toggle itself counted rather than done."""
         handled = []
-        with mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=False):
-            dikte.Dikte._external(app, "toggle", lambda: handled.append(True))
+        app._external("toggle", lambda: handled.append(True))
         return bool(handled)
 
     def test_a_desktop_register_catching_up_retires_the_listener(self):
-        with mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=False):
-            retired, acted = self.external(self.instance(since_the_press=10))
-        self.assertTrue(retired)
-        self.assertFalse(acted)
+        app = self.instance(since_the_press=10)
+        self.assertFalse(self.fire(app))
+        self.assertFalse(app.evdev.running)
 
     def test_nothing_is_retired_where_the_listener_is_all_there_is(self):
-        with mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=True):
-            retired, acted = self.external(self.instance(since_the_press=10))
-        self.assertFalse(retired)
-        self.assertTrue(acted)
+        app = self.instance(since_the_press=10, listener_required=True)
+        self.assertTrue(self.fire(app))
+        self.assertTrue(app.evdev.running)
 
     def test_an_arrival_long_after_the_press_is_somebody_typing(self):
-        with mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=False):
-            retired, acted = self.external(
-                self.instance(since_the_press=dikte.ECHO_MS + 1))
-        self.assertFalse(retired)
-        self.assertTrue(acted)
+        app = self.instance(since_the_press=dikte.ECHO_MS + 1)
+        self.assertTrue(self.fire(app))
+        self.assertTrue(app.evdev.running)
 
     def test_an_echo_suspicion_turns_the_listener_off_without_writing(self):
         """The session keeps the fix: the setting in memory flips, so nothing
         downstream starts the listener again. The file on disk is untouched,
         which is what makes a wrong guess survivable."""
-        self.write_config({"evdev_hotkey": True})
+        app = self.instance(since_the_press=10)
         before = cfg.CONFIG_FILE.read_bytes()
-        app = self.instance(10, conf=cfg.Config())
-        acted = self.fire(app)
-        self.assertFalse(acted)
-        app.evdev.stop.assert_called_once()
+        self.fire(app)
+        self.assertFalse(app.evdev.running)
         self.assertIs(app.conf["evdev_hotkey"], False)
         self.assertEqual(cfg.CONFIG_FILE.read_bytes(), before)
 
     def test_the_retire_says_so_through_the_tray(self):
-        app = self.instance(10, conf=cfg.Config())
-        i18n.set_language("en")
+        app = self.instance(since_the_press=10)
         self.fire(app)
         app.tray.showMessage.assert_called_once()
         title, message = app.tray.showMessage.call_args.args[:2]
@@ -1134,84 +1133,28 @@ class EchoSuppression(DikteTest):
     def test_a_fresh_dikte_off_the_same_file_starts_the_listener(self):
         """Nothing was written, so a restart is all the way back: the new
         instance reads the file, finds the setting on, and starts."""
-        self.write_config({"evdev_hotkey": True})
-        self.fire(self.instance(10, conf=cfg.Config()))
-        fresh = dikte.Dikte.__new__(dikte.Dikte)
-        fresh.conf = cfg.Config()
-        fresh.evdev = mock.Mock()
-        fresh.overlay = mock.Mock()
-        fresh.ask_overlay = mock.Mock()
-        with mock.patch.object(dikte.Dikte, "_apply_local"), \
-             mock.patch.object(dikte.Dikte, "_build_tray"), \
-             mock.patch.object(dikte.Dikte, "_refresh_tray"), \
-             mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=False):
-            dikte.Dikte._apply_settings(fresh)
-        fresh.evdev.start.assert_called_once()
-
-    class FakeListener:
-        """One whose `running` tells the truth about start and stop, which
-        is what the retire's promise and the status line are both read off."""
-
-        def __init__(self):
-            self.running = False
-            self.starts = 0
-
-        def start(self, shortcuts):
-            self.running = True
-            self.starts += 1
-
-        def stop(self):
-            self.running = False
-
-    def reloadable_instance(self):
-        timer = mock.Mock()
-        timer.elapsed.return_value = 10
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.evdev = self.FakeListener()
-        app.evdev.running = True    # running, or there is nothing to retire
-        app.last_evdev = {"toggle": timer}
-        app.conf = cfg.Config()
-        app.tray = mock.Mock()
-        app.overlay = mock.Mock()
-        app.ask_overlay = mock.Mock()
-        app.state = dikte.IDLE
-        app.ask_state = dikte.IDLE
-        app.meeting_state = dikte.M_IDLE
-        app.meeting_base = ""
-        app.meeting_message = ""
-        app.meetings = mock.Mock()
-        return app
+        self.fire(self.instance(since_the_press=10))
+        fresh = built(cfg.Config(), evdev=self.FakeListener())
+        self.assertEqual(fresh.evdev.starts, 1)
+        self.assertTrue(fresh.evdev.running)
 
     def test_a_reload_after_a_retire_keeps_the_listener_off(self):
         """A `dikte config set` in the middle of a session reloads the
         file, where the retire wrote nothing and the setting is still on.
         Reading it back started the listener again, which is the one thing
         the tray message promised would not happen until a restart."""
-        self.write_config({"evdev_hotkey": True})
-        app = self.reloadable_instance()
-        with mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=False):
-            self.fire(app)
+        app = self.instance(since_the_press=10)
+        self.assertEqual(app.evdev.starts, 1)
+        self.fire(app)
         self.assertFalse(app.evdev.running)
-        with mock.patch.object(dikte.Dikte, "_apply_local"), \
-             mock.patch.object(dikte.Dikte, "_build_tray"), \
-             mock.patch.object(dikte.Dikte, "_refresh_tray"), \
-             mock.patch.object(dikte.hotkey, "listener_required",
-                               return_value=False), \
-             mock.patch.object(dikte.assistant, "display_name",
-                               return_value="Claude"), \
-             mock.patch.object(dikte.assistant, "provider",
-                               return_value="anthropic"):
-            app.reload_settings()
-            listener = app.status()["listener"]
-        self.assertEqual(app.evdev.starts, 0,
+        app.reload_settings()
+        self.assertEqual(app.evdev.starts, 1,
                          "the reload started the listener again")
         self.assertFalse(app.evdev.running)
-        self.assertIs(listener, False)
+        self.assertIs(app.status()["listener"], False)
 
 
-class ErrorsOfTheOtherMachines(unittest.TestCase):
+class ErrorsOfTheOtherMachines(DikteTest):
     """A failure of the meeting recorder or of the shortcut listener is
     reported where a dictation's is - and used to be handled as one: the
     dictation machine was set to idle and its waiting request told the
@@ -1221,26 +1164,21 @@ class ErrorsOfTheOtherMachines(unittest.TestCase):
     """
 
     def instance(self):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.state = dikte.BUSY
-        app.ask_state = dikte.IDLE
-        app.meeting_state = dikte.M_RECORDING
-        app.bus = None
+        app = built(self.config())
+        app.runs.state = dikte.BUSY
+        app.runs.meeting_state = dikte.M_RECORDING
         self.dictation_told, self.meeting_told = [], []
-        app._waiters = {dikte.DICTATION: [self.dictation_told.append],
-                        dikte.MEETING: [self.meeting_told.append]}
-        for name in ("overlay", "tray", "meeting_ticker"):
-            setattr(app, name, mock.Mock())
+        app.runs.waiters = {dikte.DICTATION: [self.dictation_told.append],
+                            dikte.MEETING: [self.meeting_told.append]}
         app.overlay.state = "meeting"
         return app
 
     def test_a_meeting_recorder_that_failed_leaves_the_dictation_alone(self):
         app = self.instance()
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"), \
-                mock.patch.object(dikte.Dikte, "_report") as report:
+        with mock.patch.object(dikte.Dikte, "_report") as report:
             app._on_meeting_error("the sound device went away")
-        self.assertEqual(app.state, dikte.BUSY)
-        self.assertEqual(app.meeting_state, dikte.M_IDLE)
+        self.assertEqual(app.runs.state, dikte.BUSY)
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
         self.assertEqual(self.dictation_told, [])
         self.assertEqual(len(self.meeting_told), 1)
         self.assertFalse(self.meeting_told[0]["ok"])
@@ -1250,10 +1188,26 @@ class ErrorsOfTheOtherMachines(unittest.TestCase):
         app = self.instance()
         with mock.patch.object(dikte.Dikte, "_report") as report:
             app._on_listener_error("another program holds Ctrl+Space")
-        self.assertEqual(app.state, dikte.BUSY)
+        self.assertEqual(app.runs.state, dikte.BUSY)
         self.assertEqual(self.dictation_told, [])
         report.assert_called_once_with("another program holds Ctrl+Space",
                                        app.overlay)
+
+    def test_a_microphone_that_failed_belongs_to_whoever_asked(self):
+        """The recorder's own failure is the one that ends a dictation:
+        said on the dictation's indicator, and told to its request."""
+        app = built(self.config(transcribe_provider="groq"))
+        app.recorder.start.return_value = True
+        replies = []
+        app.handle({"cmd": "ask", "wait": True}, replies.append)
+        with mock.patch.object(dikte.Dikte, "_report") as report:
+            app._on_recorder_error("Could not start recording: gone")
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        self.assertIsNone(app.runs.recorder_owner)
+        report.assert_called_once_with("Could not start recording: gone",
+                                       app.ask_overlay)
+        self.assertEqual(replies, [{"ok": False,
+                                    "error": "Could not start recording: gone"}])
 
 
 class ServingTheSocket(unittest.TestCase):
@@ -1319,20 +1273,65 @@ for _ in range(%d):
         self.assertEqual(left, [], f"{len(left)} answered connections kept")
 
 
-class StatusSaysWhichDikte(unittest.TestCase):
+
+class StatusSaysWhichDikte(DikteTest):
     def test_the_version_is_in_the_status(self):
         """A `dikte status` from a newer CLI at an older instance had only
         a missing field to go on; the instance says which dikte it is."""
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.state = app.ask_state = dikte.IDLE
-        app.meeting_state = dikte.M_IDLE
-        app.meeting_message = ""
-        app.conf = mock.Mock()
-        for name in ("meetings", "evdev"):
-            setattr(app, name, mock.Mock())
-        with mock.patch.object(dikte.assistant, "display_name", return_value="Claude"), \
-                mock.patch.object(dikte.assistant, "provider", return_value="claude"):
-            self.assertEqual(app.status()["version"], hub.VERSION)
+        app = built(self.config())
+        self.assertEqual(app.status()["version"], hub.VERSION)
+
+    def test_the_status_says_what_every_machine_is_doing(self):
+        app = built(self.config(assistant_provider="codex",
+                                transcribe_provider="groq"))
+        app.recorder.start.return_value = True
+        app.start()
+        app.runs.meeting_state = dikte.M_WORKING
+        app.runs.meeting_message = "Transcribing the meeting…"
+        status = app.status()
+        self.assertEqual(status["dictation"], "recording")
+        self.assertEqual(status["ask"], "idle")
+        self.assertEqual(status["meeting"], "working")
+        self.assertEqual(status["meeting_message"], "Transcribing the meeting…")
+        self.assertEqual(status["agent"], "Codex")
+
+
+class TheTray(DikteTest):
+    """What the icon and its menu say about the machines."""
+
+    def instance(self):
+        app = built(self.config(transcribe_provider="groq"))
+        app.recorder.start.return_value = True
+        return app
+
+    def test_a_dictation_takes_the_icon_and_the_agent_s_start_is_blocked(self):
+        app = self.instance()
+        app.start()
+        self.assertFalse(app.ask_action.isEnabled(),
+                         "the agent could be started on a held microphone")
+        self.assertTrue(app.cancel_action.isEnabled())
+        self.assertEqual(app.toggle_action.text(), "Stop and transcribe")
+        app.tray.setToolTip.assert_called_with("Dikte: recording")
+
+    def test_a_meeting_speaks_last(self):
+        """It runs for an hour and then works for minutes, so it would
+        otherwise own the icon for most of the day."""
+        app = self.instance()
+        app.runs.meeting_started("20260907-100000")
+        app.tray.setToolTip.assert_called_with("Dikte: in a meeting")
+        app.start()
+        app.tray.setToolTip.assert_called_with("Dikte: recording")
+        self.assertTrue(app.meeting_cancel_action.isEnabled())
+
+    def test_the_agent_thinking_leaves_dictation_free(self):
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 2.0, [])
+        self.assertTrue(app.toggle_action.isEnabled())
+        self.assertTrue(app.ask_cancel_action.isEnabled())
+        self.assertFalse(app.reset_action.isEnabled())
+        app.tray.setToolTip.assert_called_with("Dikte: talking to Claude")
 
 
 class QuittingWhileTheStopFinishes(DikteTest):
@@ -1352,8 +1351,6 @@ class QuittingWhileTheStopFinishes(DikteTest):
 
     def mid_stop(self):
         """An app in BUSY whose recorder is still finishing a stop."""
-        import subprocess
-
         from tests.test_audio import SlowToLeaveProcess
         proc = SlowToLeaveProcess(tone(1.0))
         recorder = audio.Recorder()
@@ -1365,15 +1362,8 @@ class QuittingWhileTheStopFinishes(DikteTest):
             recorder.start()
         recorder._thread.join(timeout=5)
         recorder.stop()
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.evdev = mock.Mock()
-        app.state = dikte.BUSY
-        app.ask_state = dikte.IDLE
-        app.recorder = recorder
-        app.meeting_state = dikte.M_IDLE
-        app.overlay = mock.Mock()
-        app.ask_overlay = mock.Mock()
-        app.tray = mock.Mock()
+        app = built(self.config(), recorder=recorder)
+        app.runs.state = dikte.BUSY
         return app, proc, results
 
     def test_the_wav_is_on_disk_when_shutdown_returns(self):
@@ -1384,12 +1374,13 @@ class QuittingWhileTheStopFinishes(DikteTest):
         # have to wait out.
         threading.Timer(0.2, proc.released.set).start()
         with mock.patch.object(dikte.ggml, "stop_all"):
-            dikte.Dikte.shutdown(app)
+            app.shutdown()
         self.assertFalse(app.recorder._finisher.is_alive())
-        (QApplication.instance() or QApplication([])).processEvents()
+        QApplication.instance().processEvents()
         self.assertEqual(len(results), 1)
         self.addCleanup(os.unlink, results[0][0])
         self.assertTrue(os.path.exists(results[0][0]))
+        self.assertTrue(app.runs.quitting)
 
 
 class ReadingTheSocket(unittest.TestCase):
@@ -1451,7 +1442,8 @@ class ReadingTheSocket(unittest.TestCase):
         self.assertEqual(requests, [])
 
 
-class Subscribing(unittest.TestCase):
+
+class Subscribing(DikteTest):
     """The running instance telling whoever listens what it is doing.
 
     A subscribe request is obeyed rather than answered: the connection is
@@ -1500,18 +1492,14 @@ class Subscribing(unittest.TestCase):
         return bus
 
     def instance(self, *conns):
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        app.app = mock.Mock()
-        app.bus = self.bus(*conns)
-        app.state = dikte.IDLE
-        app.ask_state = dikte.IDLE
-        app.meeting_state = dikte.M_IDLE
+        app = built(self.config(transcribe_provider="groq"))
+        for conn in conns:
+            app.bus.add(conn)
         return app
 
     def dispatch(self, app, conn, request):
         """The wiring run_app gives one connection, with the reply it gives."""
-        dikte.Dikte.handle(app, request, dikte.replier(conn),
-                           lambda: app.bus.add(conn))
+        app.handle(request, dikte.replier(conn), lambda: app.bus.add(conn))
 
     def heard(self, conn):
         return [json.loads(line)
@@ -1531,7 +1519,7 @@ class Subscribing(unittest.TestCase):
         it - with nobody to register with - keeps giving that answer."""
         app = self.instance()
         replies = []
-        dikte.Dikte.handle(app, {"cmd": "subscribe"}, replies.append)
+        app.handle({"cmd": "subscribe"}, replies.append)
         self.assertEqual(replies,
                          [{"ok": False, "error": "unknown command: subscribe"}])
 
@@ -1540,8 +1528,6 @@ class Subscribing(unittest.TestCase):
         changes what every other verb has always gotten."""
         conn = self.Conn()
         app = self.instance()
-        app.meetings = mock.Mock()
-        app._waiters = {}
         self.dispatch(app, conn, {"cmd": "meeting-work-cancel"})
         app.meetings.stop.assert_called_once_with()
         self.assertEqual(conn.written.count(b"\n"), 1)
@@ -1619,11 +1605,11 @@ class Subscribing(unittest.TestCase):
         written only once the event loop has carried it over."""
         conn = self.Conn()
         bus = self.bus(conn)
-        worker = threading.Thread(
+        worker_thread = threading.Thread(
             target=lambda: bus.announce({"event": "stage", "mode": "dictation",
                                          "message": "Transcribing…"}))
-        worker.start()
-        worker.join(timeout=5)
+        worker_thread.start()
+        worker_thread.join(timeout=5)
         self.assertEqual(conn.written, b"",
                          "the line was written before the event loop ran")
         app = QApplication.instance() or QApplication([])
@@ -1635,15 +1621,19 @@ class Subscribing(unittest.TestCase):
                        ensure_ascii=False).encode("utf-8") + b"\n")
 
     def test_a_state_change_is_told_as_it_happens(self):
+        """Every move the machines make goes out as it is made, with the
+        machine that made it."""
         conn = self.Conn()
         app = self.instance(conn)
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            app._set_state(dikte.RECORDING)
-            app._set_ask_state(dikte.BUSY)
-            app._set_meeting_state(dikte.M_WORKING)
+        app.recorder.start.return_value = True
+        app.start()
+        app.stop()
+        app.runs.meeting_started("20260907-100000")
+        app.runs.stop_meeting()
         self.assertEqual(self.heard(conn), [
             {"event": "state", "kind": "dictation", "state": "recording"},
-            {"event": "state", "kind": "ask", "state": "busy"},
+            {"event": "state", "kind": "dictation", "state": "busy"},
+            {"event": "state", "kind": "meeting", "state": "recording"},
             {"event": "state", "kind": "meeting", "state": "working"},
         ])
 
@@ -1672,10 +1662,6 @@ class Subscribing(unittest.TestCase):
              "base": "20260901-120000", "error": "the CLI died"},
         ])
 
-    def test_a_dikte_built_bare_still_changes_state(self):
-        """The tests build theirs straight out of __new__, with none of the
-        socket side; a state change must not need a listener to be there."""
-        app = dikte.Dikte.__new__(dikte.Dikte)
-        with mock.patch.object(dikte.Dikte, "_refresh_tray"):
-            app._set_state(dikte.RECORDING)
-        self.assertEqual(app.state, dikte.RECORDING)
+
+if __name__ == "__main__":
+    unittest.main()

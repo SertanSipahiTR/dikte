@@ -175,7 +175,8 @@ needs your user in the `input` group: `sudo usermod -aG input $USER`.
 ## Layout
 
 ```
-dikte.py          entry point, tray icon, state machine
+dikte.py          entry point, tray icon, the wiring around the runs
+runstate.py       the three runs' states, the microphone's owner, who waits on what
 cli.py            the command line: every verb, and what it answers with
 ipc.py            one request and one reply over the local socket, or named pipe
 config.py         the settings, the history and the meeting index on disk

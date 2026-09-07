@@ -1,0 +1,462 @@
+"""The three machines, the microphone's owner, and who waits on what.
+
+Nothing here touches Qt, a recorder or a socket: RunState is the part of the
+application that used to be spread through Dikte as invisible invariants -
+"recorder_owner set means a recording is under way", "a start can be taken
+for a recording", "a request can read the state straight after the start" -
+each of which broke, quietly, the moment a synchronous step became an
+asynchronous one. Written out as one small object they are tested as what
+they are: rules, with no tray icon in the way.
+"""
+
+import unittest
+
+from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,
+                      M_STARTING, M_WORKING, MEETING, RECORDING, RunState)
+
+
+def taken():
+    """A recorder that takes the start."""
+    return True
+
+
+def refused():
+    """A recorder that will not: no program, or a stop still finishing."""
+    return False
+
+
+class Told:
+    """Every move the machines made, in order, as the application hears it."""
+
+    def __init__(self):
+        self.moves = []
+
+    def __call__(self, kind, state):
+        self.moves.append((kind, state))
+
+
+class StartingARun(unittest.TestCase):
+
+    def test_a_start_takes_the_microphone_and_goes_to_recording(self):
+        told = Told()
+        runs = RunState(changed=told)
+        self.assertTrue(runs.try_start(DICTATION, taken))
+        self.assertEqual(runs.state, RECORDING)
+        self.assertEqual(runs.recorder_owner, DICTATION)
+        self.assertEqual(told.moves, [(DICTATION, RECORDING)])
+
+    def test_the_agent_s_start_moves_its_own_machine_alone(self):
+        runs = RunState()
+        self.assertTrue(runs.try_start(ASK, taken))
+        self.assertEqual(runs.ask_state, RECORDING)
+        self.assertEqual(runs.state, IDLE)
+        self.assertEqual(runs.recorder_owner, ASK)
+
+    def test_a_start_the_recorder_refused_leaves_nothing_behind(self):
+        """Every start used to be taken for a recording: the state went to
+        recording with no recorder under it, and the next press "stopped"
+        that into a busy nothing ever ended."""
+        told = Told()
+        runs = RunState(changed=told)
+        runs.paste_override[DICTATION] = True
+        self.assertFalse(runs.try_start(DICTATION, refused))
+        self.assertEqual(runs.state, IDLE)
+        self.assertIsNone(runs.recorder_owner)
+        self.assertEqual(runs.paste_override, {})
+        self.assertEqual(told.moves, [])
+
+    def test_the_owner_is_set_while_the_recorder_is_asked(self):
+        """A recorder with no program says so through `failed` before its
+        start returns, and that failure belongs to whoever asked - which
+        has to be known by then."""
+        runs = RunState()
+        seen = []
+
+        def begin():
+            seen.append(runs.recorder_owner)
+            return False
+
+        runs.try_start(ASK, begin)
+        self.assertEqual(seen, [ASK])
+
+    def test_a_start_while_the_other_is_recording_is_refused(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        asked = []
+        self.assertFalse(runs.try_start(ASK, lambda: asked.append(True) or True))
+        self.assertEqual(asked, [], "the recorder was asked for a second start")
+        self.assertEqual(runs.ask_state, IDLE)
+        self.assertEqual(runs.recorder_owner, DICTATION)
+
+    def test_a_start_while_the_last_stop_is_still_finishing_is_refused(self):
+        """After a stop the owner stays set until the audio has landed: the
+        finisher is writing it, or its `stopped` is queued. A start taken in
+        that gap took the owner over, and the previous dictation's audio
+        went to the agent as a command."""
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        asked = []
+        self.assertFalse(runs.try_start(ASK, lambda: asked.append(True) or True))
+        self.assertEqual(asked, [])
+        self.assertEqual(runs.recorder_owner, DICTATION)
+        self.assertEqual(runs.ask_state, IDLE)
+
+    def test_the_agent_is_free_while_the_dictation_is_transcribed(self):
+        """The two share the microphone and nothing else: an agent can
+        spend a minute thinking, and dictation blocked for that minute is
+        the whole problem."""
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        runs.recorded()
+        self.assertEqual(runs.state, BUSY)
+        self.assertTrue(runs.try_start(ASK, taken))
+        self.assertEqual(runs.ask_state, RECORDING)
+
+    def test_a_start_during_its_own_busy_is_refused(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        runs.recorded()
+        self.assertFalse(runs.try_start(DICTATION, taken))
+        self.assertEqual(runs.state, BUSY)
+
+    def test_every_taken_start_is_a_new_run(self):
+        """A timer set for the run that started it must not stop the one
+        that came after; the number is what tells them apart."""
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        first = runs.run_id
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.ended(DICTATION, {"ok": True})
+        runs.try_start(DICTATION, taken)
+        self.assertNotEqual(runs.run_id, first)
+
+
+class StoppingAndEnding(unittest.TestCase):
+
+    def test_a_stop_moves_to_busy_and_keeps_the_owner(self):
+        told = Told()
+        runs = RunState(changed=told)
+        runs.try_start(DICTATION, taken)
+        self.assertTrue(runs.stop(DICTATION))
+        self.assertEqual(runs.state, BUSY)
+        self.assertEqual(runs.recorder_owner, DICTATION,
+                         "the audio is still on its way to this owner")
+        self.assertEqual(told.moves[-1], (DICTATION, BUSY))
+
+    def test_a_stop_of_nothing_does_nothing(self):
+        told = Told()
+        runs = RunState(changed=told)
+        self.assertFalse(runs.stop(DICTATION))
+        self.assertFalse(runs.stop(ASK))
+        self.assertEqual(told.moves, [])
+
+    def test_recording_is_read_off_the_states_and_not_off_the_owner(self):
+        """The owner outlives the recording - it is still set between the
+        stop and the audio arriving - and the microphone is free then."""
+        runs = RunState()
+        runs.try_start(ASK, taken)
+        self.assertTrue(runs.recording)
+        runs.stop(ASK)
+        self.assertFalse(runs.recording)
+        self.assertEqual(runs.recorder_owner, ASK)
+
+    def test_the_audio_goes_to_its_owner_with_the_paste_choice(self):
+        runs = RunState()
+        runs.paste_override[ASK] = False
+        runs.try_start(ASK, taken)
+        runs.stop(ASK)
+        self.assertEqual(runs.recorded(), (ASK, False))
+        self.assertIsNone(runs.recorder_owner)
+        self.assertEqual(runs.paste_override, {})
+
+    def test_a_run_that_said_nothing_about_pasting_leaves_it_to_the_setting(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        self.assertEqual(runs.recorded(), (DICTATION, None))
+
+    def test_a_run_that_ended_goes_idle_and_tells_who_waited(self):
+        told = Told()
+        runs = RunState(changed=told)
+        replies = []
+        runs.try_start(DICTATION, taken)
+        runs.answer(DICTATION, IDLE, RECORDING, True, replies.append)
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.ended(DICTATION, {"ok": True, "text": "hello"})
+        self.assertEqual(runs.state, IDLE)
+        self.assertEqual(replies, [{"ok": True, "text": "hello"}])
+        self.assertEqual(told.moves[-1], (DICTATION, IDLE))
+
+    def test_a_microphone_that_would_not_start_belongs_to_whoever_asked(self):
+        """The recorder says `failed` from inside its start; the owner it
+        is about is put back there and then, and the start comes back
+        refused with nothing more to undo."""
+        runs = RunState()
+        runs.paste_override[ASK] = True
+
+        def begin():
+            self.assertEqual(runs.recorder_failed(), ASK)
+            return False
+
+        self.assertFalse(runs.try_start(ASK, begin))
+        self.assertIsNone(runs.recorder_owner)
+        self.assertEqual(runs.paste_override, {})
+        self.assertEqual(runs.ask_state, IDLE)
+
+
+class Cancelling(unittest.TestCase):
+
+    def test_a_cancel_throws_the_recording_away_and_says_so(self):
+        runs = RunState()
+        replies = []
+        runs.try_start(DICTATION, taken)
+        runs.answer(DICTATION, IDLE, RECORDING, True, replies.append)
+        self.assertEqual(runs.cancel(), DICTATION)
+        self.assertEqual(runs.state, IDLE)
+        self.assertIsNone(runs.recorder_owner)
+        self.assertEqual(replies, [{"ok": False, "cancelled": True,
+                                    "error": "cancelled"}])
+
+    def test_a_cancel_ends_only_the_run_that_was_recording(self):
+        """The two go on side by side, so the answer a waiting dictation
+        was given has to survive the agent's recording being thrown away."""
+        runs = RunState()
+        runs.paste_override[DICTATION] = True
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.paste_override[DICTATION] = True
+        runs.paste_override[ASK] = False
+        runs.try_start(ASK, taken)
+        self.assertEqual(runs.cancel(), ASK)
+        self.assertEqual(runs.ask_state, IDLE)
+        self.assertEqual(runs.state, BUSY)
+        self.assertEqual(runs.paste_override, {DICTATION: True})
+
+    def test_a_cancel_with_nothing_recording_does_nothing(self):
+        told = Told()
+        runs = RunState(changed=told)
+        self.assertIsNone(runs.cancel())
+        self.assertEqual(told.moves, [])
+
+
+class WhoWaits(unittest.TestCase):
+    """A request can ask to be answered late: not when the recording starts
+    but when the transcript is there."""
+
+    def test_a_request_that_does_not_wait_is_told_the_state(self):
+        runs = RunState()
+        replies = []
+        runs.answer(DICTATION, IDLE, RECORDING, False, replies.append)
+        self.assertEqual(replies, [{"ok": True, "state": "recording"}])
+
+    def test_a_request_that_waits_on_nothing_moving_is_told_so(self):
+        """Nothing moved: the microphone is held by the other one, or this
+        one is still working, or there was nothing to stop. Said rather
+        than waited on, or the terminal would wait for a run that was
+        never started."""
+        runs = RunState()
+        replies = []
+        runs.answer(ASK, IDLE, IDLE, True, replies.append)
+        self.assertEqual(replies, [{"ok": False, "state": "idle",
+                                    "error": "nothing was started; ask is idle"}])
+
+    def test_a_request_that_waits_is_kept_until_the_run_ends(self):
+        runs = RunState()
+        replies = []
+        runs.answer(MEETING, M_IDLE, M_RECORDING, True, replies.append)
+        self.assertEqual(replies, [])
+        runs.settle(MEETING, {"ok": True, "title": "Kickoff"})
+        self.assertEqual(replies, [{"ok": True, "title": "Kickoff"}])
+
+    def test_a_settled_run_forgets_who_waited_on_it(self):
+        runs = RunState()
+        replies = []
+        runs.answer(DICTATION, IDLE, RECORDING, True, replies.append)
+        runs.settle(DICTATION, {"ok": True})
+        runs.settle(DICTATION, {"ok": False})
+        self.assertEqual(replies, [{"ok": True}])
+
+    def test_each_run_has_waiters_of_its_own(self):
+        runs = RunState()
+        dictation, ask = [], []
+        runs.answer(DICTATION, IDLE, RECORDING, True, dictation.append)
+        runs.answer(ASK, IDLE, RECORDING, True, ask.append)
+        runs.settle(ASK, {"ok": True, "answer": "done"})
+        self.assertEqual(dictation, [])
+        self.assertEqual(ask, [{"ok": True, "answer": "done"}])
+
+
+class StartingAMeeting(unittest.TestCase):
+    """The microphone is asked on a thread before the hour is given to it,
+    and the state does not move until it has answered."""
+
+    def test_a_request_while_the_microphone_is_asked_hears_starting(self):
+        runs = RunState()
+        self.assertEqual(runs.meeting_answer, M_IDLE)
+        runs.meeting_probing = True
+        self.assertEqual(runs.meeting_answer, M_STARTING)
+        self.assertEqual(runs.meeting_state, M_IDLE, "idle would be wrong to say")
+
+    def test_the_microphone_s_answer_starts_the_meeting_it_was_asked_for(self):
+        runs = RunState()
+        runs.meeting_probing = True
+        self.assertTrue(runs.probed())
+        self.assertFalse(runs.meeting_probing)
+
+    def test_an_answer_after_the_meeting_started_another_way_is_stale(self):
+        """A second start under it is the recorder's way of losing the
+        first hour; whoever waited is told what happened instead."""
+        runs = RunState()
+        replies = []
+        runs.meeting_probing = True
+        runs.answer(MEETING, M_IDLE, M_STARTING, True, replies.append)
+        runs.meeting_started("20260907-100000")
+        self.assertFalse(runs.probed())
+        self.assertEqual(replies, [{
+            "ok": False, "state": "recording",
+            "error": "nothing was started; meeting is recording"}])
+
+    def test_an_answer_into_a_quit_is_dropped(self):
+        runs = RunState()
+        replies = []
+        runs.meeting_probing = True
+        runs.answer(MEETING, M_IDLE, M_STARTING, True, replies.append)
+        runs.quitting = True
+        self.assertFalse(runs.probed())
+        self.assertEqual(replies, [{"ok": False, "state": "idle",
+                                    "error": "nothing was started; dikte is quitting"}])
+
+    def test_a_dead_microphone_s_refusal_reaches_who_waited(self):
+        runs = RunState()
+        replies = []
+        runs.meeting_probing = True
+        runs.answer(MEETING, M_IDLE, M_STARTING, True, replies.append)
+        runs.probed()
+        runs.meeting_refused("The microphone is coming through as silence")
+        self.assertEqual(runs.meeting_state, M_IDLE)
+        self.assertEqual(replies, [{
+            "ok": False, "state": "idle",
+            "error": "The microphone is coming through as silence"}])
+
+    def test_a_started_meeting_records_under_its_base(self):
+        told = Told()
+        runs = RunState(changed=told)
+        runs.meeting_started("20260907-100000")
+        self.assertEqual(runs.meeting_state, M_RECORDING)
+        self.assertEqual(runs.meeting_base, "20260907-100000")
+        self.assertEqual(told.moves, [(MEETING, M_RECORDING)])
+
+
+class EndingAMeeting(unittest.TestCase):
+
+    def working(self, base="20260907-100000"):
+        runs = RunState()
+        runs.meeting_started(base)
+        self.assertTrue(runs.stop_meeting())
+        return runs
+
+    def test_stopping_a_meeting_waits_on_that_run(self):
+        runs = self.working()
+        self.assertEqual(runs.meeting_state, M_WORKING)
+        self.assertEqual(runs.working_base, "20260907-100000")
+
+    def test_stopping_a_meeting_that_is_not_recording_does_nothing(self):
+        runs = RunState()
+        self.assertFalse(runs.stop_meeting())
+        self.assertEqual(runs.meeting_state, M_IDLE)
+
+    def test_the_answer_of_the_run_waited_on_ends_it(self):
+        runs = self.working()
+        replies = []
+        runs.answer(MEETING, M_RECORDING, M_WORKING, True, replies.append)
+        runs.meeting_message = "Transcribing the meeting…"
+        self.assertTrue(runs.meeting_over("20260907-100000",
+                                          {"ok": True, "title": "Kickoff"}))
+        self.assertEqual(runs.meeting_state, M_IDLE)
+        self.assertEqual(replies, [{"ok": True, "title": "Kickoff"}])
+        self.assertEqual(runs.working_base, "")
+        self.assertEqual(runs.meeting_message, "")
+
+    def test_the_answer_of_another_run_ends_nothing(self):
+        """The CLI providers cannot be interrupted, so a called-off run's
+        answer can come back minutes later, while a new meeting is being
+        waited on: it must not end the new run's waiting, or swear a
+        stopped meeting was written up."""
+        runs = self.working("20260907-110000")
+        replies = []
+        runs.answer(MEETING, M_RECORDING, M_WORKING, True, replies.append)
+        self.assertFalse(runs.meeting_over("20260907-100000", {"ok": True}))
+        self.assertEqual(runs.meeting_state, M_WORKING)
+        self.assertEqual(replies, [])
+
+    def test_an_answer_after_the_waiting_was_called_off_ends_nothing(self):
+        runs = self.working()
+        replies = []
+        runs.answer(MEETING, M_RECORDING, M_WORKING, True, replies.append)
+        self.assertTrue(runs.cancel_meeting_work())
+        self.assertEqual(runs.meeting_state, M_IDLE)
+        self.assertEqual(replies, [{"ok": False, "cancelled": True,
+                                    "error": "cancelled"}])
+        self.assertFalse(runs.meeting_over("20260907-100000", {"ok": True}))
+        self.assertEqual(replies[1:], [])
+
+    def test_stopping_the_minutes_with_none_being_written_does_nothing(self):
+        runs = RunState()
+        self.assertFalse(runs.cancel_meeting_work())
+
+    def test_cancelling_a_meeting_throws_it_away(self):
+        runs = RunState()
+        replies = []
+        runs.meeting_started("20260907-100000")
+        runs.answer(MEETING, M_IDLE, M_RECORDING, True, replies.append)
+        self.assertTrue(runs.cancel_meeting())
+        self.assertEqual(runs.meeting_state, M_IDLE)
+        self.assertEqual(replies, [{"ok": False, "cancelled": True,
+                                    "error": "cancelled"}])
+        self.assertFalse(runs.cancel_meeting())
+
+    def test_a_meeting_that_ended_elsewhere_tells_who_waited(self):
+        """The recorder itself dying, or a recording saved while the
+        previous meeting is still being written up: the run is over
+        without an answer of its own."""
+        runs = RunState()
+        replies = []
+        runs.meeting_started("20260907-100000")
+        runs.answer(MEETING, M_IDLE, M_RECORDING, True, replies.append)
+        runs.meeting_ended({"ok": False, "error": "the sound device went away"})
+        self.assertEqual(runs.meeting_state, M_IDLE)
+        self.assertEqual(replies, [{"ok": False,
+                                    "error": "the sound device went away"}])
+
+
+class TellingTheApplication(unittest.TestCase):
+
+    def test_every_move_is_told_with_the_machine_that_made_it(self):
+        told = Told()
+        runs = RunState(changed=told)
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.try_start(ASK, taken)
+        runs.ended(DICTATION, {"ok": True})
+        runs.meeting_started("b")
+        runs.stop_meeting()
+        self.assertEqual(told.moves, [
+            (DICTATION, RECORDING), (DICTATION, BUSY), (ASK, RECORDING),
+            (DICTATION, IDLE), (MEETING, M_RECORDING), (MEETING, M_WORKING),
+        ])
+
+    def test_a_run_state_with_nobody_to_tell_still_moves(self):
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        self.assertEqual(runs.state, RECORDING)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,17 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- The rules of the three runs - which state each is in, which of the two
+  holds the microphone, which request waits on what - are one small object
+  of their own now, `runstate.py`, with nothing of the interface in it. The
+  application keeps the wiring. Nothing changes in what Dikte does; what
+  changes is that a start the recorder refused, or a request that waits on
+  a meeting still asking its microphone, is a rule with a test rather than
+  an assumption in a slot.
+
 ## [1.1.0] — 2026-09-04
 
 Why 1.1.0: the User-Agent has claimed 1.0 since the first request, and what has

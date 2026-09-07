@@ -1,0 +1,257 @@
+"""The three machines, the microphone's owner, and who waits on what.
+
+Dictation, a command for the agent and a meeting are three runs going side
+by side, and this is the part of the application that says which of them is
+doing what: the states, which of the first two holds the microphone, whether
+the next run pastes, and the requests waiting to be told how a run ended.
+Nothing in here touches Qt. Every move is a plain method that says whether
+it happened, and the application does the overlay, the tray and the timers
+around it - so the rules are one small object that is tested as rules, and
+a step that becomes asynchronous cannot break an invariant nobody wrote
+down. The ones that broke: "the owner is set exactly while a recording is
+under way", "a start can be taken for a recording", "a request can read the
+state straight after the start".
+"""
+
+IDLE, RECORDING, BUSY = "idle", "recording", "busy"
+# Dictation and a command for the agent are two runs of the same machinery,
+# kept apart so that neither waits on the other: an agent can spend a minute
+# thinking, and having dictation blocked for that minute is the whole
+# problem. They share only the microphone, which is one device and so can
+# serve one of them at a time.
+DICTATION, ASK = "dictation", "ask"
+# A meeting runs alongside dictation rather than through it: writing up an
+# hour of audio takes minutes, and dictation should not be held hostage to it.
+MEETING = "meeting"
+M_IDLE, M_RECORDING, M_WORKING = "idle", "recording", "working"
+# Not a state the meeting is ever in, but the answer a request gets while
+# the microphone is being asked: idle would be wrong.
+M_STARTING = "starting"
+
+
+def _cancelled():
+    # What goes over the socket is read by a program as often as by a
+    # person, so it stays in one language; only what a run itself said
+    # travels through translated.
+    return {"ok": False, "cancelled": True, "error": "cancelled"}
+
+
+class RunState:
+    """What the runs are doing, and the rules for moving them.
+
+    `changed(kind, state)` is told every move, with the machine that made
+    it, so the application can announce it and redraw the tray.
+    """
+
+    def __init__(self, changed=None):
+        self._changed = changed or (lambda kind, state: None)
+        self.state = IDLE
+        self.ask_state = IDLE
+        self.meeting_state = M_IDLE
+        # Which of the two the microphone is serving, or None. Set from the
+        # start until the audio has landed - through the stop, the finisher
+        # writing the file, and its `stopped` queued and not yet arrived.
+        self.recorder_owner = None
+        # Whether the next run pastes, when the request said so instead of
+        # leaving it to the setting.
+        self.paste_override = {}
+        # A request that asked to be told how its run ended waits in here
+        # until the run gets there, keyed by which of the three it waits on.
+        self.waiters = {}
+        # Which recording is the current one, so a timer set for the run
+        # that started it cannot stop the one that came after.
+        self.run_id = 0
+        # Whether a microphone probe is out answering for a meeting start,
+        # so a second start behind it cannot put a second probe - or a
+        # second recorder - on the same microphone.
+        self.meeting_probing = False
+        # A probe answered into a shutdown must be dropped, not obeyed.
+        self.quitting = False
+        self.meeting_base = ""
+        # The base of the run the working state is about, so a finished or
+        # a failure arriving from any other run can be told from the real one.
+        self.working_base = ""
+        self.meeting_message = ""
+
+    # ---- dictation and the agent ------------------------------------------
+
+    @property
+    def recording(self):
+        """True while the microphone is serving either of the two.
+
+        Read off the states rather than off recorder_owner, which outlives
+        the recording: it is still set between the stop and the audio
+        arriving, and the microphone is free in that gap.
+        """
+        return RECORDING in (self.state, self.ask_state)
+
+    def state_of(self, owner):
+        return self.ask_state if owner == ASK else self.state
+
+    def _move(self, owner, state):
+        if owner == ASK:
+            self.ask_state = state
+        else:
+            self.state = state
+        self._changed(owner, state)
+
+    def try_start(self, owner, begin):
+        """Give the microphone to `owner`, if it is free, and begin().
+
+        True when the recording began. False when it could not - the
+        other one is recording, this one is still working, or the audio of
+        the last stop is still on its way - or when the recorder refused
+        it, with nothing of this start left behind.
+        """
+        if self.state_of(owner) != IDLE or self.recording or self.recorder_owner:
+            return False
+        self.recorder_owner = owner
+        self.run_id += 1
+        if not begin():
+            # A missing program has said so through recorder_failed(),
+            # which already put the owner back; a stop still finishing
+            # says nothing, and the press did nothing - the next one will.
+            self.recorder_owner = None
+            self.paste_override.pop(owner, None)
+            return False
+        self._move(owner, RECORDING)
+        return True
+
+    def stop(self, owner):
+        """The recording is over and the audio on its way: True when there
+        was one to stop."""
+        if self.state_of(owner) != RECORDING:
+            return False
+        self._move(owner, BUSY)
+        return True
+
+    def recorded(self):
+        """The audio has landed: whose it is, and whether that run pastes."""
+        owner, self.recorder_owner = self.recorder_owner, None
+        return owner, self.paste_override.pop(owner, None)
+
+    def recorder_failed(self):
+        """The microphone itself could not run: whose start that was."""
+        owner, self.recorder_owner = self.recorder_owner, None
+        self.paste_override.pop(owner, None)
+        return owner
+
+    def ended(self, owner, payload):
+        """The run is over, well or badly, and whoever waited is told."""
+        self._move(owner, IDLE)
+        self.settle(owner, payload)
+
+    def cancel(self):
+        """Throw away whichever recording is running: whose it was, or
+        None when there was none."""
+        if not self.recording:
+            return None
+        owner = ASK if self.ask_state == RECORDING else DICTATION
+        self.recorder_owner = None
+        # Only the run that ended: the two go on side by side, so the
+        # answer a waiting one was given has to survive the other being
+        # thrown away.
+        self.paste_override.pop(owner, None)
+        self.ended(owner, _cancelled())
+        return owner
+
+    # ---- the meeting --------------------------------------------------------
+
+    @property
+    def meeting_answer(self):
+        """The meeting's state as a request is told it: a start is under
+        way for as long as the microphone is being asked, and the state
+        has not moved yet."""
+        return M_STARTING if self.meeting_probing else self.meeting_state
+
+    def _move_meeting(self, state):
+        self.meeting_state = state
+        if state != M_WORKING:
+            # No run is being waited on anymore, so there is no base left
+            # for a late answer to match itself against.
+            self.working_base = ""
+            self.meeting_message = ""
+        self._changed(MEETING, state)
+
+    def probed(self):
+        """The microphone has answered. True when the meeting may start on
+        it; False when the answer is stale - the state moved on by another
+        road while the microphone was asked, or the instance is on its way
+        out - with whoever waited told so."""
+        self.meeting_probing = False
+        if self.quitting or self.meeting_state != M_IDLE:
+            self.settle(MEETING, {
+                "ok": False, "state": self.meeting_state,
+                "error": ("nothing was started; dikte is quitting"
+                          if self.quitting else
+                          f"nothing was started; meeting is {self.meeting_state}")})
+            return False
+        return True
+
+    def meeting_refused(self, message):
+        """The microphone was there, and carrying nothing."""
+        self.settle(MEETING, {"ok": False, "state": M_IDLE, "error": message})
+
+    def meeting_started(self, base):
+        self.meeting_base = base
+        self._move_meeting(M_RECORDING)
+
+    def stop_meeting(self):
+        """The hour is over and the write-up begins: True when there was a
+        meeting to stop."""
+        if self.meeting_state != M_RECORDING:
+            return False
+        # The run the working state is about to wait on.
+        self.working_base = self.meeting_base
+        self._move_meeting(M_WORKING)
+        return True
+
+    def cancel_meeting(self):
+        if self.meeting_state != M_RECORDING:
+            return False
+        self.meeting_ended(_cancelled())
+        return True
+
+    def cancel_meeting_work(self):
+        """Stop the minutes being written. Stopped is not failed, so the
+        run ends without an answer of its own and is settled here."""
+        if self.meeting_state != M_WORKING:
+            return False
+        self.meeting_ended(_cancelled())
+        return True
+
+    def meeting_ended(self, payload):
+        """The meeting is over without an answer of its own: the recorder
+        died, the recording was thrown away, or was saved while the last
+        one is still being written up."""
+        self._move_meeting(M_IDLE)
+        self.settle(MEETING, payload)
+
+    def meeting_over(self, base, payload):
+        """A write-up came back. True when it is the one being waited on,
+        which is then over; False for one from another run, or after the
+        waiting was called off, which ends nothing."""
+        if self.meeting_state != M_WORKING or base != self.working_base:
+            return False
+        self.meeting_ended(payload)
+        return True
+
+    # ---- who waits ----------------------------------------------------------
+
+    def answer(self, kind, before, after, wait, reply):
+        """Reply now, or once the run this request set going is over."""
+        if not wait:
+            reply({"ok": True, "state": after})
+        elif after == before:
+            # Nothing moved: the microphone is held by the other one, or
+            # this one is still working, or there was nothing to stop. Say
+            # so rather than wait for a run that was never started.
+            reply({"ok": False, "state": after,
+                   "error": f"nothing was started; {kind} is {after}"})
+        else:
+            self.waiters.setdefault(kind, []).append(reply)
+
+    def settle(self, kind, payload):
+        """Tell whoever was waiting on this run how it ended."""
+        for reply in self.waiters.pop(kind, []):
+            reply(payload)

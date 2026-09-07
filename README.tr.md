@@ -177,7 +177,8 @@ grubunda olmasını gerektirir: `sudo usermod -aG input $USER`.
 ## Dosyalar
 
 ```
-dikte.py          giriş noktası, tepsi simgesi, durum makinesi
+dikte.py          giriş noktası, tepsi simgesi, koşuların çevresindeki kablolama
+runstate.py       üç koşunun durumu, mikrofonun sahibi, kimin neyi beklediği
 cli.py            komut satırı: bütün fiiller ve verdikleri cevap
 ipc.py            yerel sokette ya da adlandırılmış boruda bir istek, bir cevap
 config.py         diskteki ayarlar, geçmiş ve toplantı dizini
