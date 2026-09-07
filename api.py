@@ -13,6 +13,7 @@ is up, which is the one thing this module has to fill in for it.
 import base64
 import collections
 import contextlib
+import functools
 import http.client
 import io
 import json
@@ -66,7 +67,7 @@ GOOGLE_UPLOAD_LIMIT = 14 * 1024 * 1024
 
 def upload_limit(provider):
     """How many bytes of audio one request to that provider may carry."""
-    return GOOGLE_UPLOAD_LIMIT if provider == "google" else MULTIPART_UPLOAD_LIMIT
+    return SPEECH[provider].upload_limit
 
 
 def gives_timestamps(provider):
@@ -78,26 +79,21 @@ def gives_timestamps(provider):
     else, which leaves out both the feature that turns a meeting into
     who-said-what and the one that writes subtitles.
     """
-    return provider != "google"
+    return SPEECH[provider].timestamps
 
 
 def timestamp_model(provider, selected=""):
-    """Which model answers with segment times.
+    """Which model answers with segment times: the row's word on it.
 
     OpenAI keeps them to whisper-1 and OpenRouter namespaces that id. Everything
     Groq transcribes with is a whisper, so the model already chosen does it and
     the fallback is only for a provider left on its default. So is everything the
     local server runs, whatever the file is called, and there asking for another
-    model would name one it has never heard of.
+    model would name one it has never heard of. Both Scribe models time every
+    word, and "whisper-1" is not a name ElevenLabs answers to at all: swapping
+    one in would fail a meeting on its first chunk, for a model nobody chose.
     """
-    if provider == "elevenlabs":
-        # Both Scribe models time every word, and "whisper-1" is not a name
-        # ElevenLabs answers to at all: swapping one in would fail a meeting
-        # on its first chunk, for a model nobody chose.
-        return selected or ELEVENLABS_MODELS[0]
-    if provider in ("groq", "local"):
-        return selected or "whisper-large-v3-turbo"
-    return "openai/whisper-1" if provider == "openrouter" else "whisper-1"
+    return SPEECH[provider].timestamp_model(selected)
 
 
 def timestamp_model_note(target):
@@ -371,33 +367,23 @@ def _multipart_bytes(fields, file_field, filename, payload):
 
 
 def _headers(provider, api_key, content_type=None):
+    """The headers a provider reads, with the key where its row says it goes.
+
+    A name with no row - the cleanup side asks under names of its own -
+    speaks OpenAI's shape and takes a bearer token. An empty key sends no
+    header at all: a server on this machine has nothing to authorise, and a
+    made-up token would only be that.
+    """
+    row = SPEECH.get(provider)
+    key_header = row.key_header if row else ""
     headers = {"User-Agent": USER_AGENT}
-    if provider == "elevenlabs":
-        # Its own header, like Google's. A bearer token here is not a key at
-        # all, and sending one as well would put it somewhere never asked for.
-        if api_key:
-            headers["xi-api-key"] = api_key
-        if content_type:
-            headers["Content-Type"] = content_type
-        return headers
-    if provider == "google":
-        # Google reads a header of its own and not a bearer token, and sending
-        # one as well would put the key somewhere it was never asked for.
-        if api_key:
-            headers["x-goog-api-key"] = api_key
-        if content_type:
-            headers["Content-Type"] = content_type
-        return headers
-    # A server on this machine has nothing to authorise, and sending it a
-    # bearer token would only be a made-up one.
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers[key_header or "Authorization"] = (
+            api_key if key_header else f"Bearer {api_key}")
     if content_type:
         headers["Content-Type"] = content_type
-    if provider == "openrouter":
-        # What OpenRouter attributes the calls to on its app leaderboard.
-        headers["HTTP-Referer"] = APP_URL
-        headers["X-Title"] = "Dikte"
+    if row:
+        headers.update(row.extra_headers)
     return headers
 
 
@@ -552,48 +538,80 @@ def _scribe_transcribe(target, audio_path, language, response_format,
 
 def _transcribe_request(target, audio_path, language, prompt, response_format,
                         granularity=None, timeout=300, aborter=None):
-    if target.provider == "local":
-        # The timeouts here are sized for a hosted API, where a slow answer is a
-        # bill running. Locally the only thing being spent is time.
-        target = target._replace(base_url=serving(ggml.whisper))
-        timeout = max(timeout, LOCAL_TIMEOUT)
-    elif not target.api_key:
+    """The two refusals every provider shares, then the request in its own
+    shape: what its row says it is."""
+    row = SPEECH[target.provider]
+    if row.needs_key and not target.api_key:
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=target.service))
-    if response_format != "json" and not gives_timestamps(target.provider):
+    if response_format != "json" and not row.timestamps:
         raise ApiError(t(
             "{service} returns the words without timestamps, so meetings and "
             "subtitles need one of the other providers.",
             service=target.service))
-    if target.provider == "google":
-        return _google_transcribe(target, audio_path, language, prompt,
-                                  timeout, aborter)
-    if target.provider == "elevenlabs":
-        try:
-            return _scribe_transcribe(target, audio_path, language,
-                                      response_format, timeout, aborter)
-        except ApiError as exc:
-            raise explain(exc, target.service) from None
+    return row.request(target, audio_path, language, prompt, response_format,
+                       granularity, timeout, aborter)
+
+
+def _multipart_transcribe(target, audio_path, language, prompt, response_format,
+                          granularity, timeout, aborter, hint=True):
+    """/audio/transcriptions: the shape OpenAI set, and the one the others
+    took up. `hint` is whether the prompt field is sent."""
     fields = [("model", target.model), ("response_format", response_format)]
     if language and language != "auto":
         fields.append(("language", language))
-    # OpenRouter takes the hint field and throws it away, so spare it the bytes.
-    # The same words still reach the cleanup model as a glossary. whisper.cpp
-    # takes it as the initial prompt, the way OpenAI does.
-    if prompt and target.provider != "openrouter":
+    if prompt and hint:
         fields.append(("prompt", prompt))
     if granularity:
         fields.append(("timestamp_granularities[]", granularity))
     body, ctype = _multipart(fields, "file", audio_path)
+    return _request(
+        f"{target.base_url.rstrip('/')}/audio/transcriptions", body,
+        _headers(target.provider, target.api_key, ctype), timeout=timeout,
+        aborter=aborter,
+    )
+
+
+def _hosted_transcribe(target, audio_path, language, prompt, response_format,
+                       granularity, timeout, aborter, hint=True):
+    """The multipart request to a service, its failure explained in the
+    service's name."""
     try:
-        return _request(
-            f"{target.base_url.rstrip('/')}/audio/transcriptions", body,
-            _headers(target.provider, target.api_key, ctype), timeout=timeout,
-            aborter=aborter,
-        )
+        return _multipart_transcribe(target, audio_path, language, prompt,
+                                     response_format, granularity, timeout,
+                                     aborter, hint)
     except ApiError as exc:
-        if target.provider == "local":
-            raise local_failure(target.service, ggml.whisper, exc) from None
+        raise explain(exc, target.service) from None
+
+
+def _local_transcribe(target, audio_path, language, prompt, response_format,
+                      granularity, timeout, aborter):
+    """The same request to the whisper.cpp server on this machine, which
+    picks its own port and explains its own failures."""
+    # The timeouts here are sized for a hosted API, where a slow answer is a
+    # bill running. Locally the only thing being spent is time.
+    target = target._replace(base_url=serving(ggml.whisper))
+    timeout = max(timeout, LOCAL_TIMEOUT)
+    try:
+        return _multipart_transcribe(target, audio_path, language, prompt,
+                                     response_format, granularity, timeout,
+                                     aborter)
+    except ApiError as exc:
+        raise local_failure(target.service, ggml.whisper, exc) from None
+
+
+def _google_request(target, audio_path, language, prompt, response_format,
+                    granularity, timeout, aborter):
+    return _google_transcribe(target, audio_path, language, prompt, timeout,
+                              aborter)
+
+
+def _scribe_request(target, audio_path, language, prompt, response_format,
+                    granularity, timeout, aborter):
+    try:
+        return _scribe_transcribe(target, audio_path, language, response_format,
+                                  timeout, aborter)
+    except ApiError as exc:
         raise explain(exc, target.service) from None
 
 
@@ -640,10 +658,7 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
     data = _transcribe_request(
         target, audio_path, language, prompt, "json", timeout=timeout, aborter=aborter
     )
-    text = data.get("text") or ""
-    if target.provider == "local":
-        text = _local_text(text)
-    text = text.strip()
+    text = SPEECH[target.provider].text(data.get("text") or "").strip()
     if not text:
         raise ApiError(t("Transcript came back empty."))
     return text
@@ -657,9 +672,8 @@ def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
         audio_path, language, prompt, "verbose_json",
         granularity="segment", timeout=timeout, aborter=aborter,
     )
-    segments = data.get("segments") or []
-    if target.provider == "local":
-        segments = _merge_word_splits(segments)
+    row = SPEECH[target.provider]
+    segments = row.segments(data.get("segments") or [])
     out = []
     for seg in segments:
         text = (seg.get("text") or "").strip()
@@ -668,10 +682,7 @@ def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
             end = float(seg.get("end") or 0.0)
             out.append((start, max(end, start), text))
     if not out:
-        text = data.get("text") or ""
-        if target.provider == "local":
-            text = _local_text(text)
-        text = text.strip()
+        text = row.text(data.get("text") or "").strip()
         if not text:
             raise ApiError(t("Transcript came back empty."))
         out = [(0.0, 0.0, text)]
@@ -1121,24 +1132,105 @@ def openai_models(api_key, base_url=OPENAI_URL, service="OpenAI"):
 # does not take one and called a working key broken.
 
 def models_for(provider, api_key, base_url, service, transcription=False):
-    """Model ids a provider offers, asked for the way that provider expects."""
-    if provider == "openrouter":
-        return openrouter_models(api_key, transcription=transcription)
-    if provider == "google":
-        return google_models(api_key, base_url)
-    if provider == "elevenlabs":
-        return elevenlabs_models(api_key, base_url)
-    return openai_models(api_key, base_url, service)
+    """Model ids a hosted provider offers, asked for the way its row says."""
+    return SPEECH[provider].models(api_key, base_url, service, transcription)
 
 
 def key_status(provider, api_key, base_url, service):
-    """What is true about a key, in one line, per provider."""
-    if provider == "openrouter":
-        # The one key that also pays for cleanup, so it reports credit.
-        return openrouter_key_status(api_key)
-    if provider == "google":
-        return google_key_status(api_key, base_url)
-    if provider == "elevenlabs":
-        return elevenlabs_key_status(api_key, base_url)
+    """What is true about a hosted provider's key, in one line."""
+    return SPEECH[provider].status(api_key, base_url, service)
+
+
+def _openai_key_status(api_key, base_url, service):
     count = len(openai_models(api_key, base_url, service))
     return t("connection works, {count} models visible", count=count)
+
+
+# --- the providers, one row each ---------------------------------------------
+#
+# Everything speech to text branches on per provider, in one place. What used
+# to be an `if provider == ...` in seven functions is a row here, and a sixth
+# provider is a sixth row beside its settings in config.TRANSCRIBERS; the
+# tests hold the two tables against each other.
+#
+#   needs_key        whether an empty key is a refusal before any request
+#   timestamps       whether it can say when each phrase was said
+#   upload_limit     how many bytes of audio one request may carry
+#   timestamp_model  the model that gives the times, given the one chosen
+#   key_header       the header the key travels in; "" for a bearer token
+#   extra_headers    what else every request to it carries
+#   request          the request itself, in the shape it reads
+#   text, segments   what its answer needs done to it before it is read
+#   models, status   the model list and the key check, the way it offers
+#                    them; None for this machine, which has neither to ask
+Speech = collections.namedtuple(
+    "Speech", "needs_key timestamps upload_limit timestamp_model key_header "
+              "extra_headers request text segments models status")
+
+
+def _as_is(value):
+    return value
+
+
+def _openai_models(api_key, base_url, service, transcription):
+    return openai_models(api_key, base_url, service)
+
+
+SPEECH = {
+    "openai": Speech(
+        needs_key=True, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        timestamp_model=lambda selected: "whisper-1",
+        key_header="", extra_headers={},
+        request=_hosted_transcribe, text=_as_is, segments=_as_is,
+        models=_openai_models, status=_openai_key_status),
+    "groq": Speech(
+        needs_key=True, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        timestamp_model=lambda selected: selected or "whisper-large-v3-turbo",
+        key_header="", extra_headers={},
+        request=_hosted_transcribe, text=_as_is, segments=_as_is,
+        models=_openai_models, status=_openai_key_status),
+    "openrouter": Speech(
+        needs_key=True, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        timestamp_model=lambda selected: "openai/whisper-1",
+        # What OpenRouter attributes the calls to on its app leaderboard.
+        key_header="", extra_headers={"HTTP-Referer": APP_URL, "X-Title": "Dikte"},
+        # It takes the hint field and throws it away, so it is spared the
+        # bytes; the same words still reach the cleanup model as a glossary.
+        request=functools.partial(_hosted_transcribe, hint=False),
+        text=_as_is, segments=_as_is,
+        # No key is needed for the list, and the key reports credit rather
+        # than a model count: it is the one that also pays for cleanup.
+        models=lambda api_key, base_url, service, transcription:
+            openrouter_models(api_key, transcription=transcription),
+        status=lambda api_key, base_url, service: openrouter_key_status(api_key)),
+    "google": Speech(
+        # A chat model told to transcribe: the words and nothing else, and the
+        # audio goes into the JSON as base64, a third larger than it is.
+        needs_key=True, timestamps=False, upload_limit=GOOGLE_UPLOAD_LIMIT,
+        timestamp_model=_as_is,
+        # Its own header and not a bearer token: sending one as well would
+        # put the key somewhere it was never asked for.
+        key_header="x-goog-api-key", extra_headers={},
+        request=_google_request, text=_as_is, segments=_as_is,
+        models=lambda api_key, base_url, service, transcription:
+            google_models(api_key, base_url),
+        status=lambda api_key, base_url, service: google_key_status(api_key, base_url)),
+    "elevenlabs": Speech(
+        needs_key=True, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        timestamp_model=lambda selected: selected or ELEVENLABS_MODELS[0],
+        # Its own header, like Google's.
+        key_header="xi-api-key", extra_headers={},
+        request=_scribe_request, text=_as_is, segments=_as_is,
+        models=lambda api_key, base_url, service, transcription:
+            elevenlabs_models(api_key, base_url),
+        status=lambda api_key, base_url, service:
+            elevenlabs_key_status(api_key, base_url)),
+    "local": Speech(
+        needs_key=False, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        timestamp_model=lambda selected: selected or "whisper-large-v3-turbo",
+        key_header="", extra_headers={},
+        # whisper.cpp puts one segment per line and splits words across
+        # segments; both are put back the way OpenAI would have answered.
+        request=_local_transcribe, text=_local_text, segments=_merge_word_splits,
+        models=None, status=None),
+}

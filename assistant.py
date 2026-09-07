@@ -22,6 +22,7 @@ indistinguishable from a hang, so every tool they pick up is named in the corner
 while they work.
 """
 
+import collections
 import contextlib
 import json
 import os
@@ -38,7 +39,6 @@ from i18n import t
 
 SESSION_FILE = cfg.DATA_DIR / "assistant.json"
 AUDIT_FILE = cfg.DATA_DIR / "audit.jsonl"
-PROVIDERS = ("claude", "codex", "openrouter")
 
 # How many messages of an OpenRouter conversation are carried forward. The two
 # CLIs keep their own history and need no such number; here every turn is resent
@@ -97,17 +97,17 @@ class Cancelled(Exception):
 
 def provider(conf):
     chosen = conf["assistant_provider"]
-    return chosen if chosen in PROVIDERS else "claude"
+    return chosen if chosen in AGENTS else "claude"
 
 
 def executable(name):
     """The CLI a provider runs, or "" when it needs none."""
-    return {"claude": "claude", "codex": "codex"}.get(name, "")
+    return AGENTS[name].executable if name in AGENTS else ""
 
 
 def display_name(conf):
     """What to call the thing being asked, in the tray and in the corner."""
-    return {"claude": "Claude", "codex": "Codex"}.get(provider(conf), "OpenRouter")
+    return AGENTS[provider(conf)].display
 
 
 # --- the conversation -----------------------------------------------------
@@ -280,42 +280,31 @@ def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
     which sends it to the CLIs fenced off as data (see _fence).
     """
     name = provider(conf)
-    # Before the providers part ways: OpenRouter's answer lands on the
+    agent = AGENTS[name]
+    # Before the agents part ways: OpenRouter's answer lands on the
     # clipboard and in the conversation kept for the next command, so a
     # transcript reaches it fenced like it reaches the two CLIs.
     if spoken:
         prompt = _fence(prompt)
-    if name == "openrouter":
-        # No process comes of it, but it is a run of the agent all the same,
-        # and the run count does not care which kind made it.
-        started = time.monotonic()
-        try:
-            result = _ask_openrouter(prompt, conf, on_stage)
-        except (AssistantError, Cancelled) as exc:
-            _audit(name, conf, started, exc)
-            raise
-        _audit(name, conf, started)
-        return result
-
-    binary = executable(name)
-    if not shutil.which(binary):
+    if agent.executable and not shutil.which(agent.executable):
         raise AssistantError(t(
             "{binary} not found. Install it, or pick another provider under "
-            "Settings → Agent.", binary=binary,
+            "Settings → Agent.", binary=agent.executable,
         ))
 
-    run = _ask_claude if name == "claude" else _ask_codex
     session = read_session(name, conf["assistant_session_minutes"] * 60)
+    # Whether or not a process comes of it, it is a run of the agent, and the
+    # run count does not care which kind made it.
     started = time.monotonic()
     try:
         try:
-            result = run(prompt, conf, session, on_stage, should_stop)
+            result = agent.run(prompt, conf, session, on_stage, should_stop)
         except _SessionGone:
             # The conversation it pointed at is not there any more: the history was
             # cleared, or it was started somewhere else. Say nothing and start over,
             # because from the outside this is just the first command of the day.
             clear_session()
-            result = run(prompt, conf, "", on_stage, should_stop)
+            result = agent.run(prompt, conf, "", on_stage, should_stop)
     except (AssistantError, Cancelled) as exc:
         _audit(name, conf, started, exc)
         raise
@@ -336,9 +325,7 @@ def _audit(name, conf, started, failure=None):
     row = {
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "provider": name,
-        "model": (conf["assistant_model"] if name == "claude" else
-                  conf["assistant_codex_model"].strip() if name == "codex" else
-                  conf["assistant_openrouter_model"]),
+        "model": conf[AGENTS[name].model].strip(),
         "cwd": working_dir(conf),
         "seconds": round(time.monotonic() - started, 1),
         "status": "error" if failure else "ok",
@@ -493,12 +480,13 @@ def _codex_label(item):
 
 # --- OpenRouter -----------------------------------------------------------
 
-def _ask_openrouter(prompt, conf, on_stage):
+def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
     """No tools, no files, no calendar: a question and an answer.
 
     It is the fallback for a machine with neither CLI on it, so it says what it
     knows and nothing else. The conversation is ours to keep here, since there
-    is no session on the other end to resume.
+    is no session on the other end to resume - `session` is the CLIs', and so
+    is `should_stop`: there is nothing here to stop but the request.
     """
     if on_stage:
         on_stage(t("Thinking…"))
@@ -687,3 +675,20 @@ def last_line(text):
     """
     lines = [line for line in (text or "").splitlines() if line.strip()]
     return lines[-1].strip() if lines else ""
+
+
+# --- the agents, one row each -------------------------------------------------
+#
+# What an agent is, in one place: what the settings window calls it, what the
+# tray and the corner call it, the program it runs ("" for the one that needs
+# none), the setting its model lives in, and how it is run.
+Agent = collections.namedtuple("Agent", "label display executable model run")
+AGENTS = {
+    "claude": Agent("Claude Code", "Claude", "claude", "assistant_model",
+                    _ask_claude),
+    "codex": Agent("Codex", "Codex", "codex", "assistant_codex_model",
+                   _ask_codex),
+    "openrouter": Agent("OpenRouter", "OpenRouter", "",
+                        "assistant_openrouter_model", _ask_openrouter),
+}
+PROVIDERS = tuple(AGENTS)

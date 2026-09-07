@@ -72,14 +72,8 @@ CLEANUP_GOOGLE_MODELS = [
 # The GLM names Z.ai's coding plan endpoint answers to, which is the same
 # list the box falls back to when the fetch fails.
 CLEANUP_ZAI_MODELS = list(api.ZAI_MODELS)
-# In the order they answer in. A request to OpenRouter is over in a second, a
-# model here takes a little longer and costs nothing, and the two CLIs the agent
-# can run on open a whole session to do the smaller job.
-CLEANUP_PROVIDERS = [
-    ("OpenRouter", "openrouter"), ("Google AI Studio", "google"),
-    ("Z.ai", "zai"), ("This machine (llama.cpp)", "local"),
-    ("Claude Code", "claude"), ("Codex", "codex"),
-]
+# The cleanup box offers the rows cleanup.py dispatches to, in their order.
+CLEANUP_PROVIDERS = [(who.label, name) for name, who in cleanup.CLEANERS.items()]
 # Cleaning up a sentence is the lightest thing either of them will ever be
 # asked, so the small model comes first.
 CLEANUP_CLAUDE_MODELS = ["haiku", "sonnet", "opus", "fable"]
@@ -89,9 +83,7 @@ MEETING_MODELS = [
     "google/gemini-3.5-flash", "google/gemini-3.1-pro-preview",
     "anthropic/claude-sonnet-5", "openai/gpt-5.4", "x-ai/grok-4.5",
 ]
-ASSISTANT_PROVIDERS = [
-    ("Claude Code", "claude"), ("Codex", "codex"), ("OpenRouter", "openrouter"),
-]
+ASSISTANT_PROVIDERS = [(who.label, name) for name, who in assistant.AGENTS.items()]
 # Aliases resolve to the newest model of that name, so they age better than an
 # id does; a full id can be typed in when a particular one is wanted.
 ASSISTANT_MODELS = ["sonnet", "opus", "haiku", "fable"]

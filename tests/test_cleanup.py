@@ -14,6 +14,7 @@ from unittest import mock
 
 import api
 import cleanup
+import config as cfg
 import ggml
 from tests.support import (
     DikteTest,
@@ -623,3 +624,61 @@ class SpokenPunctuation(unittest.TestCase):
     def test_an_empty_extra_leaves_the_fixed_map_alone(self):
         self.assertEqual(cleanup.spoken_punctuation("bir virgül iki", extra=""),
                          "bir, iki")
+
+
+class TheCleanerTable(DikteTest):
+    """Every cleanup provider is one row of cleanup.CLEANERS.
+
+    Adding Z.ai touched eight files, because what a provider is was a
+    branch in each of them: which setting holds its model, whether it has a
+    key and which, which program it runs, how it is run, what the box calls
+    it. One row holds all of that now, and the fake one here has no code of
+    the real ones behind it: what reads the rows is what is being tested.
+    """
+
+    def echo(self, key="echo_api_key"):
+        row = cleanup.Cleaner(
+            label="Echo", key=key, model="cleanup_echo_model", fallback="",
+            executable="",
+            run=lambda text, conf, system_prompt, timeout, aborter:
+            f"echo: {text} / {conf['cleanup_echo_model']}")
+        return mock.patch.dict(cleanup.CLEANERS, {"echo": row})
+
+    def test_the_providers_are_the_rows_in_order(self):
+        self.assertEqual(cleanup.PROVIDERS, tuple(cleanup.CLEANERS))
+
+    def test_a_cleanup_goes_through_the_row(self):
+        conf = self.config(cleanup_provider="echo", cleanup_echo_model="e-1")
+        with self.echo():
+            self.assertEqual(cleanup.provider(conf), "echo")
+            self.assertEqual(cleanup.run("hi", conf, "rules"), "echo: hi / e-1")
+            self.assertEqual(cleanup.model(conf), "e-1")
+            self.assertEqual(cleanup.executable("echo"), "")
+
+    def test_the_model_falls_back_where_the_row_says(self):
+        conf = self.config(cleanup_provider="echo", cleanup_echo_model="  ")
+        with self.echo():
+            self.assertEqual(cleanup.model(conf), "  ")
+            with mock.patch.dict(cleanup.CLEANERS, {
+                    "echo": cleanup.CLEANERS["echo"]._replace(fallback="e-default")}):
+                self.assertEqual(cleanup.model(conf), "e-default")
+
+    def test_every_key_a_row_names_is_a_setting_config_reads(self):
+        keyed = {name for name, row in cleanup.CLEANERS.items() if row.key}
+        self.assertEqual(keyed, {"openrouter", "google", "zai"})
+        for name in keyed:
+            with self.subTest(name=name):
+                self.assertIn(cleanup.CLEANERS[name].key, cfg.DEFAULTS)
+                self.assertIn(cleanup.CLEANERS[name].model, cfg.DEFAULTS)
+
+    def test_the_rows_that_run_a_program_are_the_two_agents(self):
+        self.assertEqual({name for name, row in cleanup.CLEANERS.items()
+                          if row.executable}, {"claude", "codex"})
+        self.assertEqual(cleanup.CLEANERS["claude"].fallback, "haiku")
+        self.assertEqual(cleanup.CLEANERS["codex"].fallback, "codex")
+
+    def test_the_labels_are_the_ones_the_settings_window_shows(self):
+        import settings_ui
+        self.assertEqual(settings_ui.CLEANUP_PROVIDERS,
+                         [(row.label, name)
+                          for name, row in cleanup.CLEANERS.items()])

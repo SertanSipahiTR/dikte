@@ -207,9 +207,7 @@ def cmd_ask(opts):
     if opts.provider:
         conf["assistant_provider"] = opts.provider
     if opts.model:
-        key = {"claude": "assistant_model", "codex": "assistant_codex_model",
-               "openrouter": "assistant_openrouter_model"}[assistant.provider(conf)]
-        conf[key] = opts.model
+        conf[assistant.AGENTS[assistant.provider(conf)].model] = opts.model
     if opts.dir:
         conf["assistant_dir"] = opts.dir
     if opts.new:

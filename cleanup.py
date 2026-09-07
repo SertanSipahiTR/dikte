@@ -13,6 +13,7 @@ a transcript is text from a microphone rather than an instruction, so the less
 the agent can reach while it reads one, the better.
 """
 
+import collections
 import os
 import re
 import shutil
@@ -25,9 +26,6 @@ import ggml
 import spawn
 from i18n import t
 
-PROVIDERS = ("openrouter", "google", "zai", "local", "claude", "codex")
-
-
 class CleanupError(api.ApiError):
     """What a CLI could not do.
 
@@ -39,30 +37,25 @@ class CleanupError(api.ApiError):
 
 def provider(conf):
     chosen = conf["cleanup_provider"]
-    return chosen if chosen in PROVIDERS else "openrouter"
+    return chosen if chosen in CLEANERS else "openrouter"
 
 
 def executable(name):
     """The CLI a provider runs, or "" when it needs none."""
-    return {"claude": "claude", "codex": "codex"}.get(name, "")
+    return CLEANERS[name].executable if name in CLEANERS else ""
 
 
 def model(conf):
-    """Which model does the cleaning, for the history and the settings window."""
-    name = provider(conf)
-    if name == "local":
-        return conf["local_llm_model"]
-    if name == "google":
-        return conf["cleanup_google_model"]
-    if name == "zai":
-        return conf["cleanup_zai_model"]
-    if name == "claude":
-        return conf["cleanup_claude_model"].strip() or "haiku"
-    if name == "codex":
-        # Codex is left on whatever it is set to unless a model is typed in, so
-        # here there is only the name of the thing that did it.
-        return conf["cleanup_codex_model"].strip() or "codex"
-    return conf["cleanup_model"]
+    """Which model does the cleaning, for the history and the settings window.
+
+    Where the row has a fallback, the setting is a choice that may be left
+    blank: Claude's small model then, and for Codex only the name of the
+    thing that did it, since it is left on whatever it is set to unless a
+    model is typed in.
+    """
+    who = CLEANERS[provider(conf)]
+    chosen = conf[who.model]
+    return (chosen.strip() or who.fallback) if who.fallback else chosen
 
 
 # --- the words for the marks ---------------------------------------------
@@ -244,30 +237,33 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
     `aborter` is only of use to the ones that answer over HTTP; a CLI is stopped
     between blocks instead, which is close enough when a block is seconds.
     """
-    name = provider(conf)
-    if name == "openrouter":
-        return api.cleanup(
-            text, conf.openrouter_key(), conf["cleanup_model"], system_prompt,
-            reasoning=conf["cleanup_reasoning"],
-            base_url=conf["openrouter_base_url"], timeout=timeout,
-            aborter=aborter,
-        )
-    if name == "google":
-        return api.cleanup(
-            text, conf.google_key(), conf["cleanup_google_model"],
-            system_prompt, timeout=timeout, provider="google",
-            service="Google AI Studio", aborter=aborter,
-        )
-    if name == "zai":
-        return api.cleanup(
-            text, conf.zai_key(), conf["cleanup_zai_model"],
-            system_prompt, base_url=conf["zai_base_url"], timeout=timeout,
-            provider="zai", service="Z.ai", aborter=aborter,
-        )
-    if name == "local":
-        return _local(text, conf, system_prompt, timeout, aborter)
-    runner = _claude if name == "claude" else _codex
-    return runner(text, conf, system_prompt, timeout)
+    return CLEANERS[provider(conf)].run(text, conf, system_prompt, timeout,
+                                        aborter)
+
+
+def _openrouter(text, conf, system_prompt, timeout, aborter=None):
+    return api.cleanup(
+        text, conf.openrouter_key(), conf["cleanup_model"], system_prompt,
+        reasoning=conf["cleanup_reasoning"],
+        base_url=conf["openrouter_base_url"], timeout=timeout,
+        aborter=aborter,
+    )
+
+
+def _google(text, conf, system_prompt, timeout, aborter=None):
+    return api.cleanup(
+        text, conf.google_key(), conf["cleanup_google_model"],
+        system_prompt, timeout=timeout, provider="google",
+        service="Google AI Studio", aborter=aborter,
+    )
+
+
+def _zai(text, conf, system_prompt, timeout, aborter=None):
+    return api.cleanup(
+        text, conf.zai_key(), conf["cleanup_zai_model"],
+        system_prompt, base_url=conf["zai_base_url"], timeout=timeout,
+        provider="zai", service="Z.ai", aborter=aborter,
+    )
 
 
 def _local(text, conf, system_prompt, timeout, aborter=None):
@@ -300,7 +296,7 @@ def _wrap(text):
 
 # --- Claude Code ----------------------------------------------------------
 
-def _claude(text, conf, system_prompt, timeout):
+def _claude(text, conf, system_prompt, timeout, aborter=None):
     # The transcript on stdin and the rules by file, for the reason
     # assistant.prompt_file gives: neither survives a .cmd shim as an argument.
     with assistant.prompt_file(system_prompt) as rules:
@@ -328,7 +324,7 @@ def _claude(text, conf, system_prompt, timeout):
 
 # --- Codex ----------------------------------------------------------------
 
-def _codex(text, conf, system_prompt, timeout):
+def _codex(text, conf, system_prompt, timeout, aborter=None):
     # Codex takes no system prompt of its own, so the rules ride in front of the
     # transcript, kept apart from it so the two are not read as one.
     body = f"{system_prompt}\n\n---\n\n{_wrap(text)}"
@@ -410,3 +406,32 @@ def _output(cmd, timeout, service, body):
             "{service} exited with code {code}.",
             service=service, code=done.returncode))
     return (done.stdout or "").strip()
+
+
+# --- the providers, one row each ---------------------------------------------
+#
+# What a provider is, in one place: what the settings window calls it, the
+# setting that holds its key ("" for the ones that need none), the setting that
+# holds its model and what stands in when that is left blank, the program it
+# runs ("" for the ones that need none), and how it is run. Adding one is
+# adding a row: the minutes' pre-flight check, the settings box and the
+# history's model name all read the rows.
+#
+# In the order they answer in. A request to OpenRouter is over in a second, a
+# model here takes a little longer and costs nothing, and the two CLIs the agent
+# can run on open a whole session to do the smaller job.
+Cleaner = collections.namedtuple("Cleaner", "label key model fallback executable run")
+CLEANERS = {
+    "openrouter": Cleaner("OpenRouter", "openrouter_api_key", "cleanup_model",
+                          "", "", _openrouter),
+    "google": Cleaner("Google AI Studio", "google_api_key",
+                      "cleanup_google_model", "", "", _google),
+    "zai": Cleaner("Z.ai", "zai_api_key", "cleanup_zai_model", "", "", _zai),
+    "local": Cleaner("This machine (llama.cpp)", "", "local_llm_model", "", "",
+                     _local),
+    "claude": Cleaner("Claude Code", "", "cleanup_claude_model", "haiku",
+                      "claude", _claude),
+    "codex": Cleaner("Codex", "", "cleanup_codex_model", "codex", "codex",
+                     _codex),
+}
+PROVIDERS = tuple(CLEANERS)

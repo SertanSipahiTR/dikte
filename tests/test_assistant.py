@@ -728,8 +728,10 @@ class Ask(DikteTest):
                 raise assistant._SessionGone()
             return "done", ""
 
+        # The row is what ask() runs, so the row is what the test replaces.
+        claude = assistant.AGENTS["claude"]._replace(run=run)
         with only_these_tools("claude"), \
-                mock.patch.object(assistant, "_ask_claude", side_effect=run):
+                mock.patch.dict(assistant.AGENTS, {"claude": claude}):
             answer, _ = assistant.ask("hi", conf)
         self.assertEqual(answer, "done")
         self.assertEqual(attempts, ["stale-id", ""])
@@ -1013,6 +1015,57 @@ class Audit(DikteTest):
         self.assertTrue([e for e in entries
                          if getpass.getuser().lower() in e.lower()],
                         "the account that owns the log cannot read it")
+
+
+class TheAgentTable(DikteTest):
+    """Every agent is one row of assistant.AGENTS: what the tray calls it,
+    the program it runs, the setting its model lives in, and how it is
+    run. The fake one here has no code of the real ones behind it."""
+
+    def echo(self):
+        row = assistant.Agent(
+            label="Echo agent", display="Echo", executable="",
+            model="assistant_echo_model",
+            run=lambda prompt, conf, session, on_stage, should_stop:
+            (f"echo: {prompt}", ""))
+        return mock.patch.dict(assistant.AGENTS, {"echo": row})
+
+    def test_the_providers_are_the_rows_in_order(self):
+        self.assertEqual(assistant.PROVIDERS, tuple(assistant.AGENTS))
+
+    def test_a_command_goes_through_the_row(self):
+        conf = self.config(assistant_provider="echo", assistant_echo_model="e-1")
+        with self.echo():
+            self.assertEqual(assistant.provider(conf), "echo")
+            self.assertEqual(assistant.display_name(conf), "Echo")
+            self.assertEqual(assistant.executable("echo"), "")
+            self.assertEqual(assistant.ask("hi", conf), ("echo: hi", ""))
+        rows = assistant.AUDIT_FILE.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(json.loads(rows[-1])["model"], "e-1")
+
+    def test_a_row_with_a_program_is_refused_without_it(self):
+        conf = self.config(assistant_provider="echo")
+        with self.echo(), mock.patch.dict(assistant.AGENTS, {
+                "echo": assistant.AGENTS["echo"]._replace(executable="echo-cli")}), \
+                mock.patch("shutil.which", return_value=None), \
+                self.assertRaises(assistant.AssistantError) as caught:
+            assistant.ask("hi", conf)
+        self.assertIn("echo-cli", str(caught.exception))
+
+    def test_every_model_setting_a_row_names_is_one_config_has(self):
+        for name, row in assistant.AGENTS.items():
+            with self.subTest(name=name):
+                self.assertIn(row.model, cfg.DEFAULTS)
+        self.assertEqual(assistant.AGENTS["claude"].model, "assistant_model")
+        self.assertEqual(assistant.AGENTS["codex"].model, "assistant_codex_model")
+        self.assertEqual(assistant.AGENTS["openrouter"].model,
+                         "assistant_openrouter_model")
+
+    def test_the_labels_are_the_ones_the_settings_window_shows(self):
+        import settings_ui
+        self.assertEqual(settings_ui.ASSISTANT_PROVIDERS,
+                         [(row.label, name)
+                          for name, row in assistant.AGENTS.items()])
 
 
 if __name__ == "__main__":

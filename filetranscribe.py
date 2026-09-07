@@ -323,7 +323,8 @@ def chunk_seconds(path, duration, provider=""):
     much fits depends on who is being sent it, because one of them takes the
     audio as text.
     """
-    limit = api.upload_limit(provider)
+    # No provider named means the limit the multipart ones share.
+    limit = api.upload_limit(provider) if provider else api.MULTIPART_UPLOAD_LIMIT
     size = os.path.getsize(path)
     if size <= limit or duration <= 0:
         return 0.0

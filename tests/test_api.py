@@ -20,6 +20,7 @@ import unittest
 from unittest import mock
 
 import api
+import config as cfg
 import ggml
 from tests.support import (
     DikteTest,
@@ -1574,3 +1575,108 @@ class ZaiKeyStatus(DikteTest):
             with self.assertRaises(api.ApiError):
                 api.zai_key_status("", api.ZAI_URL)
         self.assertEqual(calls, [])
+
+
+class TheSpeechTable(DikteTest):
+    """Every speech-to-text provider is one row of api.SPEECH.
+
+    What used to be a branch per provider in seven places - the upload
+    limit, whether it gives times, which model gives them, how the key
+    travels, the shape of the request, the model list, the key check - is
+    one row per provider now, and adding a provider is adding a row. The
+    fake one here has none of the real ones' code behind it: what the
+    rows are read by is what is being tested.
+    """
+
+    def echo(self, **fields):
+        """A provider that answers with what it was asked, so a test can
+        see the request came through its row and not through a branch."""
+        row = api.Speech(
+            needs_key=True, timestamps=True, upload_limit=7,
+            timestamp_model=lambda selected: "echo-times",
+            key_header="X-Echo-Key", extra_headers={"X-Echo": "yes"},
+            request=lambda target, audio_path, language, prompt,
+            response_format, granularity, timeout, aborter: {
+                "text": f"heard {audio_path} as {target.model}",
+                "segments": [{"start": 0, "end": 1, "text": "heard"}]},
+            text=lambda text: text.upper(),
+            segments=lambda segments: segments,
+            models=lambda api_key, base_url, service, transcription: [
+                f"{service}-model"],
+            status=lambda api_key, base_url, service: f"{service} key {api_key}",
+        )._replace(**fields)
+        return mock.patch.dict(api.SPEECH, {"echo": row})
+
+    def target(self, key="k", model="m"):
+        return api.Target("echo", "Echo", key, "https://echo.invalid/v1", model)
+
+    def test_every_transcriber_config_knows_has_a_row_and_this_machine_too(self):
+        self.assertEqual(set(api.SPEECH), set(cfg.TRANSCRIBERS) | {"local"})
+
+    def test_a_transcription_goes_through_the_row_s_request(self):
+        with self.echo():
+            self.assertEqual(api.transcribe(self.target(), "a.wav"),
+                             "HEARD A.WAV AS M")
+
+    def test_the_times_go_through_the_row_s_model_and_request(self):
+        with self.echo():
+            segments = api.transcribe_segments(self.target(), "a.wav")
+        self.assertEqual(segments, [(0.0, 1.0, "heard")])
+        with self.echo():
+            self.assertEqual(api.timestamp_model("echo", "m"), "echo-times")
+
+    def test_a_row_that_needs_a_key_is_refused_without_one(self):
+        with self.echo(), self.assertRaises(api.ApiError) as caught:
+            api.transcribe(self.target(key=""), "a.wav")
+        self.assertIn("Echo", str(caught.exception))
+        with self.echo(needs_key=False):
+            self.assertEqual(api.transcribe(self.target(key=""), "a.wav"),
+                             "HEARD A.WAV AS M")
+
+    def test_a_row_without_times_is_refused_the_times(self):
+        with self.echo(timestamps=False):
+            self.assertFalse(api.gives_timestamps("echo"))
+            with self.assertRaises(api.ApiError):
+                api.transcribe_segments(self.target(), "a.wav")
+
+    def test_the_limit_the_list_and_the_key_check_are_the_row_s(self):
+        with self.echo():
+            self.assertEqual(api.upload_limit("echo"), 7)
+            self.assertEqual(api.models_for("echo", "k", "https://x", "Echo"),
+                             ["Echo-model"])
+            self.assertEqual(api.key_status("echo", "k", "https://x", "Echo"),
+                             "Echo key k")
+
+    def test_the_key_travels_in_the_header_the_row_names(self):
+        with self.echo():
+            headers = api._headers("echo", "k", "text/plain")
+        self.assertEqual(headers["X-Echo-Key"], "k")
+        self.assertEqual(headers["X-Echo"], "yes")
+        self.assertEqual(headers["Content-Type"], "text/plain")
+        self.assertNotIn("Authorization", headers)
+
+    def test_google_and_elevenlabs_read_the_key_off_headers_of_their_own(self):
+        self.assertEqual(api._headers("google", "AIza")["x-goog-api-key"], "AIza")
+        self.assertNotIn("Authorization", api._headers("google", "AIza"))
+        self.assertEqual(api._headers("elevenlabs", "sk_e")["xi-api-key"], "sk_e")
+        self.assertNotIn("Authorization", api._headers("elevenlabs", "sk_e"))
+
+    def test_a_name_with_no_row_still_gets_a_bearer_token(self):
+        """The cleanup side asks for headers under names of its own - zai,
+        local-llm - and those speak OpenAI's shape."""
+        self.assertEqual(api._headers("zai", "zk")["Authorization"], "Bearer zk")
+
+    def test_this_machine_is_the_row_that_needs_no_key(self):
+        self.assertFalse(api.SPEECH["local"].needs_key)
+        for name in cfg.TRANSCRIBERS:
+            with self.subTest(name=name):
+                self.assertTrue(api.SPEECH[name].needs_key)
+
+    def test_google_is_the_row_without_times_and_with_the_smaller_limit(self):
+        self.assertFalse(api.SPEECH["google"].timestamps)
+        self.assertEqual(api.SPEECH["google"].upload_limit, api.GOOGLE_UPLOAD_LIMIT)
+        for name in set(api.SPEECH) - {"google"}:
+            with self.subTest(name=name):
+                self.assertTrue(api.SPEECH[name].timestamps)
+                self.assertEqual(api.SPEECH[name].upload_limit,
+                                 api.MULTIPART_UPLOAD_LIMIT)

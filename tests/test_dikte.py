@@ -303,16 +303,25 @@ class MeetingsNeedTimes(DikteTest):
         self.assertFalse(app.meeting_recorder.start.called)
         self.assertIn("codex", report.call_args.args[0])
 
-    def test_every_cleanup_provider_with_a_key_of_its_own_is_in_the_table(self):
-        """The pre-flight key check is one table, so a provider registered
-        in cleanup with a key of its own and no entry here would sail
-        through the check and refuse an hour later - the very failure the
-        check exists to prevent. The providers left out are exactly the
-        ones that need no key anywhere."""
-        self.assertEqual(
-            set(dikte._MINUTES_KEY_PROVIDERS),
-            {name for name in cleanup.PROVIDERS
-             if hasattr(cfg.Config, f"{name}_key")})
+    def test_a_cleaner_with_a_key_of_its_own_is_asked_for_it_before_the_hour(self):
+        """The pre-flight key check reads the cleaner's own row, so a
+        provider added with a key of its own cannot sail through the check
+        and refuse an hour later - the very failure the check exists to
+        prevent. There is no second table here to forget."""
+        row = cleanup.Cleaner(label="Echo", key="echo_api_key",
+                              model="cleanup_echo_model", fallback="",
+                              executable="", run=None)
+        with mock.patch.dict(cleanup.CLEANERS, {"echo": row}):
+            app = self.instance("groq", cleanup_provider="echo")
+            app.conf["echo_api_key"] = ""       # a setting of its own, empty
+            report = self.start(app)
+            report.assert_called_once()
+            self.assertFalse(app.meeting_recorder.start.called)
+            self.assertIn("Echo", report.call_args.args[0])
+            app.conf["echo_api_key"] = "e-key"
+            report = self.start(app)
+            self.assertFalse(report.called)
+            self.assertTrue(app.meeting_recorder.start.called)
 
 
 class MeetingsNeedAMicrophone(DikteTest):

@@ -15,6 +15,15 @@ follows [Semantic Versioning](https://semver.org/).
   changes is that a start the recorder refused, or a request that waits on
   a meeting still asking its microphone, is a rule with a test rather than
   an assumption in a slot.
+- What a provider is - a speech-to-text service, a cleaner of transcripts,
+  an agent - is one row of one table now (`api.SPEECH`, `cleanup.CLEANERS`,
+  `assistant.AGENTS`) rather than a branch in seven places: the upload
+  limit, the timestamps, the header the key travels in, the request's shape,
+  the model list and the key check for the first; the key, the model setting,
+  the program and the run for the second; the name, the program, the model
+  setting and the run for the third. The meeting's key check, the settings
+  boxes and `dikte ask --model` read the rows. Nothing changes in what any
+  provider does.
 
 ## [1.1.0] — 2026-09-04
 
