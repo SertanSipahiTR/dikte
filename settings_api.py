@@ -130,7 +130,7 @@ class ApiTab(Tab):
         self.refresh_transcribe_models = QPushButton(t("Fetch model list"))
         self.refresh_transcribe_models.clicked.connect(self._load_transcribe_models)
         self.transcribe_model_row = row(self.transcribe_model,
-                                              self.refresh_transcribe_models)
+                                        self.refresh_transcribe_models)
         stt_form.addRow(t("Model"), self.transcribe_model_row)
         # A spanning row: in the narrow field column a wrapped label gets a
         # height that fits one line, and the rest of the text is cut off.
@@ -201,7 +201,7 @@ class ApiTab(Tab):
         self.refresh_google_models = QPushButton(t("Fetch model list"))
         self.refresh_google_models.clicked.connect(self._load_google_models)
         self.cleanup_google_model_row = row(self.cleanup_google_model,
-                                                  self.refresh_google_models)
+                                            self.refresh_google_models)
         orr_form.addRow(t("Model"), self.cleanup_google_model_row)
 
         self.cleanup_zai_model = QComboBox()
@@ -210,7 +210,7 @@ class ApiTab(Tab):
         self.refresh_zai_models = QPushButton(t("Fetch model list"))
         self.refresh_zai_models.clicked.connect(self._load_zai_models)
         self.cleanup_zai_model_row = row(self.cleanup_zai_model,
-                                               self.refresh_zai_models)
+                                         self.refresh_zai_models)
         orr_form.addRow(t("Model"), self.cleanup_zai_model_row)
 
         # One row per provider rather than one box that means a different thing

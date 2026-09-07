@@ -1161,8 +1161,7 @@ def _openai_key_status(api_key, base_url, service):
 #   extra_headers    what else every request to it carries
 #   request          the request itself, in the shape it reads
 #   text, segments   what its answer needs done to it before it is read
-#   models, status   the model list and the key check, the way it offers
-#                    them; None for this machine, which has neither to ask
+#   models, status   the model list and the key check, the way it offers them
 Speech = collections.namedtuple(
     "Speech", "needs_key timestamps upload_limit timestamp_model key_header "
               "extra_headers request text segments models status")
@@ -1232,5 +1231,8 @@ SPEECH = {
         # whisper.cpp puts one segment per line and splits words across
         # segments; both are put back the way OpenAI would have answered.
         request=_local_transcribe, text=_local_text, segments=_merge_word_splits,
-        models=None, status=None),
+        # Nothing asks this machine for either: the command line and the
+        # window offer the hosted providers alone. Asked anyway, it answers
+        # as it always did, with the OpenAI-shaped reader's connection error.
+        models=_openai_models, status=_openai_key_status),
 }

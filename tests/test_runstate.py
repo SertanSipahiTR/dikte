@@ -222,6 +222,16 @@ class Cancelling(unittest.TestCase):
         self.assertEqual(replies, [{"ok": False, "cancelled": True,
                                     "error": "cancelled"}])
 
+    def test_a_cancelled_dictation_clears_its_own_paste_choice(self):
+        """`dikte record` always says whether to paste, so the choice is
+        set on every one; a recording thrown away must not leave it behind
+        to answer for the next dictation started from the tray."""
+        runs = RunState()
+        runs.paste_override[DICTATION] = False
+        runs.try_start(DICTATION, taken)
+        self.assertEqual(runs.cancel(), DICTATION)
+        self.assertEqual(runs.paste_override, {})
+
     def test_a_cancel_ends_only_the_run_that_was_recording(self):
         """The two go on side by side, so the answer a waiting dictation
         was given has to survive the agent's recording being thrown away."""

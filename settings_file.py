@@ -190,7 +190,7 @@ class FileTab(Tab):
 
     def _save_text(self):
         self._write(self.file_output.toPlainText(), ".txt",
-                               f"{t('Text files')} (*.txt)")
+                    f"{t('Text files')} (*.txt)")
 
     def _save_subtitles(self):
         srt = filetranscribe.to_srt(self.file_output.toPlainText(),

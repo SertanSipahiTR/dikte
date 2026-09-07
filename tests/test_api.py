@@ -1666,6 +1666,17 @@ class TheSpeechTable(DikteTest):
         local-llm - and those speak OpenAI's shape."""
         self.assertEqual(api._headers("zai", "zk")["Authorization"], "Bearer zk")
 
+    def test_this_machine_answers_a_list_or_a_key_check_as_it_always_did(self):
+        """Nothing asks this machine for a list or a key check - the command
+        line and the window offer the hosted providers alone - but a row
+        that answered None to the asking turned the ApiError every caller
+        catches into a TypeError none of them does."""
+        with fake_urlopen(url_error("no server")):
+            with self.assertRaises(api.ApiError):
+                api.models_for("local", "", "http://127.0.0.1:1/v1", "Local whisper")
+            with self.assertRaises(api.ApiError):
+                api.key_status("local", "", "http://127.0.0.1:1/v1", "Local whisper")
+
     def test_this_machine_is_the_row_that_needs_no_key(self):
         self.assertFalse(api.SPEECH["local"].needs_key)
         for name in cfg.TRANSCRIBERS:

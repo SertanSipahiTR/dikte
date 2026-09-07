@@ -22,8 +22,14 @@ follows [Semantic Versioning](https://semver.org/).
   the model list and the key check for the first; the key, the model setting,
   the program and the run for the second; the name, the program, the model
   setting and the run for the third. The meeting's key check, the settings
-  boxes and `dikte ask --model` read the rows. Nothing changes in what any
-  provider does.
+  boxes and `dikte ask --model` read the rows. Nothing changes in what is
+  sent to any provider or what comes back; three small things around the
+  edges do: a file transcribed with timestamps on Google AI Studio no longer
+  says "gives segment times only through whisper-1" before it is refused
+  (the line was not true, Google never hands the audio to whisper-1); the
+  agent's audit line records the model name without surrounding spaces;
+  and a Save refused for an unparseable shortcut, with more than one box
+  unparseable, names the first in the Shortcuts tab's order.
 - The settings window is nine modules, one per tab, each answering for the
   settings it shows; the window itself is what reads them together and
   what a Save merges. The tabs look and save exactly as they did.

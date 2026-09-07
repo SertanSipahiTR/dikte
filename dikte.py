@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Dikte: press Ctrl+Space, talk, press again to transcribe, clean up and paste.
 
-This is the application: the tray icon, the state machine, and the socket the
-terminal talks to. Every verb it answers is in cli.py, which is also what runs
+This is the application: the tray icon, the wiring around the runs whose
+rules are runstate.py, and the socket the terminal talks to. Every verb it
+answers is in cli.py, which is also what runs
 `dikte.py --help`; the only argument handled here is --gui, which is how the
 command line says "there is no instance to talk to, so be one".
 """
