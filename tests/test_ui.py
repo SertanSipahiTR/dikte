@@ -7,6 +7,7 @@ next time anybody presses Save. That is the failure this catches.
 """
 
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -1013,6 +1014,30 @@ class LocalModels(DikteTest):
         select_data(window.api.transcribe_provider, "local")
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.transcribe_model_row))
         self.assertTrue(window.api.stt_form.isRowVisible(window.api.local_whisper))
+
+    def test_the_key_test_answer_goes_through_the_same_gate_as_the_lists(self):
+        """A key test in flight when the window closes reported into a dead
+        tab like the lists did; it crosses the same gate."""
+        window = self.window(cfg.Config())
+        with mock.patch.object(window.api, "_deliver") as deliver:
+            window.api._test_key("openai", lambda: "Connection works.")
+            deadline = time.monotonic() + 3
+            while deliver.call_count < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+        deliver.assert_called_once_with(window.api._test_done, "openai", True,
+                                        "Connection works.")
+
+    def test_switching_to_a_provider_lets_its_own_fetch_speak(self):
+        """A provider fetched quietly at open, while another was chosen, had
+        its one marker eat the first Fetch pressed after switching to it:
+        neither the word that it was fetching nor its own answer."""
+        window = self.window(self.config(cleanup_provider="openrouter",
+                                         openrouter_api_key="sk-or",
+                                         zai_api_key="zk"))
+        select_data(window.api.cleanup_provider, "zai")
+        window.api._load_zai_models()          # the Fetch button
+        window.api._on_zai_models_loaded(["glm-5"], "")
+        self.assertIn("1", window.api.models_label.text())
 
     def test_a_list_arriving_after_the_window_closed_is_dropped(self):
         """The lists are fetched at open on threads of their own; one that

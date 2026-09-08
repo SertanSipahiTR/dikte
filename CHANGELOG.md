@@ -140,6 +140,19 @@ follows [Semantic Versioning](https://semver.org/).
   Antigravity command-line limit is measured on the escaped UTF-16 line,
   so bodies full of quotes or emoji travel on stdin instead of failing to
   start.
+- After a review of the two fix rounds: cancelling a command that owns the
+  live answer releases the runs that waited behind it through their own
+  recordings, instead of leaving them on a socket that will never answer -
+  which wedged the dictation machine busy for good; cancelling one that
+  waits behind a dictation's answer leaves that socket open; the global
+  cancel key reaches a waiting command too; quitting names a kept command
+  for the agent as one and keeps it through its own pipeline; a stop wished
+  for during a model load that then failed on its own no longer kills the
+  next healthy start; a key test in flight when the settings window closes
+  crosses the same gate as the model lists; a provider switched to has its
+  own Fetch answer aloud; an empty claim left by a crash is swept from the
+  kept recordings before the next is named; a recording whose lock-down
+  failed is still reported as kept.
 - A local cleanup model told to think is given room to think in: llama.cpp
   counts the thinking towards the reply's ceiling along with the answer, so
   a ceiling sized for the answer alone came back empty, all of it thinking.

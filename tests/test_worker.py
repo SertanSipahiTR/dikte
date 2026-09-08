@@ -9,6 +9,7 @@ import contextlib
 import getpass
 import io
 import os
+import pathlib
 import threading
 import unittest
 from unittest import mock
@@ -220,6 +221,35 @@ class Chain(DikteTest):
                                   side_effect=PermissionError("denied")):
             pipeline._work(self.wav, 2.0, self.rms, False, None)
         self.assertTrue(os.path.exists(self.wav))
+
+    def test_a_claim_left_by_a_crash_is_swept_before_the_next_name(self):
+        """Power lost between claiming a name and moving the recording
+        leaves an empty claim among the kept ones; an empty WAV is never a
+        recording, and left standing it pushes every later one a name
+        further out."""
+        cfg.make_private_dir(cfg.RECORDINGS_DIR)
+        residue = cfg.RECORDINGS_DIR / "20260101-000000.wav"
+        residue.touch()
+        pipeline = worker.Pipeline(self.conf)
+        with mock.patch.object(worker.time, "strftime",
+                               return_value="20260101-000000"):
+            kept = pipeline.keep_recording(str(self.wav))
+        self.assertEqual(pathlib.Path(kept).name, "20260101-000000.wav")
+        # The claim is gone and the name holds the real recording, alone.
+        self.assertGreater(residue.stat().st_size, 0)
+        self.assertEqual(list(cfg.RECORDINGS_DIR.glob("*.wav")),
+                         [pathlib.Path(kept)])
+
+    def test_a_recording_kept_but_not_locked_down_is_still_reported(self):
+        """The move is the part that keeps it; the lock on it is hygiene.
+        Reported as nowhere when the lock refused, the recording was kept
+        and the failure said no path at all."""
+        pipeline = worker.Pipeline(self.conf)
+        with mock.patch.object(cfg, "restrict_to_owner",
+                               side_effect=OSError("acl refused")):
+            kept = pipeline.keep_recording(str(self.wav))
+        self.assertTrue(kept)
+        self.assertTrue(pathlib.Path(kept).exists())
 
     def test_two_pipelines_keep_their_recordings_apart_in_the_same_second(self):
         """The dictation's and the agent's pipeline can each keep a recording

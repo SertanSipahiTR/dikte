@@ -868,8 +868,10 @@ class Dikte:
         self.recorder.stop()
 
     def _cancel(self):
-        """Throw away whichever recording is running."""
+        """Throw away whichever recording is running; with none running,
+        call off a command waiting on its live answer."""
         if not self.runs.recording:
+            self._cancel_live_ask()
             return
         self.ticker.stop()
         self._drop_live()
@@ -890,20 +892,35 @@ class Dikte:
             self.ask_pipeline.cancel()
 
     def _cancel_live_ask(self):
-        """A command whose live answer has not arrived: the socket is dropped
-        and the run called off here, so the answer arriving anyway starts
-        nothing. True when there was one."""
-        waiting = []
+        """A command whose live answer has not arrived, or one waiting behind
+        another run's answer: called off here, so an answer arriving anyway
+        starts nothing. True when there was one.
+
+        The socket is dropped only when the command is the run the socket is
+        answering for, and a cancel emits nothing - that is what a cancel is -
+        so whatever else waited behind it is released here and now, through
+        the recording it already has, rather than left waiting on an answer
+        that will never come.
+        """
         if self._live_run is not None and self._live_run[0] == ASK:
-            waiting.append(self._live_run)
-            self._live_run = None
+            run, self._live_run = self._live_run, None
+            held, self._after_live = self._after_live, []
+            self.live.cancel()
+            # In case anything of it still slips into the pipeline.
+            self.ask_pipeline.cancel()
+            for other in ([run] if run[0] == ASK else []) + held:
+                if other[0] == ASK:
+                    self._on_ask_cancelled()
+                else:
+                    self._start_run(*other)
+            return True
         held, self._after_live = self._after_live, []
-        waiting.extend(run for run in held if run[0] == ASK)
+        waiting = [run for run in held if run[0] == ASK]
         self._after_live = [run for run in held if run[0] != ASK]
         if not waiting:
             return False
-        self.live.cancel()
-        # In case anything of it still slips into the pipeline.
+        # Behind a dictation's answer: nothing of this command's is on the
+        # socket, so it stays open for the run that is using it.
         self.ask_pipeline.cancel()
         self._on_ask_cancelled()
         return True
@@ -1456,8 +1473,12 @@ class Dikte:
         if waiting is not None:
             self.live.cancel()
         for run in ([waiting] if waiting is not None else []) + held:
-            kept = self.pipeline.keep_recording(run[1])
-            print(f"dikte: a dictation was not finished before quitting; "
+            # Through its own pipeline, and named for what it was: the note
+            # is the thing the user is told to read.
+            pipeline = self.ask_pipeline if run[0] == ASK else self.pipeline
+            kept = pipeline.keep_recording(run[1])
+            what = "a command for the agent" if run[0] == ASK else "a dictation"
+            print(f"dikte: {what} was not finished before quitting; "
                   f"the recording is kept: {kept or run[1]}", file=sys.stderr)
         if runs.recording:
             self._drop_live()

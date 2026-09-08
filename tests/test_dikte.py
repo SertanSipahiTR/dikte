@@ -12,6 +12,7 @@ is built the way run_app builds one, on a real config and fake machines.
 import contextlib
 import io
 import json
+
 import os
 import signal
 import subprocess
@@ -980,6 +981,9 @@ class TranscribingAsItIsSpoken(DikteTest):
         self.assertEqual(app.runs.ask_state, dikte.IDLE)
 
     def test_a_command_waiting_behind_a_live_dictation_is_cancelled_too(self):
+        """Behind another run's answer: nothing of the command's is on the
+        socket, so cancelling it leaves the socket open for the run that is
+        using it."""
         app = self.instance()
         app.start()
         app.stop()
@@ -988,10 +992,60 @@ class TranscribingAsItIsSpoken(DikteTest):
         app.stop_ask()
         app._on_recorded("asked.wav", 3.0, [])      # held behind it
         app.cancel_ask()
-        app._on_live_done("Book it.")
-        self.assertFalse(app.ask_pipeline.run.called)
+        app.live.cancel.assert_not_called()
         self.assertEqual(app.runs.ask_state, dikte.IDLE)
-        app.pipeline.run.assert_called_once()
+        app._on_live_done("Book it.")
+        app.pipeline.run.assert_called_once_with("first.wav", 2.0, [0.1],
+                                                 paste=None, profile=None,
+                                                 text="Book it.")
+        app.ask_pipeline.run.assert_not_called()
+
+    def test_cancelling_the_command_that_owns_the_live_answer_frees_what_waited_behind_it(self):
+        """The socket is dropped for its own run, and a cancel emits nothing,
+        so the dictation recorded behind it is released here and now through
+        the recording it already has - not left waiting on an answer that
+        will never come, wedging the machine busy for good."""
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        app.cancel_ask()
+        app.live.cancel.assert_called_once()
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1],
+                                                 paste=None, profile=None)
+        app._on_live_done("late")    # an answer nobody waits for starts nothing
+        self.assertEqual(app.pipeline.run.call_count, 1)
+
+    def test_the_cancel_key_reaches_a_command_waiting_on_its_live_answer(self):
+        """The global cancel, not only the tray's Stop, calls off a command
+        whose answer has not arrived."""
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])
+        app._cancel()
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        app._on_live_done("Book it.")
+        app.ask_pipeline.run.assert_not_called()
+
+    def test_a_command_waiting_on_its_live_answer_is_kept_as_one(self):
+        """Kept through its own pipeline, and named for what it was in the
+        note the user is told to read."""
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])
+        import io
+        heard = io.StringIO()
+        with mock.patch.object(dikte.ggml, "stop_all"), \
+                contextlib.redirect_stderr(heard):
+            app.shutdown()
+        app.ask_pipeline.keep_recording.assert_called_once_with("asked.wav")
+        self.assertIn("command", heard.getvalue())
 
     def test_a_quit_while_a_second_recording_runs_keeps_the_waiting_live_run(self):
         """A dictation spoken while the last waits on its answer must not

@@ -41,6 +41,29 @@ _paste_lock = threading.Lock()
 _keep_lock = threading.Lock()
 
 
+def _sweep_empty_claims():
+    """Remove the empty claims of runs that never finished moving.
+
+    Power lost between claiming a name and moving the recording into it
+    leaves an empty file where the kept ones are. An empty WAV is never a
+    recording - the header alone is more than nothing - and left standing
+    it pushes every later kept recording one name further out.
+    """
+    try:
+        for kept in cfg.RECORDINGS_DIR.glob("*.wav"):
+            parts = kept.stem.split("-")
+            if len(parts) not in (2, 3) or not all(part.isdigit() for part in parts) \
+                    or len(parts[0]) != 8 or len(parts[1]) != 6:
+                continue
+            if kept.stat().st_size == 0:
+                try:
+                    kept.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str)  # raw transcript, final text, warning
@@ -287,6 +310,7 @@ class Pipeline(QObject):
         lies, being the only copy of what was said."""
         try:
             cfg.make_private_dir(cfg.RECORDINGS_DIR)
+            _sweep_empty_claims()
             stamp = time.strftime("%Y%m%d-%H%M%S")
             with _keep_lock:
                 kept = cfg.RECORDINGS_DIR / f"{stamp}.wav"
@@ -315,9 +339,16 @@ class Pipeline(QObject):
                 except OSError:
                     pass
                 raise
-            # The recording is a conversation somebody had; kept means
-            # kept for the account, not for the whole machine.
-            cfg.restrict_to_owner(kept)
+            # Moved: the path is the answer from here, whatever happens to
+            # the lock on it. Kept means kept, and a lock that refuses is
+            # said rather than allowed to unreport the recording.
+            try:
+                # The recording is a conversation somebody had; kept means
+                # kept for the account, not for the whole machine.
+                cfg.restrict_to_owner(kept)
+            except OSError as exc:
+                print(f"dikte: could not lock the kept recording down: {exc}",
+                      file=sys.stderr)
             return str(kept)
         except OSError:
             return ""

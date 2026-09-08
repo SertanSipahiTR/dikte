@@ -681,9 +681,9 @@ class ApiTab(Tab):
 
         def work():
             try:
-                self._test_done.emit(provider, True, ask())
+                self._deliver(self._test_done, provider, True, ask())
             except api.ApiError as exc:
-                self._test_done.emit(provider, False, str(exc))
+                self._deliver(self._test_done, provider, False, str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -697,6 +697,9 @@ class ApiTab(Tab):
         where the transcript goes; the Meeting tab is told who that is,
         since the minutes follow the same choice."""
         provider = self.cleanup_provider.currentData() or "openrouter"
+        # Chosen now, so its own fetch answers aloud: the quiet marker was
+        # for the fetch at open, made while another provider was chosen.
+        self._quiet.discard(provider)
         self.cleanup_form.setRowVisible(self.cleanup_model_row,
                                         provider == "openrouter")
         self.cleanup_form.setRowVisible(self.cleanup_google_model_row,

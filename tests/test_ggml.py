@@ -730,6 +730,35 @@ class Servers(Local):
         self.assertFalse(server.running)
         self.assertEqual(server.base_url(), "")
 
+    def test_a_wish_left_by_a_load_that_failed_harms_no_later_start(self):
+        """Save asked for a stop during a load that then failed on its own:
+        the wish stood, and the next healthy start was killed for it - the
+        first local dictation after switching back failed once, quietly."""
+        real_timeout = ggml.STARTUP_TIMEOUT
+        self.patch_attr(ggml, "STARTUP_TIMEOUT", 0.5)
+        server = self.server(extra=["--healthy-after", "30"])
+        outcome = []
+
+        def load():
+            try:
+                outcome.append(server.serve())
+            except ggml.LocalError as exc:
+                outcome.append(exc)
+
+        loading = threading.Thread(target=load)
+        loading.start()
+        deadline = time.monotonic() + 5
+        while not server._starting.locked() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        server.stop(wait=False)
+        loading.join(timeout=10)
+        self.assertIsInstance(outcome[0], ggml.LocalError)
+        # The load failed on its own; the wish it leaves behind must not
+        # kill the next one.
+        self.patch_attr(ggml, "STARTUP_TIMEOUT", real_timeout)
+        server.configure(extra=[])
+        self.assertRegex(server.serve(), r"^http://127\.0\.0\.1:\d+/v1$")
+
     def test_a_stop_from_the_interface_does_not_wait_out_a_load(self):
         """Save while a model is being read in used to freeze the window for
         the length of the load: the stop waited for the start to finish

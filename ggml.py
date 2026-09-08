@@ -1026,6 +1026,12 @@ class Server:
         self._kill(proc, gently=True)
         if proc is not None:
             self._forget()
+        # Whatever was wished for while a load held the lock has been
+        # wished for: either this stopped the thing it meant, or the load
+        # it meant failed on its own. Left standing, the wish killed the
+        # next healthy start instead.
+        with self._lock:
+            self._stop_wanted = False
 
     # ---- servers a killed Dikte left behind -------------------------------
 
