@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import io
 import os
+import pathlib
 import signal
 import sys
 import tarfile
@@ -319,6 +320,34 @@ class InstallProgram(Local):
                 self.assertRaises(ggml.LocalError):
             ggml.install_program(ggml.WHISPER)
         self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
+
+    def test_a_working_copy_that_cannot_be_moved_aside_is_left_standing(self):
+        """A file held open in the working copy (the antivirus reading a
+        fresh binary, a server that would not die) used to have the copy
+        half deleted and the new one thrown away with it: nothing to run."""
+        path, _ = self.install(RELEASE_ASSET)
+        real = ggml.os.replace
+
+        def refusing(src, dst):
+            if str(dst).endswith(".old"):
+                raise PermissionError(5, "in use", str(src))
+            return real(src, dst)
+
+        with serving(self.release(RELEASE_ASSET), self.archive), \
+                mock.patch.object(ggml.os, "replace", side_effect=refusing), \
+                self.assertRaises(ggml.LocalError):
+            ggml.install_program(ggml.WHISPER)
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(path),
+                                                    RELEASE_LIBRARY)))
+        self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
+
+    def test_the_copy_moved_aside_is_gone_once_the_new_one_stands(self):
+        path, _ = self.install(RELEASE_ASSET)
+        self.install(RELEASE_ASSET)
+        parent = pathlib.Path(path).parent.parent
+        self.assertEqual([p.name for p in parent.iterdir() if p.name.endswith(".old")],
+                         [])
 
     def test_an_archive_without_the_binary_is_refused(self):
         empty = RELEASE_ARCHIVE({"README": b"nothing here"})
@@ -676,9 +705,39 @@ class Servers(Local):
         self.assertFalse(server.running)
         self.assertEqual(server.base_url(), "")
 
+    def test_a_stop_from_the_interface_does_not_wait_out_a_load(self):
+        """Save while a model is being read in used to freeze the window for
+        the length of the load: the stop waited for the start to finish
+        so it could kill what it started. Asked not to wait, it comes back
+        at once, and the load ends in a stop of its own."""
+        server = self.server(program=ggml.LLAMA, extra=["--healthy-after", "1.5"])
+        outcome = []
+
+        def load():
+            try:
+                outcome.append(server.serve())
+            except ggml.LocalError as exc:
+                outcome.append(exc)
+
+        loading = threading.Thread(target=load)
+        loading.start()
+        deadline = time.monotonic() + 5
+        while not server._starting.locked() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        started = time.monotonic()
+        server.stop(wait=False)
+        self.assertLess(time.monotonic() - started, 0.5)
+        loading.join(timeout=10)
+        self.assertFalse(server.running)
+        self.assertIsInstance(outcome[0], ggml.LocalError)
+
     def test_the_last_thing_it_printed_is_available(self):
         server = self.server()
         server.serve()
+        # The port answers before the line reaches the log file.
+        deadline = time.monotonic() + 3
+        while "listening" not in server.error() and time.monotonic() < deadline:
+            time.sleep(0.02)
         self.assertIn("listening", server.error())
 
     def gone_within(self, server, seconds):

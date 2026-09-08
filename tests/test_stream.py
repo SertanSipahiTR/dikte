@@ -11,12 +11,14 @@ import json
 import unittest
 from urllib.parse import parse_qs
 
-from PyQt6.QtCore import QElapsedTimer
+from PyQt6.QtCore import QElapsedTimer, QTimer
 from PyQt6.QtNetwork import QHostAddress
 from PyQt6.QtWebSockets import QWebSocketServer
 from PyQt6.QtWidgets import QApplication
 
 import stream
+
+_app = QApplication.instance() or QApplication([])
 
 CHUNK = bytes(range(256)) * 4   # 1024 bytes of "PCM", recognisable on the way back
 
@@ -85,7 +87,6 @@ class Live(unittest.TestCase):
         self.scribe = FakeScribe()
         self.addCleanup(self.scribe.close)
         self.live = stream.LiveTranscriber()
-        self.live.quiet_ms = 200
         self.live.finish_ms = 600
         self.partials, self.done, self.failures = [], [], []
         self.live.partial.connect(self.partials.append)
@@ -115,7 +116,10 @@ class Live(unittest.TestCase):
         self.assertEqual(query["model_id"], [stream.MODEL])
         self.assertEqual(query["audio_format"], ["pcm_16000"])
         self.assertEqual(query["language_code"], ["tr"])
-        self.assertEqual(query["commit_strategy"], ["vad"])
+        # Manual: one commit, at the stop, and one answer to wait for. The
+        # server's own pauses would commit as it went and leave the client
+        # guessing whether the last words were settled or still on the way.
+        self.assertEqual(query["commit_strategy"], ["manual"])
 
     def test_the_url_is_the_provider_s_with_the_socket_scheme(self):
         self.assertEqual(stream.realtime_url("https://api.elevenlabs.io/v1"),
@@ -168,24 +172,77 @@ class Live(unittest.TestCase):
         self.assertTrue(self.scribe.chunks[-1]["commit"])
         self.assertFalse(self.live.busy)
 
-    def test_a_finish_with_nothing_pending_does_not_wait_on_the_server(self):
-        """Everything said was committed already; a commit the server has
-        nothing to answer would otherwise hold the paste for the timeout."""
+    def test_a_finish_waits_for_the_commit_s_answer_however_slow(self):
+        """Words said after the last settled sentence have no partial of
+        their own yet when the stop comes; taking silence for "nothing
+        left" handed over a transcript with its last sentence missing."""
         def answer(fake, socket, message):
-            if not message.get("commit"):
+            if message.get("commit"):
+                QTimer.singleShot(350, lambda: fake.say(
+                    socket, {"message_type": "committed_transcript",
+                             "text": "And book it."}))
+            elif len(fake.chunks) == 1:
                 fake.say(socket, {"message_type": "committed_transcript",
                                   "text": "Hello."})
 
         self.scribe.on_message = answer
         self.start()
         self.live.feed(CHUNK)
-        self.assertTrue(spin(lambda: self.scribe.chunks))
-        clock = QElapsedTimer()
-        clock.start()
+        self.live.feed(CHUNK)
+        self.assertTrue(spin(lambda: len(self.scribe.chunks) == 2))
+        self.assertTrue(spin(lambda: self.partials))   # "Hello." has arrived
+        self.live.finish()
+        spin(lambda: False, timeout_ms=250)
+        self.assertEqual(self.done, [])
+        self.assertTrue(spin(lambda: self.done))
+        self.assertEqual(self.done, ["Hello. And book it."])
+
+    def test_a_commit_that_heard_no_speech_settles_what_there_was(self):
+        def answer(fake, socket, message):
+            if message.get("commit"):
+                fake.say(socket, {"message_type": "insufficient_audio_activity"})
+            else:
+                fake.say(socket, {"message_type": "committed_transcript",
+                                  "text": "Hello."})
+
+        self.scribe.on_message = answer
+        self.start()
+        self.live.feed(CHUNK)
+        self.assertTrue(spin(lambda: self.partials))
         self.live.finish()
         self.assertTrue(spin(lambda: self.done))
-        self.assertEqual(self.done, ["Hello."])
-        self.assertLess(clock.elapsed(), self.live.finish_ms)
+        self.assertEqual((self.done, self.failures), (["Hello."], []))
+
+    def test_every_error_the_server_can_send_is_a_failure(self):
+        for kind in ("auth_error", "quota_exceeded", "commit_throttled",
+                     "unaccepted_terms", "rate_limited", "queue_overflow",
+                     "resource_exhausted", "session_time_limit_exceeded",
+                     "invalid_request", "chunk_size_exceeded", "input_error",
+                     "transcriber_error", "error"):
+            with self.subTest(kind=kind):
+                before = len(self.failures)
+                self.scribe.on_message = lambda fake, socket, message, kind=kind: \
+                    fake.say(socket, {"message_type": kind, "error": "no"})
+                self.live.start("sk_x", "tr", self.scribe.url)
+                self.assertTrue(spin(lambda: len(self.scribe.sockets) > before))
+                self.live.feed(CHUNK)
+                self.assertTrue(spin(lambda: len(self.failures) > before), kind)
+                self.assertFalse(self.live.busy)
+
+    def test_a_socket_let_go_of_cannot_fail_the_one_after_it(self):
+        """The old socket's own disconnect arrives a moment after the new
+        one was opened; it is the old one's, and says nothing here."""
+        self.start()
+        self.live.cancel()
+        self.live.start("sk_x", "tr", self.scribe.url)
+        self.assertTrue(spin(lambda: len(self.scribe.sockets) == 2))
+        spin(lambda: False, timeout_ms=300)
+        self.assertEqual(self.failures, [])
+        self.scribe.on_message = lambda fake, socket, message: fake.say(
+            socket, {"message_type": "committed_transcript", "text": "Hi."})
+        self.live.finish()
+        self.assertTrue(spin(lambda: self.done))
+        self.assertEqual(self.done, ["Hi."])
 
     def test_a_finish_the_server_never_answers_is_a_failure(self):
         """Words were heard and not settled: better the recording, transcribed

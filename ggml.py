@@ -521,8 +521,17 @@ def install_program(program, tag="", on_progress=None, should_stop=None,
         for server in SERVERS:
             if server.program is program:
                 server.stop()
-        shutil.rmtree(into, ignore_errors=True)
+        # Aside rather than deleted: a file held open in the working copy
+        # (the antivirus reading a fresh binary, a server that would not
+        # die) left it half gone and the new copy thrown away with it,
+        # nothing left to run. A rename either happens whole or not at all,
+        # and not at all leaves the working copy standing.
+        old = into.with_name(tag + ".old")
+        shutil.rmtree(old, ignore_errors=True)
+        if into.exists():
+            os.replace(into, old)
         os.replace(staging, into)
+        shutil.rmtree(old, ignore_errors=True)
         binary.chmod(binary.stat().st_mode | 0o111)
         _install_record(program).write_text(
             json.dumps({"tag": tag, "binary": str(binary)}), encoding="utf-8")
@@ -694,6 +703,10 @@ class Server:
         # take a minute and which two threads must not both do.
         self._lock = threading.Lock()
         self._starting = threading.Lock()
+        # A stop asked for while a load held _starting: taken by the load
+        # itself once the model is in, rather than waited out by a caller
+        # on the interface thread.
+        self._stop_wanted = False
         self._proc = None
         self._port = 0
         self._log = ""
@@ -719,7 +732,7 @@ class Server:
                     self._settings[key] = value
             stale = self._proc is not None and self._key != self._settings_key()
         if stale:
-            self.stop()
+            self.stop(wait=False)
 
     def settings(self):
         with self._lock:
@@ -786,6 +799,13 @@ class Server:
                 # which is what the local cleanup does, would have it wiped
                 # here and spend the whole request unprotected.
                 self._used = time.monotonic()
+                wanted_dead, self._stop_wanted = self._stop_wanted, False
+            if wanted_dead:
+                # Asked for while the model was being read in, by a caller
+                # that could not wait: what it asked for, now that there is
+                # a process to stop.
+                self._stop_now()
+                raise LocalError(t("The model was stopped while it was being loaded."))
             threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
             return self.base_url()
 
@@ -963,12 +983,28 @@ class Server:
         except subprocess.TimeoutExpired:
             pass
 
-    def stop(self):
-        # Taking _starting means a stop cannot slide past a launch in
-        # flight: serve() finishes registering its child first, and the
-        # child is then killed here rather than surviving unowned.
-        with self._starting:
-            self._stop_now()
+    def stop(self, wait=True):
+        """Stop the server, and a launch in flight with it.
+
+        Taking _starting means a stop cannot slide past a launch: serve()
+        finishes registering its child first, and the child is then killed
+        here rather than surviving unowned. `wait=False` is for the
+        interface thread, which cannot stand still for the length of a
+        model load: a launch in flight is told to end itself once the
+        model is in, and the caller has its window back at once.
+        """
+        if wait:
+            with self._starting:
+                self._stop_now()
+            return
+        if self._starting.acquire(blocking=False):
+            try:
+                self._stop_now()
+            finally:
+                self._starting.release()
+            return
+        with self._lock:
+            self._stop_wanted = True
 
     def _stop_now(self):
         """stop() for a thread that already holds _starting."""

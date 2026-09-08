@@ -1006,6 +1006,48 @@ class LocalModels(DikteTest):
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.transcribe_model_row))
         self.assertTrue(window.api.stt_form.isRowVisible(window.api.local_whisper))
 
+    def test_a_list_arriving_after_the_window_closed_is_dropped(self):
+        """The lists are fetched at open on threads of their own; one that
+        answered after the window was gone reported into a dead tab and
+        took the process down with it."""
+        window = self.window(cfg.Config())
+        before = window.api.cleanup_model.count()
+        window.api.stop()
+        window.api._deliver(window.api._models_loaded, ["a/model"], "")
+        self.assertEqual(window.api.cleanup_model.count(), before)
+
+    def test_a_list_arriving_while_the_window_is_open_lands(self):
+        window = self.window(cfg.Config())
+        window.api._deliver(window.api._models_loaded, ["a/model", "b/model"], "")
+        self.assertEqual(window.api.cleanup_model.count(), 2)
+
+    def test_only_the_chosen_cleaner_s_fetch_writes_the_line_under_it(self):
+        """Three fetches at open shared one line and the last one to finish
+        had it: a stale Z.ai key's failure under a working OpenRouter box."""
+        window = self.window(self.config(cleanup_provider="openrouter",
+                                         openrouter_api_key="sk-or-k",
+                                         zai_api_key="zk"))
+        said = window.api.models_label.text()
+        window.api._on_zai_models_loaded([], "boom")
+        self.assertEqual(window.api.models_label.text(), said)
+        window.api._on_models_loaded(["a/model"], "")
+        self.assertIn("1", window.api.models_label.text())
+
+    def test_the_keep_audio_switch_names_where_they_are_kept(self):
+        window = self.window(cfg.Config())
+        self.assertIn(str(cfg.RECORDINGS_DIR), window.general.keep_audio.text())
+
+    def test_a_paste_key_that_would_press_nothing_is_not_kept_in_a_profile(self):
+        """"ctrl+" presses Ctrl and calls it a paste; the general setting
+        offers three keys from a list, and a profile is held to the same."""
+        window = self.window(cfg.Config())
+        window.profiles.add_row()
+        window.profiles.set_row(0, {"match": "wt", "paste_shortcut": "ctrl+"})
+        self.assertEqual(window.profiles.entered()["profiles"][0]["paste_shortcut"], "")
+        window.profiles.set_row(0, {"match": "wt", "paste_shortcut": "Ctrl+Shift+V"})
+        self.assertEqual(window.profiles.entered()["profiles"][0]["paste_shortcut"],
+                         "ctrl+shift+v")
+
     def test_the_live_switch_belongs_to_elevenlabs(self):
         window = self.window(self.config(transcribe_provider="openai"))
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))

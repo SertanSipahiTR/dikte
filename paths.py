@@ -49,8 +49,15 @@ def former(platform=None, home=None):
     if (platform or sys.platform) != "win32":
         return ()
     home = pathlib.Path(home) if home else pathlib.Path.home()
-    return (home / ".config" / "dikte", home / ".local" / "share" / "dikte",
-            home / ".cache" / "dikte")
+
+    def old(var, default):
+        # The code being replaced read the XDG variables; a user who had
+        # them set kept the files where they pointed.
+        named = os.environ.get(var)
+        return (pathlib.Path(named) if named else home / default) / "dikte"
+
+    return (old("XDG_CONFIG_HOME", ".config"), old("XDG_DATA_HOME", ".local/share"),
+            old("XDG_CACHE_HOME", ".cache"))
 
 
 def _move_into(old, new):

@@ -375,8 +375,9 @@ def _agy(text, conf, system_prompt, timeout, aborter=None):
     # one. On the command line rather than stdin: agy is a program of its own,
     # not npm's .cmd shim, so the body survives the trip.
     body = f"{system_prompt}\n\n---\n\n{_wrap(text)}"
+    arguments, stdin = assistant.agy_input(body)
     cmd = [
-        "agy", "-p", body,
+        "agy", *arguments,
         "--output-format", "text",       # the answer, and nothing around it
         # Left to itself agy picks up whichever project it was last in and works
         # in that project's directory rather than this one. A dictation belongs
@@ -396,7 +397,7 @@ def _agy(text, conf, system_prompt, timeout, aborter=None):
         # matters for the ones that do not, and for a model typed in by hand.
         cmd += ["--effort", effort]
 
-    answer = _output(cmd, timeout, "Antigravity", "")
+    answer = _output(cmd, timeout, "Antigravity", stdin)
     if not answer:
         raise CleanupError(t("{service} answered with nothing.",
                              service="Antigravity"))

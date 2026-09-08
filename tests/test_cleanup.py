@@ -11,6 +11,7 @@ import contextlib
 import os
 import re
 import subprocess
+import json
 import unittest
 from unittest import mock
 
@@ -427,6 +428,17 @@ class Antigravity(DikteTest):
     def test_no_thinking_setting_means_no_flag(self):
         _, cmd = self.run_cleanup(stdout="Book it.")
         self.assertNotIn("--effort", cmd)
+
+    def test_an_hour_of_meeting_travels_on_stdin_rather_than_the_command_line(self):
+        """Windows cuts a command line at 32,767 characters, and the minutes
+        hand the whole transcript over in one piece."""
+        _, cmd = self.run_cleanup(text="word " * 8000, stdout="Book it.")
+        self.assertNotIn("-p", cmd)
+        self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
+        self.assertFalse([arg for arg in cmd if len(arg) > 1000])
+        sent = json.loads(cmd.stdin.strip())
+        self.assertIn("<transcript-", sent["message"]["content"])
+        self.assertTrue(sent["message"]["content"].startswith("the rules"))
 
     def test_an_answer_of_nothing_is_a_failure_rather_than_an_empty_paste(self):
         with self.assertRaises(cleanup.CleanupError):

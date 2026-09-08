@@ -698,11 +698,12 @@ class WithoutAnInstance(DikteTest):
         with mock.patch.object(ipc, "send", return_value=reply), \
                 captured() as (out, _):
             cli.run(["status"])
-        self.assertIn("profile:   *teams*  (ms-teams.exe)", out.getvalue())
+        self.assertIn("application: ms-teams.exe  (profile: *teams*)", out.getvalue())
         reply.update({"application": "outlook.exe", "profile": ""})
         with mock.patch.object(ipc, "send", return_value=reply), \
                 captured() as (out, _):
             cli.run(["status"])
+        self.assertIn("application: outlook.exe", out.getvalue())
         self.assertNotIn("profile", out.getvalue())
 
     def test_the_answer_says_so_in_json_too(self):

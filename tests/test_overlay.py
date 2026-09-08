@@ -13,6 +13,8 @@ from PyQt6.QtWidgets import QApplication
 import overlay as overlay_module
 from overlay import Overlay
 
+_app = QApplication.instance() or QApplication([])
+
 
 class TheScreen(unittest.TestCase):
     def setUp(self):
@@ -71,6 +73,39 @@ class TheWordsSoFar(unittest.TestCase):
         ribbon.show_recording()
         self.assertEqual(ribbon.partial, "")
         self.assertEqual(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.dismiss()
+
+    def test_a_meeting_starts_with_nothing_held_and_nothing_heard(self):
+        """The pause bars and the line of words belong to the dictation
+        before it, and the meeting ribbon is in the same LIVE family."""
+        ribbon = Overlay()
+        ribbon.show_recording()
+        ribbon.set_paused(True)
+        ribbon.set_partial("book it")
+        ribbon.show_meeting()
+        self.assertFalse(ribbon.paused)
+        self.assertEqual(ribbon.partial, "")
+        self.assertEqual(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.dismiss()
+
+    def test_the_one_stacking_on_top_follows_the_ribbon_growing(self):
+        under = Overlay()
+        under.show_recording()
+        upper = Overlay(below=under)
+        upper.show_recording(asking=True)
+        under.set_partial("book it for Thursday")
+        upper._tick()
+        self.assertEqual(under.y() - (upper.y() + upper.height()), overlay_module.GAP)
+        under.dismiss()
+        upper.dismiss()
+
+    def test_the_waveform_keeps_its_place_when_the_line_appears(self):
+        ribbon = Overlay()
+        ribbon.show_recording()
+        middle = ribbon.middle()
+        ribbon.set_partial("book it")
+        self.assertEqual(ribbon.middle(), middle)
+        self.assertEqual(middle, overlay_module.HEIGHT / 2)
         ribbon.dismiss()
 
     def test_nothing_heard_yet_leaves_the_ribbon_as_it_was(self):

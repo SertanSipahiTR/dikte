@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
 )
 
 import focus
+import paste
 from i18n import t
 from settings_widgets import Tab
 
@@ -96,8 +97,12 @@ class ProfilesTab(Tab):
             item = self.table.item(index, column)
             return (item.text() if item else "").strip()
 
+        key = cell(2).lower()
         return {"match": cell(0), "language": cell(1).lower(),
-                "paste_shortcut": cell(2).lower(), "rules": cell(3)}
+                # Held to the same keys the general setting offers: a key
+                # that would press nothing is no key.
+                "paste_shortcut": key if paste.valid_shortcut(key) else "",
+                "rules": cell(3)}
 
     def _remove(self):
         rows = sorted({index.row() for index in self.table.selectedIndexes()},

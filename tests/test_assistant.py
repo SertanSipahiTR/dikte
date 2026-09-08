@@ -403,6 +403,16 @@ class SessionMissing(unittest.TestCase):
         self.assertEqual(assistant.last_line(None), "")
 
 
+class FinishingTheProgram(DikteTest):
+    def test_a_program_that_outlives_its_stream_is_ended_with_its_tree(self):
+        """The one place left that ended the shim alone."""
+        proc = FakeCli()
+        proc.wait = mock.Mock(side_effect=subprocess.TimeoutExpired("agent", 5))
+        with mock.patch.object(assistant, "kill_tree") as kill_tree:
+            assistant._finish(proc, "")
+        kill_tree.assert_called_once_with(proc)
+
+
 class Conclude(DikteTest):
     def found(self, **changes):
         row = {"answer": "", "warning": "", "session": "", "failure": ""}
@@ -855,6 +865,45 @@ class AskAgy(DikteTest):
                 {"event": "result", "result": {"status": "ERROR"}},
             ])
         self.assertIn("Antigravity", str(caught.exception))
+
+
+class AskAgyAtLength(DikteTest):
+    """Windows cuts a command line at 32,767 characters; a body longer
+    than agy's argument can carry travels on stdin, in the shape agy's
+    streaming input reads."""
+
+    def run_ask(self, prompt):
+        conf = self.config(assistant_provider="agy")
+        proc = FakeCli([{"event": "result",
+                         "result": {"status": "SUCCESS", "response": "done"}}])
+        with only_these_tools("agy"), not_restricting(), \
+                mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
+            assistant._ask_agy(prompt, conf, "", None, None)
+        return popen.call_args.args[0], proc.stdin.text
+
+    def test_a_long_command_travels_on_stdin_rather_than_the_command_line(self):
+        cmd, fed = self.run_ask("x" * 30000)
+        self.assertNotIn("-p", cmd)
+        self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
+        self.assertFalse([arg for arg in cmd if len(arg) > 1000])
+        sent = json.loads(fed.strip())
+        self.assertEqual(sent["event"], "user")
+        self.assertTrue(sent["message"]["content"].endswith("x" * 30000))
+
+    def test_a_short_command_still_rides_on_the_command_line(self):
+        cmd, fed = self.run_ask("book it")
+        self.assertIn("-p", cmd)
+        self.assertEqual(fed, "")
+
+    def test_the_reason_a_turn_failed_is_the_error_it_names(self):
+        conf = self.config(assistant_provider="agy")
+        proc = FakeCli([{"event": "result",
+                         "result": {"status": "ERROR", "error": "quota exhausted"}}])
+        with only_these_tools("agy"), not_restricting(), \
+                mock.patch.object(subprocess, "Popen", return_value=proc), \
+                self.assertRaises(assistant.AssistantError) as caught:
+            assistant._ask_agy("book it", conf, "", None, None)
+        self.assertIn("quota", str(caught.exception))
 
 
 class AgyModels(DikteTest):

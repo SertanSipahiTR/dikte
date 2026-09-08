@@ -278,6 +278,10 @@ class Dikte:
         # answer: (owner, wav_path, duration, rms_values, wants_paste, profile).
         self._live_on = False
         self._live_run = None
+        # Recordings that landed while that answer was awaited, in order:
+        # they take their turn behind it, or the second would be pasted
+        # before the first.
+        self._after_live = []
 
         self.recorder.level.connect(self._on_level)
         self.recorder.stopped.connect(self._on_recorded)
@@ -1183,6 +1187,11 @@ class Dikte:
         profile, self._profile = self._profile, None
         self.recorder.chunk_sink = None
         run = (owner, wav_path, duration, rms_values, wants_paste, profile)
+        if self._live_run is not None:
+            # An answer is still awaited for the run before this one, which
+            # goes first: this one waits its turn behind it.
+            self._after_live.append(run)
+            return
         if self._live_on:
             # The socket has the words already; its answer starts the run,
             # and its failure starts it the usual way.
@@ -1191,6 +1200,11 @@ class Dikte:
             self.live.finish()
             return
         self._start_run(*run)
+
+    def _release_after_live(self):
+        held, self._after_live = self._after_live, []
+        for run in held:
+            self._start_run(*run)
 
     def _start_run(self, owner, wav_path, duration, rms_values, wants_paste,
                    profile, **extra):
@@ -1213,6 +1227,7 @@ class Dikte:
         run, self._live_run = self._live_run, None
         if run:
             self._start_run(*run, text=text)
+        self._release_after_live()
 
     def _on_live_failed(self, message):
         # Mid-recording, the tap is turned off and the stop will go the usual
@@ -1225,6 +1240,7 @@ class Dikte:
         run, self._live_run = self._live_run, None
         if run:
             self._start_run(*run)
+        self._release_after_live()
 
     def _on_stage(self, message):
         # The corner belongs to the recording when one is on: the last run's
@@ -1245,11 +1261,15 @@ class Dikte:
                 t("Dikte: cleanup failed"), warning,
                 QSystemTrayIcon.MessageIcon.Warning, 10000,
             )
-        elif self.runs.state != RECORDING:
+        else:
             action = t("Pasted") if self.conf["auto_paste"] else t("Copied")
-            self.overlay.show_done(
-                t("{action}: {preview}", action=action, preview=_preview(text))
-            )
+            said = t("{action}: {preview}", action=action, preview=_preview(text))
+            if self.runs.state != RECORDING:
+                self.overlay.show_done(said)
+            else:
+                # The corner is the recording's; the tray says it instead.
+                self.tray.showMessage("Dikte", said,
+                                      QSystemTrayIcon.MessageIcon.Information, 3000)
         self.runs.ended(DICTATION, {"ok": True, "text": text, "raw": _raw,
                                     "warning": warning})
 
@@ -1357,12 +1377,14 @@ class Dikte:
             if self.conf["local_preload"] and self.conf.local_whisper_ready():
                 wanted.append((ggml.whisper, "whisper"))
         else:
-            ggml.whisper.stop()      # give the memory back when it is not in use
+            # The memory back when it is not in use; without waiting out a
+            # load in flight, since this is the interface's thread.
+            ggml.whisper.stop(wait=False)
         if self.conf.uses_local_llm():
             if self.conf["local_llm_preload"] and self.conf.local_llm_ready():
                 wanted.append((ggml.llm, "llama"))
         else:
-            ggml.llm.stop()
+            ggml.llm.stop(wait=False)
 
         def warm():
             for server, name in wanted:
@@ -1406,6 +1428,16 @@ class Dikte:
             self._drop_live()
             self.recorder.cancel()
         elif runs.state == BUSY or runs.ask_state == BUSY:
+            # A run whose live answer is still awaited will not happen: its
+            # recording is kept, where the File tab can try again from it.
+            waiting, self._live_run = self._live_run, None
+            held, self._after_live = self._after_live, []
+            if waiting is not None:
+                self.live.cancel()
+            for run in ([waiting] if waiting else []) + held:
+                kept = self.pipeline.keep_recording(run[1])
+                print(f"dikte: a dictation was not finished before quitting; "
+                      f"the recording is kept: {kept or run[1]}", file=sys.stderr)
             # A stop has been asked for and its finishing is still running on
             # the daemon thread: the WAV it is writing is the dictation, and
             # the loop the announcement of it was queued for is about to be
@@ -1437,7 +1469,27 @@ def _clock(seconds):
             else f"{minutes}:{secs:02d}")
 
 
+def log_when_windowed():
+    """A windowed build has no console: sys.stderr is None, and every note
+    the program makes, a migration that could not move the settings, a
+    meeting whose failure could not be written down, went nowhere. They go
+    to a file in the data directory instead, kept to a size."""
+    if sys.stderr is not None:
+        return
+    try:
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log = cfg.DATA_DIR / "dikte.log"
+        mode = "w" if log.exists() and log.stat().st_size > 1_000_000 else "a"
+        handle = open(log, mode, encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        return
+    sys.stderr = handle
+    if sys.stdout is None:
+        sys.stdout = handle
+
+
 def main():
+    log_when_windowed()
     # A build carries its own ffmpeg: in front of PATH before anything looks
     # for one.
     spawn.add_bundled_tools()

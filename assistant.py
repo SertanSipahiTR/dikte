@@ -517,6 +517,21 @@ def _codex_label(item):
 
 # --- Antigravity ----------------------------------------------------------
 
+# Windows cuts a command line at 32,767 characters, and a native program
+# takes the body there fine below that. Above it, an hour of meeting for the
+# minutes, the body goes on stdin, in the shape agy's streaming input reads.
+AGY_ARGUMENT_LIMIT = 24000
+
+
+def agy_input(body):
+    """(arguments, stdin) that hand `body` to agy: on the command line when
+    it fits there, on stdin as one streaming-input event when it does not."""
+    if len(body) <= AGY_ARGUMENT_LIMIT:
+        return ["-p", body], ""
+    event = {"event": "user", "message": {"content": body}}
+    return ["--input-format", "stream-json"], json.dumps(event) + "\n"
+
+
 def _ask_agy(prompt, conf, session, on_stage, should_stop):
     # Antigravity takes no system prompt of its own either, so the instruction
     # rides in front of the command, kept apart from it so the two are not read
@@ -526,8 +541,9 @@ def _ask_agy(prompt, conf, session, on_stage, should_stop):
     # permission mode or the disallowed tools: agy has no flag for either, and
     # what it may do without asking is whatever its own allow-rules say.
     body = f"{conf.assistant_prompt()}\n\n---\n\n{prompt}"
+    arguments, stdin = agy_input(body)
     cmd = [
-        "agy", "-p", body,
+        "agy", *arguments,
         "--output-format", "stream-json",
         # agy stops after five minutes unless it is told otherwise, which is
         # shorter than the timeout this setting offers.
@@ -565,10 +581,12 @@ def _ask_agy(prompt, conf, session, on_stage, should_stop):
             if result.get("status") == "SUCCESS":
                 found["answer"] = answer
             else:
-                found["failure"] = answer or t("{service} ended with an error.",
-                                               service="Antigravity")
+                # The reason, where agy names one, before whatever it wrote.
+                found["failure"] = (str(result.get("error") or "") or answer
+                                    or t("{service} ended with an error.",
+                                         service="Antigravity"))
 
-    code, stderr = _stream(cmd, conf, on_event, should_stop, "")
+    code, stderr = _stream(cmd, conf, on_event, should_stop, stdin)
     return _conclude(found, code, stderr, session, "Antigravity")
 
 
@@ -826,7 +844,7 @@ def _finish(proc, stderr=None):
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        kill_tree(proc)
     for stream in (proc.stdout, proc.stderr):
         try:
             stream.close()

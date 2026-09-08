@@ -547,7 +547,7 @@ class TheProbeRunsOffTheInterfaceThread(DikteTest):
             self.let_it_answer(answered, made)
             app.meeting_recorder.start.assert_called_once()
         self.assertEqual(replies, [], "answered before the meeting had ended")
-        self.assertEqual(app.runs.waiters, {dikte.MEETING: [replies.append]})
+        self.assertEqual(app.runs.waiters, {(dikte.MEETING, 0): [replies.append]})
 
     def test_a_request_that_does_not_wait_is_told_the_start_is_under_way(self):
         app = self.instance()
@@ -788,6 +788,15 @@ class AQueueOfDictations(DikteTest):
         self.assertEqual(app.runs.state, dikte.RECORDING)
         self.assertEqual(app.recorder.start.call_count, 2)
 
+    def test_the_last_run_s_result_reaches_the_tray_while_the_recording_goes_on(self):
+        """Pasted with no word of it otherwise: the corner is the recording's."""
+        app = self.instance()
+        self.landed(app)
+        app.toggle()
+        app._on_finished("raw", "The first sentence.", "")
+        self.assertTrue(app.tray.showMessage.called)
+        self.assertIn("The first sentence.", app.tray.showMessage.call_args.args[1])
+
     def test_the_last_run_s_progress_and_result_leave_the_recording_alone(self):
         app = self.instance()
         self.landed(app)
@@ -928,6 +937,34 @@ class TranscribingAsItIsSpoken(DikteTest):
         app.ask_pipeline.run.assert_called_once_with(
             "asked.wav", 3.0, [], ask=True, paste=None, profile=None, text="Book it.")
 
+    def test_a_dictation_spoken_while_the_last_awaits_its_answer_keeps_its_turn(self):
+        """The first run waits on the socket; the second, spoken meanwhile,
+        went the usual way and reached the pipeline first, so it was pasted
+        before the one said before it."""
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("first.wav", 2.0, [0.1])
+        app.live.busy = True                   # still answering for the first
+        app.start()
+        app.stop()
+        app._on_recorded("second.wav", 1.0, [0.1])
+        self.assertFalse(app.pipeline.run.called)
+        app._on_live_done("Book it.")
+        self.assertEqual([call.args[0] for call in app.pipeline.run.call_args_list],
+                         ["first.wav", "second.wav"])
+        self.assertEqual(app.pipeline.run.call_args_list[0].kwargs["text"], "Book it.")
+        self.assertNotIn("text", app.pipeline.run.call_args_list[1].kwargs)
+
+    def test_a_quit_while_the_answer_is_awaited_keeps_the_recording(self):
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        app.shutdown()
+        app.live.cancel.assert_called()
+        app.pipeline.keep_recording.assert_called_once_with("said.wav")
+
     def test_a_cancel_closes_the_socket(self):
         app = self.instance()
         app.start()
@@ -963,6 +1000,27 @@ class TranscribingAsItIsSpoken(DikteTest):
         app.start()
         self.assertFalse(app.live.start.called)
         self.assertIsNone(app.recorder.chunk_sink)
+
+
+class RunningWithoutAConsole(DikteTest):
+    """A windowed build has no stderr at all: every note the program makes,
+    a migration that could not move the settings, a meeting whose failure
+    could not be written down, went nowhere. They go to a log file instead."""
+
+    def test_what_is_said_on_stderr_lands_in_a_log(self):
+        with mock.patch.object(dikte.sys, "stderr", None), \
+                mock.patch.object(dikte.sys, "stdout", None):
+            dikte.log_when_windowed()
+            print("dikte: something went wrong", file=dikte.sys.stderr)
+            dikte.sys.stderr.flush()
+        log = cfg.DATA_DIR / "dikte.log"
+        self.assertIn("something went wrong", log.read_text(encoding="utf-8"))
+
+    def test_with_a_console_nothing_changes(self):
+        before = dikte.sys.stderr
+        dikte.log_when_windowed()
+        self.assertIs(dikte.sys.stderr, before)
+        self.assertFalse((cfg.DATA_DIR / "dikte.log").exists())
 
 
 class TheIndicatorsSettings(DikteTest):
@@ -1287,7 +1345,7 @@ class StoppingTheMinutes(DikteTest):
         settled by the stop itself rather than waited on."""
         app = self.instance(dikte.M_WORKING)
         waiter = mock.Mock()
-        app.runs.waiters[dikte.MEETING] = [waiter]
+        app.runs.waiters[(dikte.MEETING, 0)] = [waiter]
         app.handle({"cmd": "meeting-work-cancel"}, lambda *_: None)
         app.meetings.stop.assert_called_once_with()
         self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
@@ -1311,7 +1369,7 @@ class TheLateAnswerOfAStoppedRun(DikteTest):
         app.runs.meeting_state = state
         app.runs.working_base = working_base if state == dikte.M_WORKING else ""
         self.told = []
-        app.runs.waiters[dikte.MEETING] = [self.told.append]
+        app.runs.waiters[(dikte.MEETING, 0)] = [self.told.append]
         return app
 
     def test_a_finished_from_another_run_ends_nothing(self):
@@ -1490,8 +1548,8 @@ class ErrorsOfTheOtherMachines(DikteTest):
         app.runs.state = dikte.BUSY
         app.runs.meeting_state = dikte.M_RECORDING
         self.dictation_told, self.meeting_told = [], []
-        app.runs.waiters = {dikte.DICTATION: [self.dictation_told.append],
-                            dikte.MEETING: [self.meeting_told.append]}
+        app.runs.waiters = {(dikte.DICTATION, 0): [self.dictation_told.append],
+                            (dikte.MEETING, 0): [self.meeting_told.append]}
         app.overlay.state = "meeting"
         return app
 
@@ -1811,7 +1869,7 @@ class AWaiterWhoseTerminalHungUp(DikteTest):
         gone = QLocalSocket()
         heard = []
         runs = RunState()
-        runs.waiters[DICTATION] = [dikte.replier(gone), heard.append]
+        runs.waiters[(DICTATION, 0)] = [dikte.replier(gone), heard.append]
         sip.delete(gone)
         runs.settle(DICTATION, {"ok": True, "state": "idle"})
         self.assertEqual(heard, [{"ok": True, "state": "idle"}])

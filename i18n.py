@@ -257,6 +257,8 @@ TR = {
         "temizlik kalır. Kayıt yine tutulur ve soket ne zaman aksarsa her "
         "zamanki yoldan çevrilir. Diğerleri gibi ses saati üzerinden "
         "faturalanır; planına bak.",
+    "The model was stopped while it was being loaded.":
+        "Model yüklenirken durduruldu.",
     "The live transcription was not running.":
         "Canlı transkripsiyon çalışmıyordu.",
     "The live transcription could not connect: {error}":
@@ -298,8 +300,7 @@ TR = {
     "Skip silent recordings (don't call the API)":
         "Sessiz kayıtları atla (API'ye gönderme)",
     "Silence threshold": "Sessizlik eşiği",
-    "Keep audio files (~/.local/share/dikte/recordings)":
-        "Ses kayıtlarını sakla (~/.local/share/dikte/recordings)",
+    "Keep audio files ({path})": "Ses kayıtlarını sakla ({path})",
 
     # --- settings: api --------------------------------------------------
     "Keys": "Anahtarlar",

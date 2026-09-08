@@ -34,6 +34,21 @@ class PasteError(Exception):
     pass
 
 
+# The keys that press nothing on their own.
+MODIFIERS = frozenset(("ctrl", "control", "shift", "alt", "super", "meta"))
+
+
+def valid_shortcut(shortcut):
+    """Whether a shortcut presses a key at all: every part one we know, and
+    at least one of them not a modifier. "ctrl+" would press Ctrl and call
+    it a paste."""
+    try:
+        keys = _keys(shortcut)
+    except PasteError:
+        return False
+    return any(key not in MODIFIERS for key in keys)
+
+
 def _keys(shortcut):
     """'Ctrl+V' -> ['ctrl', 'v'], every one of them a key we know."""
     parts = [key.strip().lower() for key in str(shortcut).split("+") if key.strip()]

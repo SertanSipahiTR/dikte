@@ -50,6 +50,7 @@ class Overlay(QWidget):
         self.dismissable = dismissable
         self.muted = False
         self._stacked = False
+        self._below_height = 0   # how tall the one underneath was when this one was placed
         self.state = "idle"
         self.message = ""
         self.levels = [0.0] * BARS
@@ -109,6 +110,10 @@ class Overlay(QWidget):
         self.state = "meeting"
         self.message = ""
         self.seconds = 0.0
+        # The pause bars and the line of words belong to the dictation
+        # before it; a meeting starts with neither.
+        self.paused = False
+        self.partial = ""
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS
         self._hide_timer.stop()
@@ -258,9 +263,10 @@ class Overlay(QWidget):
         left = "left" in self.corner
         top = "top" in self.corner
         self._stacked = self.below is not None and self.below.showing
+        self._below_height = self.below.height() if self._stacked else 0
         # Stack away from the edge the corner sits on, so the pair grows into the
         # screen rather than off it.
-        step = (self.below.height() + GAP) if self._stacked else 0
+        step = (self._below_height + GAP) if self._stacked else 0
         x = area.left() + MARGIN if left else area.right() - self.width() - MARGIN
         y = (area.top() + MARGIN + step if top
              else area.bottom() - self.height() - MARGIN - step)
@@ -270,7 +276,10 @@ class Overlay(QWidget):
         self._phase += 0.12
         # The one underneath can come and go while this one is up; drop back to
         # the corner when it does rather than leaving a gap where it was.
-        if self.below is not None and self.below.showing != self._stacked:
+        if self.below is not None and (
+                self.below.showing != self._stacked
+                or (self._stacked and self.below.height() != self._below_height)):
+            # ...or grows a line of words under its waveform.
             self._reposition()
         if self.state in LIVE:
             # keep the ribbon moving even through a pause in speech
@@ -313,8 +322,14 @@ class Overlay(QWidget):
             if self._can_dismiss:
                 self._draw_dismiss(painter)
 
+    def middle(self):
+        """The line the pulse, the waveform and the clock sit on: the middle
+        of the ribbon's own band, whether or not a line of words has been
+        added under it, so nothing jumps when the line comes and goes."""
+        return HEIGHT / 2
+
     def _draw_indicator(self, painter, accent):
-        cx, cy = 26.0, self.height() / 2
+        cx, cy = 26.0, self.middle()
         painter.setPen(Qt.PenStyle.NoPen)
         if self.state in LIVE and self.paused:
             painter.setBrush(accent)
@@ -380,7 +395,7 @@ class Overlay(QWidget):
             self._draw_dual_waveform(painter)
             return
         left, bar_w, step = self._bars()
-        mid = self.height() / 2
+        mid = self.middle()
         painter.setPen(Qt.PenStyle.NoPen)
         for i, level in enumerate(self.levels):
             shaped = min(1.0, level ** 0.55)
@@ -397,7 +412,7 @@ class Overlay(QWidget):
         properly: one silent half means that side is not reaching the recording.
         """
         left, bar_w, step = self._bars()
-        mid = self.height() / 2
+        mid = self.middle()
         painter.setPen(Qt.PenStyle.NoPen)
         for i, (mine, theirs) in enumerate(zip(self.levels, self.levels2)):
             x = left + i * step
@@ -434,7 +449,7 @@ class Overlay(QWidget):
         text = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
         width = 62 if hours else 44
         painter.drawText(
-            QRectF(self.width() - width - 12, 0, width, self.height()),
+            QRectF(self.width() - width - 12, 0, width, HEIGHT),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
             text,
         )

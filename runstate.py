@@ -61,6 +61,12 @@ class RunState:
         # Which recording is the current one, so a timer set for the run
         # that started it cannot stop the one that came after.
         self.run_id = 0
+        # The run each owner is on, by that number, and the dictations
+        # recorded and not yet finished, oldest first: a request waits on
+        # the run it started or stopped, and is answered by that run and
+        # no other, now that dictations queue and end in their own time.
+        self.current = {}
+        self.queued = []
         # Whether a microphone probe is out answering for a meeting start,
         # so a second start behind it cannot put a second probe - or a
         # second recorder - on the same microphone.
@@ -125,6 +131,7 @@ class RunState:
             return False
         self.recorder_owner = owner
         self.run_id += 1
+        self.current[owner] = self.run_id
         if not begin():
             # A missing program has said so through recorder_failed(),
             # which already put the owner back; a stop still finishing
@@ -156,6 +163,7 @@ class RunState:
         owner, self.recorder_owner = self.recorder_owner, None
         if owner == DICTATION:
             self.transcripts_pending += 1
+            self.queued.append(self.current.get(DICTATION, 0))
         return owner, self.paste_override.pop(owner, None)
 
     def recorder_failed(self):
@@ -167,21 +175,23 @@ class RunState:
     def ended(self, owner, payload):
         """The run is over, well or badly, and whoever waited is told.
 
-        A dictation is one of a queue: the state follows the queue down,
-        never over a recording in progress, and the waiting is answered
-        once the queue is empty.
+        A dictation is one of a queue, finished oldest first: the state
+        follows the queue down, never over a recording in progress or
+        one whose audio is still on its way, and whoever waited on this
+        run is told, whatever else is still in the queue.
         """
         if owner != DICTATION:
             self._move(owner, IDLE)
             self.settle(owner, payload)
             return
+        run = self.queued.pop(0) if self.queued else self.current.get(DICTATION, 0)
         self.transcripts_pending = max(0, self.transcripts_pending - 1)
         if self.state != RECORDING:
-            target = BUSY if self.transcripts_pending else IDLE
+            target = (BUSY if self.transcripts_pending
+                      or self.recorder_owner == DICTATION else IDLE)
             if self.state != target:
                 self._move(DICTATION, target)
-        if not self.transcripts_pending:
-            self.settle(DICTATION, payload)
+        self.settle(DICTATION, payload, run)
 
     def cancel(self):
         """Throw away whichever recording is running: whose it was, or
@@ -302,9 +312,12 @@ class RunState:
             reply({"ok": False, "state": after,
                    "error": f"nothing was started; {kind} is {after}"})
         else:
-            self.waiters.setdefault(kind, []).append(reply)
+            self.waiters.setdefault((kind, self.current.get(kind, 0)), []).append(reply)
 
-    def settle(self, kind, payload):
-        """Tell whoever was waiting on this run how it ended."""
-        for reply in self.waiters.pop(kind, []):
+    def settle(self, kind, payload, run=None):
+        """Tell whoever was waiting on this run how it ended: the run named,
+        or the one its kind is on now."""
+        if run is None:
+            run = self.current.get(kind, 0)
+        for reply in self.waiters.pop((kind, run), []):
             reply(payload)

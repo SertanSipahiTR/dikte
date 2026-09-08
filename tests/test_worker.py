@@ -171,6 +171,28 @@ class Chain(DikteTest):
         self.assertTrue(instruction.startswith(self.conf.cleanup_prompt()))
         self.assertTrue(instruction.endswith("Keep it informal."))
 
+    def test_a_profile_s_paste_key_that_would_press_nothing_is_not_used(self):
+        run = self.run_chain(profile={"match": "wt", "paste_shortcut": "nonsense"})
+        run["press"].assert_called_once_with(self.conf["paste_shortcut"])
+        self.assertEqual(run["failures"], [])
+
+    def test_a_live_transcript_is_not_second_guessed_by_the_silence_check(self):
+        """The socket heard words; the local level meter's opinion of the
+        room is the weaker evidence."""
+        run = self.run_chain(text="book it", rms=[0.0005] * 60)
+        self.assertEqual(run["failures"], [])
+        self.assertEqual(run["done"][0][0], "book it")
+
+    def test_a_kept_recording_never_writes_over_the_last_one(self):
+        """Two dictations can fail in the same second now that they queue."""
+        pipeline = worker.Pipeline(self.conf)
+        first = make_wav(self.path("one.wav"), speech(0.5))
+        second = make_wav(self.path("two.wav"), speech(0.5))
+        with mock.patch.object(worker.time, "strftime", return_value="20260908-101010"):
+            kept = [pipeline._keep(first), pipeline._keep(second)]
+        self.assertNotEqual(kept[0], kept[1])
+        self.assertTrue(all(os.path.exists(path) for path in kept))
+
     def test_a_profile_s_paste_key_is_the_one_pressed(self):
         run = self.run_chain(profile={"match": "wt", "paste_shortcut": "ctrl+shift+v"})
         run["press"].assert_called_once_with("ctrl+shift+v")

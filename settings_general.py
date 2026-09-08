@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
 )
 
 import audio
+import config as cfg
 from i18n import t
 from settings_widgets import LANGUAGES, Tab, select_data, select_device
 
@@ -107,7 +108,8 @@ class GeneralTab(Tab):
         )
         form.addRow("", self.filter_hallucinations)
 
-        self.keep_audio = QCheckBox(t("Keep audio files (~/.local/share/dikte/recordings)"))
+        self.keep_audio = QCheckBox(t("Keep audio files ({path})",
+                                      path=str(cfg.RECORDINGS_DIR)))
         form.addRow("", self.keep_audio)
 
     def load(self):

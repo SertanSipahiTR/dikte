@@ -764,9 +764,11 @@ def cmd_status(opts):
         + (f"  {reply['meeting_message']}" if reply.get("meeting_message") else ""),
         f"listener:  {'on' if reply.get('listener') else 'off'}",
     ]
-    if reply.get("profile"):
-        lines.insert(1, f"profile:   {reply['profile']}  "
-                        f"({reply.get('application', '')})")
+    if reply.get("application"):
+        which = f"application: {reply['application']}"
+        if reply.get("profile"):
+            which += f"  (profile: {reply['profile']})"
+        lines.insert(1, which)
     return out(opts, reply, "\n".join(lines))
 
 

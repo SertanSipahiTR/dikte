@@ -111,8 +111,15 @@ class Pipeline(QObject):
         language = (str(profile.get("language") or "").strip().lower()
                     or conf["language"])
         rules = str(profile.get("rules") or "").strip()
-        paste_shortcut = (str(profile.get("paste_shortcut") or "").strip()
-                          or conf["paste_shortcut"])
+        paste_shortcut = str(profile.get("paste_shortcut") or "").strip()
+        if paste_shortcut and not paste.valid_shortcut(paste_shortcut):
+            # A key that would press nothing, or press Ctrl and call it a
+            # paste: the general one, and a line about it.
+            print(f"dikte: the profile's paste key {paste_shortcut!r} presses "
+                  f"nothing; using the general one", file=sys.stderr)
+            paste_shortcut = ""
+        paste_shortcut = paste_shortcut or conf["paste_shortcut"]
+        live = (text or "").strip()
         started = time.monotonic()
         raw = ""
         # Whether the text reached the history. Until it has, the recording
@@ -120,8 +127,10 @@ class Pipeline(QObject):
         recorded = False
 
         # Room tone only: don't spend an API call, and don't invite a
-        # hallucinated sentence back.
-        if conf["skip_silent"]:
+        # hallucinated sentence back. Not over a transcript that arrived
+        # while the words were spoken: the socket heard words, and the
+        # level meter's opinion of the room is the weaker evidence.
+        if conf["skip_silent"] and not live:
             stats = vad.analyse(rms_values, CHUNK_SECONDS, conf["speech_margin_db"])
             if vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
                              conf["min_voiced_seconds"]):
@@ -132,7 +141,6 @@ class Pipeline(QObject):
                 return
 
         try:
-            live = (text or "").strip()
             if live:
                 raw, model = live, stream.MODEL
             else:
@@ -267,7 +275,14 @@ class Pipeline(QObject):
         """Move the recording in with the kept ones: its new path, or ""."""
         try:
             cfg.make_private_dir(cfg.RECORDINGS_DIR)
-            kept = cfg.RECORDINGS_DIR / (time.strftime("%Y%m%d-%H%M%S") + ".wav")
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            kept = cfg.RECORDINGS_DIR / f"{stamp}.wav"
+            # Two dictations can end in the same second now that they queue,
+            # and a move writes over what is there.
+            number = 1
+            while kept.exists():
+                number += 1
+                kept = cfg.RECORDINGS_DIR / f"{stamp}-{number}.wav"
             shutil.move(wav_path, kept)
             # The recording is a conversation somebody had; kept means
             # kept for the account, not for the whole machine.
@@ -275,6 +290,10 @@ class Pipeline(QObject):
             return str(kept)
         except OSError:
             return ""
+
+    def keep_recording(self, wav_path):
+        """Keep a recording whose run will not happen: its new path, or ""."""
+        return self._keep(wav_path)
 
     def _discard(self, wav_path):
         if not os.path.exists(wav_path):

@@ -26,6 +26,16 @@ from i18n import t
 
 MODEL = "scribe_v2_realtime"
 RATE = 16000
+# Every way the server says no, as it names them. Anything else it sends
+# that is not a transcript is left alone: a warning, a kind added since.
+FAILURES = frozenset((
+    "error", "auth_error", "input_error", "transcriber_error", "quota_exceeded",
+    "commit_throttled", "unaccepted_terms", "rate_limited", "queue_overflow",
+    "resource_exhausted", "session_time_limit_exceeded", "invalid_request",
+    "chunk_size_exceeded",
+))
+# The answer to a commit that heard no speech: nothing more to add.
+EMPTY_COMMIT = "insufficient_audio_activity"
 # The commit rides on a chunk of audio. With the recording over there is
 # none left to ride on, so it goes on this much silence: ten milliseconds.
 SILENCE = bytes(RATE * 2 // 100)
@@ -57,10 +67,11 @@ class LiveTranscriber(QObject):
     # which is the only one the socket may be spoken to from.
     _fed = pyqtSignal(bytes)
 
-    # How long a commit the server does not answer is waited on before
-    # everything heard is taken as settled, and how long before a sentence
-    # still hanging is given up on and the recording transcribed instead.
-    quiet_ms = 1000
+    # How long the answer to the commit is waited for before the run is
+    # given up on and the recording transcribed instead. Never shorter, and
+    # never taken as settled by silence: words said since the last settled
+    # sentence have no partial of their own yet when the stop comes, and a
+    # transcript without its last sentence is worse than a slow one.
     finish_ms = 5000
 
     def __init__(self, parent=None):
@@ -73,22 +84,27 @@ class LiveTranscriber(QObject):
         self._pending = ""
         self._finishing = False
         self._fed.connect(self._send)
-        self._quiet = QTimer(self)
-        self._quiet.setSingleShot(True)
-        self._quiet.timeout.connect(self._settle)
         self._deadline = QTimer(self)
         self._deadline.setSingleShot(True)
         self._deadline.timeout.connect(self._give_up)
 
     def start(self, api_key, language, base_url):
         self.cancel()
+        # Manual: one commit, at the stop, and one answer to wait for. The
+        # server's own pauses would settle sentences as it went and leave
+        # this side guessing whether the last words were settled or still
+        # on their way.
         query = {"model_id": MODEL, "audio_format": "pcm_16000",
-                 "commit_strategy": "vad"}
+                 "commit_strategy": "manual"}
         if language and language != "auto":
             query["language_code"] = language
         request = QNetworkRequest(QUrl(realtime_url(base_url) + "?" + urlencode(query)))
         request.setRawHeader(b"xi-api-key", api_key.encode("utf-8"))
         socket = QWebSocket("", QWebSocketProtocol.Version.VersionLatest, self)
+        # Bound methods rather than lambdas: a lambda holding a socket that
+        # deleteLater() has since taken went down with the process when a
+        # late signal reached it. Each slot asks Qt which socket is speaking,
+        # and a socket let go of a moment ago is not this one.
         socket.connected.connect(self._on_connected)
         socket.textMessageReceived.connect(self._on_message)
         socket.disconnected.connect(self._on_disconnected)
@@ -138,10 +154,9 @@ class LiveTranscriber(QObject):
 
     def _commit(self):
         self._send(SILENCE, commit=True)
-        self._quiet.start(self.quiet_ms)
 
     def _on_connected(self):
-        if not self.busy:
+        if not self.busy or self.sender() is not self._socket:
             return
         self._open = True
         queued, self._queue = self._queue, []
@@ -151,7 +166,7 @@ class LiveTranscriber(QObject):
             self._commit()
 
     def _on_message(self, text):
-        if not self.busy:
+        if not self.busy or self.sender() is not self._socket:
             return
         try:
             message = json.loads(text)
@@ -171,11 +186,14 @@ class LiveTranscriber(QObject):
             self.partial.emit(self._heard())
             if self._finishing:
                 self._finished()
-        elif kind == "error" or kind.endswith("_error"):
+        elif kind == EMPTY_COMMIT:
+            if self._finishing:
+                self._finished()
+        elif kind in FAILURES:
             self._fail(str(message.get("error") or message.get("message") or kind))
 
     def _on_disconnected(self):
-        if not self.busy:
+        if not self.busy or self.sender() is not self._socket:
             return
         if self._open:
             self._fail(t("The live transcription connection dropped."))
@@ -187,21 +205,14 @@ class LiveTranscriber(QObject):
                          error=self._socket.errorString() if self._socket else ""))
 
     def _on_error(self, _code):
-        if self.busy and self._socket is not None:
-            self._fail(t("Live transcription: {error}",
-                         error=self._socket.errorString()))
+        socket = self.sender()
+        if self.busy and socket is self._socket:
+            self._fail(t("Live transcription: {error}", error=socket.errorString()))
 
     # ---- the answer ---------------------------------------------------------
 
     def _heard(self):
         return " ".join(x for x in self._committed + [self._pending] if x)
-
-    def _settle(self):
-        # The commit went a moment unanswered. With nothing heard and left
-        # unsettled, everything said was committed already and the server
-        # has nothing to add.
-        if self._finishing and not self._pending:
-            self._finished()
 
     def _give_up(self):
         if self._finishing:
@@ -220,11 +231,17 @@ class LiveTranscriber(QObject):
     def _close(self):
         self.busy = False
         self._finishing = False
-        self._quiet.stop()
         self._deadline.stop()
         socket, self._socket = self._socket, None
         self._open = False
         self._queue = []
         if socket is not None:
+            # Nothing more from it, whatever its closing still has to say.
+            for signal in (socket.connected, socket.textMessageReceived,
+                           socket.disconnected, socket.errorOccurred):
+                try:
+                    signal.disconnect()
+                except TypeError:
+                    pass
             socket.close()
             socket.deleteLater()

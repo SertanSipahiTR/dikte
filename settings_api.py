@@ -312,6 +312,12 @@ class ApiTab(Tab):
         self._google_models_loaded.connect(self._on_google_models_loaded)
         self._zai_models_loaded.connect(self._on_zai_models_loaded)
         self.agy_models.connect(self._offer_agy_models)
+        # Set once the window is closed: a list arriving after that would
+        # report into a tab that is gone, and take the process with it.
+        self._gone = threading.Event()
+        # The fetches at open that nobody asked for: their boxes are filled,
+        # but the one line under the cleanup box belongs to whoever is chosen.
+        self._quiet = set()
         self._transcribe_models_loaded.connect(self._on_transcribe_models_loaded)
         self._test_done.connect(self._on_test_done)
 
@@ -424,9 +430,25 @@ class ApiTab(Tab):
 
     def stop(self):
         """A download running on a thread of its own, told to stop, so the
-        part file it was filling is thrown away rather than left there."""
+        part file it was filling is thrown away rather than left there; and
+        the model lists still out, told that nobody is listening."""
+        self._gone.set()
         for box in (self.local_whisper, self.local_llm):
             box.cancel_download()
+
+    def _deliver(self, signal, *args):
+        """What a fetch thread found, to the tab, unless the tab is gone."""
+        if not self._gone.is_set():
+            signal.emit(*args)
+
+    def _say(self, name, text):
+        """The line under the cleanup box, for the fetch of whoever is
+        chosen; a fetch at open for somebody else fills its box and says
+        nothing."""
+        if name in self._quiet:
+            self._quiet.discard(name)
+            return
+        self.models_label.setText(text)
 
     # ---- the providers -----------------------------------------------------
 
@@ -467,12 +489,15 @@ class ApiTab(Tab):
         provider = self.transcribe_provider.currentData() or "openai"
         if provider != "local" and self._typed_key(provider)[0]:
             self._load_transcribe_models()
-        if self.conf.openrouter_key():
-            self._load_models()
-        if self.conf.google_key():
-            self._load_google_models()
-        if self.conf.zai_key():
-            self._load_zai_models()
+        chosen = self.cleanup_provider.currentData() or "openrouter"
+        for name, key, load in (("openrouter", self.conf.openrouter_key(), self._load_models),
+                                ("google", self.conf.google_key(), self._load_google_models),
+                                ("zai", self.conf.zai_key(), self._load_zai_models)):
+            if not key:
+                continue
+            if name != chosen:
+                self._quiet.add(name)
+            load()
 
     def _load_agy_models(self):
         """Ask Antigravity which models it offers, off the interface thread.
@@ -488,7 +513,7 @@ class ApiTab(Tab):
         def work():
             found = assistant.agy_models()
             if found:
-                self.agy_models.emit(found)
+                self._deliver(self.agy_models, found)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -507,9 +532,9 @@ class ApiTab(Tab):
             try:
                 models = api.models_for(provider, key, base, service,
                                         transcription=True)
-                self._transcribe_models_loaded.emit(models, "")
+                self._deliver(self._transcribe_models_loaded, models, "")
             except api.ApiError as exc:
-                self._transcribe_models_loaded.emit([], str(exc))
+                self._deliver(self._transcribe_models_loaded, [], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -526,21 +551,22 @@ class ApiTab(Tab):
 
     def _load_models(self):
         self.refresh_models.setEnabled(False)
-        self.models_label.setText(t("Fetching model list…"))
+        if "openrouter" not in self._quiet:
+            self.models_label.setText(t("Fetching model list…"))
         key = self.openrouter_key.text().strip() or self.conf.openrouter_key()
 
         def work():
             try:
-                self._models_loaded.emit(api.openrouter_models(key), "")
+                self._deliver(self._models_loaded, api.openrouter_models(key), "")
             except api.ApiError as exc:
-                self._models_loaded.emit([], str(exc))
+                self._deliver(self._models_loaded, [], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_models_loaded(self, models, error):
         self.refresh_models.setEnabled(True)
         if error:
-            self.models_label.setText(t("Could not fetch the list: {error}", error=error))
+            self._say("openrouter", t("Could not fetch the list: {error}", error=error))
             return
         current = self.cleanup_model.currentText()
         self.cleanup_model.clear()
@@ -548,58 +574,60 @@ class ApiTab(Tab):
         self.cleanup_model.setCurrentText(current)
         # The Meeting tab offers the same list for the minutes model.
         self.openrouter_models.emit(models)
-        self.models_label.setText(t("{count} models loaded.", count=len(models)))
+        self._say("openrouter", t("{count} models loaded.", count=len(models)))
 
     def _load_google_models(self):
         """The gemini list, off the key speech to text already uses."""
         self.refresh_google_models.setEnabled(False)
-        self.models_label.setText(t("Fetching the model list…"))
+        if "google" not in self._quiet:
+            self.models_label.setText(t("Fetching the model list…"))
         key = self.google_key.text().strip() or self.conf.google_key()
 
         def work():
             try:
-                self._google_models_loaded.emit(api.google_models(key), "")
+                self._deliver(self._google_models_loaded, api.google_models(key), "")
             except api.ApiError as exc:
-                self._google_models_loaded.emit([], str(exc))
+                self._deliver(self._google_models_loaded, [], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_google_models_loaded(self, models, error):
         self.refresh_google_models.setEnabled(True)
         if error:
-            self.models_label.setText(t("Could not fetch the list: {error}", error=error))
+            self._say("google", t("Could not fetch the list: {error}", error=error))
             return
         current = self.cleanup_google_model.currentText()
         self.cleanup_google_model.clear()
         self.cleanup_google_model.addItems(models)
         self.cleanup_google_model.setCurrentText(current)
-        self.models_label.setText(t("{count} models loaded.", count=len(models)))
+        self._say("google", t("{count} models loaded.", count=len(models)))
 
     def _load_zai_models(self):
         """The GLM list, off the key a coding plan opens."""
         self.refresh_zai_models.setEnabled(False)
-        self.models_label.setText(t("Fetching the model list…"))
+        if "zai" not in self._quiet:
+            self.models_label.setText(t("Fetching the model list…"))
         key = self._key_fields["zai"].text().strip() or self.conf.zai_key()
 
         def work():
             try:
-                self._zai_models_loaded.emit(
+                self._deliver(self._zai_models_loaded, 
                     api.zai_models(key, self.conf["zai_base_url"]), "")
             except api.ApiError as exc:
-                self._zai_models_loaded.emit([], str(exc))
+                self._deliver(self._zai_models_loaded, [], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_zai_models_loaded(self, models, error):
         self.refresh_zai_models.setEnabled(True)
         if error:
-            self.models_label.setText(t("Could not fetch the list: {error}", error=error))
+            self._say("zai", t("Could not fetch the list: {error}", error=error))
             return
         current = self.cleanup_zai_model.currentText()
         self.cleanup_zai_model.clear()
         self.cleanup_zai_model.addItems(models)
         self.cleanup_zai_model.setCurrentText(current)
-        self.models_label.setText(t("{count} models loaded.", count=len(models)))
+        self._say("zai", t("{count} models loaded.", count=len(models)))
 
     def _test_openai(self):
         key, base = self._typed_key("openai")

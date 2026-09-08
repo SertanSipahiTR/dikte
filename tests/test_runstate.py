@@ -309,18 +309,58 @@ class Queueing(unittest.TestCase):
         runs.ended(DICTATION, {"ok": True})
         self.assertEqual(runs.state, IDLE)
 
-    def test_whoever_waits_is_answered_once_the_queue_is_empty(self):
+    def test_a_request_that_started_the_next_run_is_not_answered_by_the_last(self):
+        """The last dictation's transcript normally lands while the next is
+        still being spoken; the terminal that started the next one is
+        waiting for that one, not for whatever ends first."""
+        runs = RunState()
+        self.landed(runs)
+        replies = []
+        runs.try_start(DICTATION, taken)
+        runs.answer(DICTATION, BUSY, RECORDING, True, replies.append)
+        runs.ended(DICTATION, {"ok": True, "text": "the first"})
+        self.assertEqual(replies, [])
+        runs.stop(DICTATION)
+        runs.recorded()
+        runs.ended(DICTATION, {"ok": True, "text": "the second"})
+        self.assertEqual(replies, [{"ok": True, "text": "the second"}])
+
+    def test_a_request_that_stopped_the_last_run_is_answered_by_that_run(self):
+        """A recording thrown away after it never answers for the run before
+        it, which is still being worked and will answer for itself."""
+        runs = RunState()
+        runs.try_start(DICTATION, taken)
+        runs.stop(DICTATION)
+        replies = []
+        runs.answer(DICTATION, RECORDING, BUSY, True, replies.append)
+        runs.recorded()
+        runs.try_start(DICTATION, taken)
+        self.assertEqual(runs.cancel(), DICTATION)
+        self.assertEqual(replies, [])
+        runs.ended(DICTATION, {"ok": True, "text": "the first"})
+        self.assertEqual(replies, [{"ok": True, "text": "the first"}])
+
+    def test_the_last_run_ending_leaves_the_state_busy_while_the_next_audio_lands(self):
         runs = RunState()
         self.landed(runs)
         runs.try_start(DICTATION, taken)
-        replies = []
-        runs.answer(DICTATION, BUSY, RECORDING, True, replies.append)
-        runs.stop(DICTATION)
+        runs.stop(DICTATION)                 # its audio still on its way
+        runs.ended(DICTATION, {"ok": True})  # the first is done
+        self.assertEqual(runs.state, BUSY)
         runs.recorded()
-        runs.ended(DICTATION, {"ok": True, "text": "the first"})
-        self.assertEqual(replies, [])
-        runs.ended(DICTATION, {"ok": True, "text": "the second"})
-        self.assertEqual(replies, [{"ok": True, "text": "the second"}])
+        runs.ended(DICTATION, {"ok": True})
+        self.assertEqual(runs.state, IDLE)
+
+    def test_the_agent_s_waiter_survives_a_dictation_starting_meanwhile(self):
+        runs = RunState()
+        runs.try_start(ASK, taken)
+        replies = []
+        runs.answer(ASK, IDLE, RECORDING, True, replies.append)
+        runs.stop(ASK)
+        runs.recorded()
+        runs.try_start(DICTATION, taken)
+        runs.ended(ASK, {"ok": True, "text": "answer"})
+        self.assertEqual(replies, [{"ok": True, "text": "answer"}])
 
     def test_a_cancel_answers_at_once_and_leaves_the_queue_working(self):
         runs = RunState()

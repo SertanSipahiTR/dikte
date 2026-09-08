@@ -81,6 +81,10 @@ class Migrating(unittest.TestCase):
         })
         self.env.start()
         self.addCleanup(self.env.stop)
+        # The test package points the XDG variables at a sandbox; an earlier
+        # Dikte on this pretend machine kept its files under the home.
+        for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+            os.environ.pop(var, None)
 
     def old(self, *parts):
         path = self.home.joinpath(*parts)
@@ -149,6 +153,29 @@ class Migrating(unittest.TestCase):
             self.assertEqual(dikte.main(), 0)
         migrate.assert_called_once_with()
         run.assert_called_once_with(["status"])
+
+
+class TheOldPlaces(unittest.TestCase):
+    def test_they_follow_xdg_when_it_was_set(self):
+        """The code being replaced read XDG_CONFIG_HOME and the other two;
+        a user who had them set kept their files there, and a move that
+        looked only under the home directory found nothing to move."""
+        home = pathlib.Path("C:/Users/somebody")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "D:/conf",
+                                          "XDG_DATA_HOME": "D:/data",
+                                          "XDG_CACHE_HOME": "D:/cache"}):
+            old = paths.former("win32", home)
+        self.assertEqual([str(p) for p in old],
+                         [str(pathlib.Path("D:/conf") / "dikte"),
+                          str(pathlib.Path("D:/data") / "dikte"),
+                          str(pathlib.Path("D:/cache") / "dikte")])
+
+    def test_the_home_directory_stands_in_when_nothing_is_set(self):
+        home = pathlib.Path("C:/Users/somebody")
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "", "XDG_DATA_HOME": "",
+                                          "XDG_CACHE_HOME": ""}):
+            old = paths.former("win32", home)
+        self.assertEqual(old[0], home / ".config" / "dikte")
 
 
 if __name__ == "__main__":

@@ -102,6 +102,28 @@ follows [Semantic Versioning](https://semver.org/).
   what a Save merges. The tabs look and save exactly as they did.
 
 ### Fixed
+- After an independent review of the two days' work: a `dikte record
+  --wait` is answered by the run it started or stopped, not by whichever
+  dictation in the queue ended first; Save no longer freezes the window
+  while a local model is being loaded; a model list arriving after the
+  settings window was closed no longer crashes the program; three model
+  lists fetched at open no longer fight over the one line under the cleanup
+  box; an engine update whose working copy is held open (an antivirus
+  reading a fresh binary) leaves that copy standing instead of half
+  deleted; the meeting ribbon no longer inherits a paused dictation's bars
+  or its line of words; a windowed build writes its notes to
+  `dikte.log` in the data directory instead of nowhere; two recordings
+  kept in the same second no longer overwrite each other; the live
+  transcript is never handed over with its last sentence missing (one
+  commit, at the stop, and its answer waited for); every error ElevenLabs'
+  socket can send ends the live run; a dictation spoken while the last
+  awaits its live answer keeps its turn; a quit while that answer is
+  awaited keeps the recording; a meeting-sized transcript reaches
+  Antigravity on stdin rather than a command line Windows would cut; the
+  reason an Antigravity turn failed is reported; a profile's paste key is
+  held to the keys that press something; `dikte status` names the
+  application whether or not a profile matched; the old locations moved
+  from on Windows follow the XDG variables when they were set.
 - A local cleanup model told to think is given room to think in: llama.cpp
   counts the thinking towards the reply's ceiling along with the answer, so
   a ceiling sized for the answer alone came back empty, all of it thinking.
