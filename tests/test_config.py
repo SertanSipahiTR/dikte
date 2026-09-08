@@ -972,6 +972,27 @@ class Defaults(unittest.TestCase):
 
 
 
+class Profiles(DikteTest):
+    def test_none_by_default(self):
+        self.assertEqual(cfg.Config()["profiles"], [])
+
+    def test_the_default_list_is_nobody_s_to_change(self):
+        """A shallow copy of DEFAULTS handed every Config the one list."""
+        conf = cfg.Config()
+        conf["profiles"].append({"match": "code"})
+        self.assertEqual(cfg.DEFAULTS["profiles"], [])
+        self.assertEqual(cfg.Config()["profiles"], [])
+
+    def test_the_list_survives_a_save_and_a_merge(self):
+        rows = [{"match": "*teams*", "language": "tr", "paste_shortcut": "",
+                 "rules": "Informal."}]
+        conf = self.config(profiles=rows)
+        conf.save()
+        self.assertEqual(cfg.Config()["profiles"], rows)
+        conf.merge({"profiles": rows}, {"profiles": []})
+        self.assertEqual(conf["profiles"], rows)
+
+
 class LocalCleanup(DikteTest):
     def test_the_local_model_is_what_the_history_records(self):
         conf = self.config(cleanup_provider="local",

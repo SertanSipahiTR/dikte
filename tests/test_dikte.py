@@ -707,7 +707,7 @@ class ARecordingFromStartToEnd(DikteTest):
         app.stop()
         app._on_recorded("said.wav", 2.0, [0.1])
         app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1],
-                                                 paste=False)
+                                                 paste=False, profile=None)
         self.assertFalse(app.ask_pipeline.run.called)
 
     def test_the_agent_s_audio_goes_to_the_agent_s_pipeline(self):
@@ -716,7 +716,8 @@ class ARecordingFromStartToEnd(DikteTest):
         app.stop_ask()
         app._on_recorded("asked.wav", 3.0, [])
         app.ask_pipeline.run.assert_called_once_with("asked.wav", 3.0, [],
-                                                     ask=True, paste=None)
+                                                     ask=True, paste=None,
+                                                     profile=None)
 
     def test_a_finished_dictation_answers_who_waited(self):
         app = self.instance()
@@ -806,6 +807,60 @@ class AQueueOfDictations(DikteTest):
         app._on_finished("raw", "The first.", "")
         app.overlay.show_done.assert_called_once()
         self.assertEqual(app.runs.state, dikte.IDLE)
+
+
+class TheApplicationSpokenTo(DikteTest):
+    """The profile is chosen as the recording starts, by the program behind
+    the focused window, and rides with the run to the pipeline."""
+
+    PROFILES = [{"match": "*teams*", "language": "tr", "rules": "Informal.",
+                 "paste_shortcut": ""},
+                {"match": "code", "language": "en", "rules": "",
+                 "paste_shortcut": ""}]
+
+    def instance(self, focused="ms-teams.exe", profiles=None):
+        app = built(self.config(transcribe_provider="groq",
+                                profiles=self.PROFILES if profiles is None
+                                else profiles))
+        app.recorder.start.return_value = True
+        self.patch_attr(dikte.focus, "application", lambda: focused)
+        return app
+
+    def test_the_profile_of_the_focused_application_rides_with_the_run(self):
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        self.assertEqual(app.pipeline.run.call_args.kwargs["profile"],
+                         self.PROFILES[0])
+
+    def test_an_application_with_no_profile_runs_on_the_general_settings(self):
+        app = self.instance(focused="outlook.exe")
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        self.assertIsNone(app.pipeline.run.call_args.kwargs["profile"])
+
+    def test_the_command_to_the_agent_is_for_an_application_too(self):
+        app = self.instance(focused="code.exe")
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        self.assertEqual(app.ask_pipeline.run.call_args.kwargs["profile"],
+                         self.PROFILES[1])
+
+    def test_the_status_says_which_application_and_profile(self):
+        app = self.instance()
+        app.start()
+        status = app.status()
+        self.assertEqual(status["application"], "ms-teams.exe")
+        self.assertEqual(status["profile"], "*teams*")
+
+    def test_the_status_of_an_idle_dikte_names_no_application(self):
+        app = self.instance()
+        status = app.status()
+        self.assertEqual(status["application"], "")
+        self.assertEqual(status["profile"], "")
 
 
 class TheIndicatorsSettings(DikteTest):

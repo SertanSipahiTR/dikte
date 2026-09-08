@@ -1,0 +1,70 @@
+"""Which application a dictation is for, and which profile fits it.
+
+The profile is chosen when the recording starts, by the program behind the
+focused window: that is the window the words are for, whatever has focus
+by the time they are pasted.
+"""
+
+import unittest
+from unittest import mock
+
+import focus
+from tests.support import linux_only, windows_only
+
+
+class Matching(unittest.TestCase):
+    def profiles(self):
+        return [{"match": "*teams*", "language": "tr"},
+                {"match": "code", "language": "en"},
+                {"match": "", "language": "de"}]
+
+    def test_the_first_profile_whose_pattern_fits_wins(self):
+        self.assertEqual(focus.matching(self.profiles(), "ms-teams.exe")["language"],
+                         "tr")
+        self.assertEqual(focus.matching(self.profiles(), "code.exe")["language"],
+                         "en")
+
+    def test_the_pattern_fits_the_name_with_or_without_its_extension(self):
+        """"code" is what somebody types for Code.exe; the .exe is Windows'
+        business, and on Linux there is none."""
+        self.assertEqual(focus.matching(self.profiles(), "code")["language"], "en")
+        self.assertEqual(focus.matching([{"match": "code.exe"}], "code.exe"),
+                         {"match": "code.exe"})
+
+    def test_case_does_not_matter(self):
+        self.assertEqual(focus.matching([{"match": "TEAMS*"}], "Teams.exe"),
+                         {"match": "TEAMS*"})
+
+    def test_an_empty_pattern_fits_nothing(self):
+        self.assertIsNone(focus.matching(self.profiles(), "outlook.exe"))
+
+    def test_nothing_focused_fits_nothing(self):
+        self.assertIsNone(focus.matching(self.profiles(), ""))
+        self.assertIsNone(focus.matching([], "code.exe"))
+
+    def test_a_row_that_is_not_a_profile_is_stepped_over(self):
+        """The list is edited by hand in the config file as well."""
+        rows = ["code", None, 7, {"match": "code"}]
+        self.assertEqual(focus.matching(rows, "code.exe"), {"match": "code"})
+
+
+class TheFocusedApplication(unittest.TestCase):
+    @windows_only
+    def test_the_program_behind_the_focused_window_by_its_file_name(self):
+        name = focus.application()
+        self.assertTrue(name == "" or name.endswith(".exe"), name)
+        self.assertEqual(name, name.lower())
+
+    @windows_only
+    def test_a_window_nobody_owns_is_nobody(self):
+        """The desktop between two windows, or a locked screen."""
+        with mock.patch.object(focus, "_foreground_window", return_value=0):
+            self.assertEqual(focus.application(), "")
+
+    @linux_only
+    def test_nothing_is_known_on_linux_yet(self):
+        self.assertEqual(focus.application(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,7 @@
 import collections
 import getpass
 import hashlib
+import copy
 import json
 import os
 import pathlib
@@ -541,6 +542,13 @@ DEFAULTS = {
     "overlay_corner": "bottom-left",
     "overlay_screen": "",           # empty -> the screen the mouse is on
     "keep_audio": False,
+    # One profile per application that wants the dictation another way:
+    # {"match": "*teams*", "language": "tr", "paste_shortcut": "",
+    #  "rules": "..."}. The pattern is held against the focused window's
+    # program as the recording starts (focus.matching); an empty field keeps
+    # the general setting. The list is the one setting that is not a scalar,
+    # so the copies of DEFAULTS below are deep.
+    "profiles": [],
     "history_limit": 200,
     "file_timestamps": False,
     "file_cleanup": True,
@@ -643,7 +651,7 @@ _CORNER_MIGRATION = {
 
 class Config:
     def __init__(self):
-        self.data = dict(DEFAULTS)
+        self.data = copy.deepcopy(DEFAULTS)
         self.load()
 
     def load(self):
@@ -773,7 +781,7 @@ class Config:
             # Defaults first, so the file keeps holding every setting the
             # way a save always wrote it; then the disk, which is where a
             # change made outside the window is waiting.
-            merged = dict(DEFAULTS)
+            merged = copy.deepcopy(DEFAULTS)
             merged.update({k: v for k, v in stored.items() if k in DEFAULTS})
         self.data = merged
         self._normalize()

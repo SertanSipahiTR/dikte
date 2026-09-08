@@ -19,6 +19,7 @@ from settings_general import GeneralTab
 from settings_history import HistoryTab
 from settings_meeting import MeetingTab
 from settings_minutes import MinutesTab
+from settings_profiles import ProfilesTab
 from settings_rules import RulesTab
 from settings_shortcuts import ShortcutsTab
 
@@ -44,20 +45,22 @@ class SettingsWindow(QDialog):
         self.general = GeneralTab(conf)
         self.api = ApiTab(conf)
         self.rules = RulesTab(conf)
+        self.profiles = ProfilesTab(conf)
         self.agent = AgentTab(conf, self.shortcuts)
         self.meeting = MeetingTab(conf, self.shortcuts)
         self.minutes = MinutesTab(conf, meetings)
         self.file = FileTab(conf)
         self.history = HistoryTab(conf)
         # What the window loads, reads and stops, in the order they are shown.
-        self.pages = (self.general, self.api, self.rules, self.agent,
-                      self.meeting, self.minutes, self.file, self.shortcuts,
-                      self.history)
+        self.pages = (self.general, self.api, self.rules, self.profiles,
+                      self.agent, self.meeting, self.minutes, self.file,
+                      self.shortcuts, self.history)
 
         tabs = self.tabs = QTabWidget(self)
         tabs.addTab(self.general, t("General"))
         self.api_tab_index = tabs.addTab(self.api, t("API and models"))
         tabs.addTab(self.rules, t("Cleanup rules"))
+        tabs.addTab(self.profiles, t("Profiles"))
         tabs.addTab(self.agent, t("Agent"))
         tabs.addTab(self.meeting, t("Meeting"))
         tabs.addTab(self.minutes, t("Minutes"))

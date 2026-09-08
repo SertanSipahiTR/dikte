@@ -112,6 +112,14 @@ class Coerce(unittest.TestCase):
     def test_a_number_with_a_fraction(self):
         self.assertEqual(cli._coerce("silence_db", "-42.5"), -42.5)
 
+    def test_a_list_setting_is_given_as_json(self):
+        self.assertEqual(cli._coerce("profiles", '[{"match": "code"}]'),
+                         [{"match": "code"}])
+        with self.assertRaises(ValueError):
+            cli._coerce("profiles", "code")
+        with self.assertRaises(ValueError):
+            cli._coerce("profiles", '{"match": "code"}')
+
     def test_something_that_is_not_a_number(self):
         with self.assertRaises(ValueError):
             cli._coerce("history_limit", "lots")
@@ -681,6 +689,21 @@ class WithoutAnInstance(DikteTest):
                 captured() as (out, _):
             cli.run(["status"])
         self.assertIn("dictation: recording  (paused)", out.getvalue())
+
+    def test_status_names_the_application_the_recording_is_for(self):
+        reply = {"ok": True, "running": True, "dictation": "recording",
+                 "paused": False, "ask": "idle", "meeting": "idle",
+                 "agent": "Claude", "listener": True,
+                 "application": "ms-teams.exe", "profile": "*teams*"}
+        with mock.patch.object(ipc, "send", return_value=reply), \
+                captured() as (out, _):
+            cli.run(["status"])
+        self.assertIn("profile:   *teams*  (ms-teams.exe)", out.getvalue())
+        reply.update({"application": "outlook.exe", "profile": ""})
+        with mock.patch.object(ipc, "send", return_value=reply), \
+                captured() as (out, _):
+            cli.run(["status"])
+        self.assertNotIn("profile", out.getvalue())
 
     def test_the_answer_says_so_in_json_too(self):
         code, out, _, _ = self.run_verb(["--json", "record"])

@@ -156,6 +156,12 @@ running.
   question-and-answer fallback for a machine with no CLI on it. Provider,
   model, permissions and working directory are under Settings → Agent, and
   commands close together stay in one conversation.
+- **Profiles per application.** Settings → Profiles holds a row per program
+  that wants the dictation another way, by a pattern on its file name
+  (“code”, “*teams*”): a language, extra cleanup rules after the general
+  ones, a paste key of its own. The profile is chosen as the recording
+  starts, by the program behind the focused window; an empty field keeps the
+  general setting. Windows for now; Linux runs on the general settings.
 - **Meetings** are recorded from the microphone and the speaker output at the
   same time, which settles who said what by the channel a voice arrived on
   instead of guessing at it. The two sides are transcribed separately and

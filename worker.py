@@ -59,7 +59,8 @@ class Pipeline(QObject):
     def busy(self):
         return self._thread is not None and self._thread.is_alive()
 
-    def run(self, wav_path, duration, rms_values=(), ask=False, paste=None):
+    def run(self, wav_path, duration, rms_values=(), ask=False, paste=None,
+            profile=None):
         """`paste` overrides the setting for this one run, which is what a
         dictation asked for from a terminal wants: the text comes back down the
         socket, and pasting it into whatever had focus is nobody's intention.
@@ -69,7 +70,8 @@ class Pipeline(QObject):
         still being cleaned up, and each one is finished, pasted and
         reported in the order it was spoken."""
         with self._jobs_lock:
-            self._jobs.append((wav_path, duration, list(rms_values), ask, paste))
+            self._jobs.append((wav_path, duration, list(rms_values), ask, paste,
+                               profile))
             if self._draining:
                 return
             self._draining = True
@@ -95,8 +97,18 @@ class Pipeline(QObject):
         """
         self._stop.set()
 
-    def _work(self, wav_path, duration, rms_values, ask, paste_override=None):
+    def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
+              profile=None):
         conf = self.conf
+        # The application's own choices, where its profile makes any: the
+        # language it is spoken in, rules of its own after the general ones,
+        # and the key that pastes there. An empty field is the general setting.
+        profile = profile if isinstance(profile, dict) else {}
+        language = (str(profile.get("language") or "").strip().lower()
+                    or conf["language"])
+        rules = str(profile.get("rules") or "").strip()
+        paste_shortcut = (str(profile.get("paste_shortcut") or "").strip()
+                          or conf["paste_shortcut"])
         started = time.monotonic()
         raw = ""
         # Whether the text reached the history. Until it has, the recording
@@ -121,7 +133,7 @@ class Pipeline(QObject):
             raw = api.transcribe(
                 target,
                 wav_path,
-                language=conf["language"],
+                language=language,
                 prompt=conf["transcribe_prompt"],
             )
 
@@ -141,14 +153,17 @@ class Pipeline(QObject):
             if not ask and conf["spoken_punctuation"]:
                 text = cleanup.spoken_punctuation(
                     text, conf["spoken_punctuation_extra"],
-                    language=conf["language"])
+                    language=language)
             # Claude reads through “eee” and “hani” without help, so a dictation
             # on its way there is normally sent as it was heard, one API call and
             # a second or two lighter.
             if (conf["assistant_cleanup"] if ask else conf["cleanup_enabled"]):
                 self.stage.emit(t("Cleaning up…"))
+                instruction = conf.cleanup_prompt()
+                if rules:
+                    instruction += "\n\n" + rules
                 try:
-                    text = cleanup.run(text, conf, conf.cleanup_prompt())
+                    text = cleanup.run(text, conf, instruction)
                 except api.ApiError as exc:
                     # Keep the transcript - the local pass has already been
                     # applied to it - but never let the failure pass unseen:
@@ -209,7 +224,7 @@ class Pipeline(QObject):
 
                 if wants_paste:
                     self.stage.emit(t("Pasting…"))
-                    paste.press(conf["paste_shortcut"])
+                    paste.press(paste_shortcut)
                     # Only when the clipboard still holds what we copied:
                     # paste.restore looks before it puts anything back.
                     paste.restore(previous, text)

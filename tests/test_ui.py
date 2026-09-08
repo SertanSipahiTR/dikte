@@ -20,6 +20,7 @@ import config as cfg
 import hotkey
 import overlay as overlay_module
 import settings_api
+import settings_profiles
 import settings_shortcuts
 import settings_ui
 import settings_widgets
@@ -122,6 +123,8 @@ CHANGED = {
     "cancel_shortcut": "Meta+Shift+Space",
     "evdev_hotkey": True,
     "history_limit": 50,
+    "profiles": [{"match": "*teams*", "language": "tr",
+                  "paste_shortcut": "ctrl+shift+v", "rules": "Keep it informal."}],
 }
 
 
@@ -180,7 +183,7 @@ class Settings(DikteTest):
     def test_the_window_opens_with_every_tab_on_it(self):
         window = self.window(cfg.Config())
         tabs = window.findChildren(QTabWidget)[0]
-        self.assertEqual(tabs.count(), 9)
+        self.assertEqual(tabs.count(), 10)
         self.assertEqual(window.windowTitle(), "Dikte Settings")
 
     def test_every_tab_answers_for_settings_of_its_own(self):
@@ -670,6 +673,38 @@ class Settings(DikteTest):
                 offered = [combo.itemText(i) for i in range(combo.count())]
                 self.assertEqual(offered[1:], ["gemini-9-flash", "gemini-9-pro"])
         self.assertEqual(window.agent.assistant_agy_model.currentText(), "mine")
+
+    def test_a_profile_row_with_no_application_named_is_dropped(self):
+        window = self.window(cfg.Config())
+        window.profiles.add_row()
+        window.profiles.add_row()
+        self.assertEqual(window.profiles.table.rowCount(), 2)
+        self.assertEqual(window.profiles.entered(), {"profiles": []})
+
+    def test_what_is_typed_into_a_profile_row_is_what_is_stored(self):
+        window = self.window(cfg.Config())
+        window.profiles.add_row()
+        window.profiles.set_row(0, {"match": " Code ", "language": "EN",
+                                    "paste_shortcut": "ctrl+shift+v",
+                                    "rules": " Terms stay English. "})
+        self.assertEqual(window.profiles.entered(), {"profiles": [
+            {"match": "Code", "language": "en", "paste_shortcut": "ctrl+shift+v",
+             "rules": "Terms stay English."}]})
+
+    def test_the_application_focused_a_moment_ago_is_named_so_it_can_be_copied(self):
+        """Nobody knows their programs' file names by heart. Alt-tab to the
+        one you mean and back, and the tab says what it was; Dikte's own
+        window, which has focus while you read this, is left out."""
+        window = self.window(cfg.Config())
+        with mock.patch.object(settings_profiles.focus, "application",
+                               return_value="code.exe"):
+            window.profiles._tick()
+        self.assertIn("code.exe", window.profiles.focused.text())
+        for ours in ("python.exe", "dikte.exe", ""):
+            with mock.patch.object(settings_profiles.focus, "application",
+                                   return_value=ours):
+                window.profiles._tick()
+            self.assertIn("code.exe", window.profiles.focused.text())
 
     def test_every_thinking_level_offered_is_one_a_cli_understands(self):
         """Each maps the words to what its own flag accepts, and a level with

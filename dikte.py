@@ -36,6 +36,7 @@ import audio  # noqa: E402
 import cleanup  # noqa: E402
 import cli  # noqa: E402
 import config as cfg  # noqa: E402
+import focus  # noqa: E402
 import ggml  # noqa: E402
 import hotkey  # noqa: E402
 import hub  # noqa: E402
@@ -264,6 +265,11 @@ class Dikte:
         # events start in and written only on this one.
         self.bus = EventBus()
         self.runs = RunState(changed=self._on_state_changed)
+        # The application the recording in progress is for, and its
+        # profile: chosen as the recording starts, handed to the pipeline
+        # with the audio.
+        self._application = ""
+        self._profile = None
 
         self.recorder.level.connect(self._on_level)
         self.recorder.stopped.connect(self._on_recorded)
@@ -696,6 +702,7 @@ class Dikte:
             self.stop()
 
     def status(self):
+        recording = RECORDING in (self.runs.state, self.runs.ask_state)
         return {
             "ok": True,
             "running": True,
@@ -707,6 +714,9 @@ class Dikte:
             "meeting_message": self.runs.meeting_message,
             "agent": assistant.display_name(self.conf),
             "provider": assistant.provider(self.conf),
+            "application": self._application if recording else "",
+            "profile": ((self._profile or {}).get("match", "") or ""
+                        if recording else ""),
             "listener": self.evdev.running,
             "version": hub.VERSION,
         }
@@ -771,6 +781,10 @@ class Dikte:
                                         self.conf["vad_stop_seconds"],
                                         self.conf["silence_db"])
         if self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"]):
+            # Now rather than at the paste: this is the window the words are
+            # for, whatever has focus by the time they land.
+            self._application = focus.application()
+            self._profile = focus.matching(self.conf["profiles"], self._application)
             return True
         self.ticker.stop()
         return False
@@ -1133,11 +1147,13 @@ class Dikte:
 
     def _on_recorded(self, wav_path, duration, rms_values):
         owner, wants_paste = self.runs.recorded()
+        profile, self._profile = self._profile, None
         if owner == ASK:
             self.ask_pipeline.run(wav_path, duration, rms_values, ask=True,
-                                  paste=wants_paste)
+                                  paste=wants_paste, profile=profile)
         else:
-            self.pipeline.run(wav_path, duration, rms_values, paste=wants_paste)
+            self.pipeline.run(wav_path, duration, rms_values, paste=wants_paste,
+                              profile=profile)
 
     def _on_stage(self, message):
         # The corner belongs to the recording when one is on: the last run's

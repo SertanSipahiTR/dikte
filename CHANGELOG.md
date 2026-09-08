@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Profiles per application (Settings → Profiles): a row per program that
+  wants the dictation another way, by a pattern on its file name
+  (“code”, “*teams*”), with a language, extra cleanup rules added after
+  the general ones, and a paste key of its own; an empty field keeps the
+  general setting. The profile is chosen as the recording starts, by the
+  program behind the focused window, and `dikte status` names it. The
+  tab says which application was focused a moment ago, so its name can be
+  copied. On Windows; Linux runs on the general settings until a reader
+  for its focused window is written.
 - Antigravity, Google's agent CLI (`agy`), as a fourth agent and a seventh
   cleanup provider, the way Codex is: a command goes to `agy -p` and the
   conversation carries across commands; cleanup runs it on a project of its

@@ -156,6 +156,12 @@ olmasını ister.
   ise hiçbiri kurulu olmayan bir makinede düz soru cevap için duruyor.
   Sağlayıcı, model, izinler ve çalışma dizini Ayarlar → Ajan sekmesinde; arka
   arkaya verilen komutlar tek bir konuşmada kalır.
+- **Uygulamaya göre profiller.** Ayarlar → Profiller'de, dikteyi başka türlü
+  isteyen her program için dosya adına bir desenle (“code”, “*teams*”) bir
+  satır: dil, genel kuralların ardına eklenen ek temizleme kuralları, kendi
+  yapıştırma tuşu. Profil kayıt başladığında odaktaki pencerenin programına
+  göre seçilir; boş bırakılan alan genel ayarı korur. Şimdilik Windows'ta;
+  Linux genel ayarlarla çalışır.
 - **Toplantılar** mikrofonla hoparlör çıkışından aynı anda kaydedilir; kimin ne
   dediği tahmin edilmez, sesin hangi kanaldan geldiğiyle belli olur. İki taraf
   ayrı ayrı yazıya çevrilip tek bir zaman damgalı transkriptte birleştirilir,

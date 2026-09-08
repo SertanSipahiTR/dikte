@@ -42,7 +42,8 @@ class Chain(DikteTest):
                   transcript="uh, book it for Thursday",
                   cleaned="Book it for Thursday.",
                   cleanup_error=None, answer=("Booked.", ""), rms=None,
-                  clipboard=b"what was there before", stolen=None):
+                  clipboard=b"what was there before", stolen=None,
+                  profile=None):
         """`stolen` is text another application puts on the clipboard while
         the paste key is going in: the restore must not write over it."""
         pipeline = worker.Pipeline(self.conf)
@@ -78,7 +79,8 @@ class Chain(DikteTest):
             calls = {"transcribe": tr, "cleanup": cleanup, "ask": ask_call,
                      "copy": copy, "copy_bytes": copy_bytes, "press": press}
             pipeline._work(self.wav, duration,
-                           self.rms if rms is None else rms, ask, paste_override)
+                           self.rms if rms is None else rms, ask, paste_override,
+                           profile)
         return {"done": done, "failures": failures, "stages": stages,
                 "cancelled": cancels, **calls}
 
@@ -137,6 +139,37 @@ class Chain(DikteTest):
         run = self.run_chain()
         self.assertEqual(run["transcribe"].call_args.kwargs["language"], "tr")
         self.assertEqual(run["transcribe"].call_args.kwargs["prompt"], "Paraşüt")
+
+    # ---- the application's profile -----------------------------------------
+
+    def test_a_profile_s_language_is_what_the_transcription_is_told(self):
+        self.conf["language"] = "tr"
+        run = self.run_chain(profile={"match": "code", "language": "en"})
+        self.assertEqual(run["transcribe"].call_args.kwargs["language"], "en")
+
+    def test_a_profile_s_rules_are_added_to_the_cleanup_instruction(self):
+        """Added, not put in place of: the general rules still hold, the
+        application's come after them."""
+        with mock.patch.object(worker.cleanup, "run",
+                               return_value="Cleaned.") as cleaned:
+            self.run_chain(profile={"match": "teams", "rules": "Keep it informal."})
+        instruction = cleaned.call_args.args[2]
+        self.assertTrue(instruction.startswith(self.conf.cleanup_prompt()))
+        self.assertTrue(instruction.endswith("Keep it informal."))
+
+    def test_a_profile_s_paste_key_is_the_one_pressed(self):
+        run = self.run_chain(profile={"match": "wt", "paste_shortcut": "ctrl+shift+v"})
+        run["press"].assert_called_once_with("ctrl+shift+v")
+
+    def test_a_profile_with_nothing_filled_in_changes_nothing(self):
+        self.conf["language"] = "tr"
+        with mock.patch.object(worker.cleanup, "run",
+                               return_value="Cleaned.") as cleaned:
+            run = self.run_chain(profile={"match": "code", "language": "",
+                                          "rules": " ", "paste_shortcut": ""})
+        self.assertEqual(run["transcribe"].call_args.kwargs["language"], "tr")
+        self.assertEqual(cleaned.call_args.args[2], self.conf.cleanup_prompt())
+        run["press"].assert_called_once_with(self.conf["paste_shortcut"])
 
     # ---- silence and stock phrases ----------------------------------------
 

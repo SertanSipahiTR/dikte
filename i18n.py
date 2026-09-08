@@ -208,6 +208,28 @@ TR = {
     "General": "Genel",
     "API and models": "API ve modeller",
     "Cleanup rules": "Temizleme kuralları",
+    "Profiles": "Profiller",
+    "A dictation is for one application, and some want it another way: the "
+    "chat informal and in Turkish, the editor with its English terms left "
+    "alone, the terminal pasting with another key. The first row whose "
+    "pattern fits the focused application when the recording starts is the "
+    "profile; a field left empty keeps the general setting. The pattern is "
+    "the program's file name, with or without .exe, and * stands for "
+    "anything: “code”, “*teams*”.":
+        "Her dikte bir uygulama içindir ve bazıları başka türlü ister: sohbet "
+        "samimi ve Türkçe, editör İngilizce terimlerine dokunulmadan, terminal "
+        "başka bir tuşla yapıştırarak. Kayıt başladığında odaktaki uygulamaya "
+        "deseni uyan ilk satır profildir; boş bırakılan alan genel ayarı "
+        "korur. Desen programın dosya adıdır, .exe'li ya da .exe'siz, ve * "
+        "her şeyin yerine geçer: “code”, “*teams*”.",
+    "Application": "Uygulama",
+    "Language": "Dil",
+    "Extra cleanup rules": "Ek temizleme kuralları",
+    "Add": "Ekle",
+    "Remove selected": "Seçileni kaldır",
+    "Switch to the application you mean and back: its name appears here.":
+        "Kastettiğin uygulamaya geçip geri gel: adı burada görünür.",
+    "Focused a moment ago: {name}": "Az önce odaktaydı: {name}",
     "Audio file": "Ses dosyası",
     "Shortcut": "Kısayol",
     "Shortcuts": "Kısayollar",
