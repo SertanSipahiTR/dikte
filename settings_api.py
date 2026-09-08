@@ -611,7 +611,7 @@ class ApiTab(Tab):
 
         def work():
             try:
-                self._deliver(self._zai_models_loaded, 
+                self._deliver(self._zai_models_loaded,
                     api.zai_models(key, self.conf["zai_base_url"]), "")
             except api.ApiError as exc:
                 self._deliver(self._zai_models_loaded, [], str(exc))

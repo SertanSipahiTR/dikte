@@ -193,6 +193,72 @@ class Chain(DikteTest):
         self.assertNotEqual(kept[0], kept[1])
         self.assertTrue(all(os.path.exists(path) for path in kept))
 
+    def test_a_recording_that_could_not_be_moved_stays_where_it_is(self):
+        """The recovery itself can fail: the disk full, the folder refused.
+        Deleting the only copy of what was said in the general cleanup took
+        the last of it; it stays where it lies and the failure names it."""
+        pipeline = worker.Pipeline(self.conf)
+        failures = []
+        pipeline.failed.connect(failures.append)
+        with mock.patch.object(api, "transcribe",
+                               side_effect=api.ApiError("offline")), \
+                mock.patch.object(cfg, "make_private_dir",
+                                  side_effect=PermissionError("denied")):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        self.assertTrue(os.path.exists(self.wav))
+        self.assertIn(str(self.wav), failures[0])
+
+    def test_keep_audio_that_cannot_move_leaves_the_recording(self):
+        """The same deletion on the keeping path: kept means kept, not
+        deleted when the keeping did not work."""
+        self.conf["keep_audio"] = True
+        pipeline = worker.Pipeline(self.conf)
+        with mock.patch.object(api, "transcribe", return_value="hello"), \
+                mock.patch.object(api, "cleanup", return_value="Hello."), \
+                mock.patch.object(paste, "read_clipboard", return_value=None), \
+                mock.patch.object(cfg, "make_private_dir",
+                                  side_effect=PermissionError("denied")):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        self.assertTrue(os.path.exists(self.wav))
+
+    def test_two_pipelines_keep_their_recordings_apart_in_the_same_second(self):
+        """The dictation's and the agent's pipeline can each keep a recording
+        in the same second; the name-pick and the move are one step shared
+        between them, or two picks that each saw the other's file not there
+        yet write one over the other."""
+        first = make_wav(self.path("one.wav"), speech(0.5))
+        second = make_wav(self.path("two.wav"), speech(0.5))
+        gate = threading.Barrier(2, timeout=3)
+        real_move = worker.shutil.move
+
+        def scheduled_move(source, destination):
+            try:
+                gate.wait()
+            except threading.BrokenBarrierError:
+                pass   # the shared step already put one of us after the other
+            return real_move(source, destination)
+
+        kept, errors = [], []
+
+        def keep(path):
+            try:
+                kept.append(worker.Pipeline(self.conf).keep_recording(path))
+            except BaseException as exc:   # noqa: BLE001 - reported, not raised
+                errors.append(exc)
+
+        with mock.patch.object(worker.shutil, "move", side_effect=scheduled_move), \
+                mock.patch.object(worker.time, "strftime",
+                                  return_value="20260908-101010"):
+            threads = [threading.Thread(target=keep, args=(str(path),))
+                       for path in (first, second)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=8)
+        self.assertEqual(errors, [])
+        self.assertNotEqual(kept[0], kept[1])
+        self.assertTrue(all(os.path.exists(path) for path in kept))
+
     def test_a_profile_s_paste_key_is_the_one_pressed(self):
         run = self.run_chain(profile={"match": "wt", "paste_shortcut": "ctrl+shift+v"})
         run["press"].assert_called_once_with("ctrl+shift+v")

@@ -965,6 +965,48 @@ class TranscribingAsItIsSpoken(DikteTest):
         app.live.cancel.assert_called()
         app.pipeline.keep_recording.assert_called_once_with("said.wav")
 
+    def test_cancelling_a_command_waiting_on_its_live_answer_starts_nothing(self):
+        """The cancel reached a pipeline with nothing in it; the answer then
+        arrived, the run started, and a command somebody called off ran
+        anyway with its cancellation cleared."""
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])
+        app.cancel_ask()
+        app.live.cancel.assert_called_once()
+        app._on_live_done("Book it.")
+        self.assertFalse(app.ask_pipeline.run.called)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+
+    def test_a_command_waiting_behind_a_live_dictation_is_cancelled_too(self):
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("first.wav", 2.0, [0.1])   # waits on the socket
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])      # held behind it
+        app.cancel_ask()
+        app._on_live_done("Book it.")
+        self.assertFalse(app.ask_pipeline.run.called)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        app.pipeline.run.assert_called_once()
+
+    def test_a_quit_while_a_second_recording_runs_keeps_the_waiting_live_run(self):
+        """A dictation spoken while the last waits on its answer must not
+        keep that one from being kept: the recovery of what is already said
+        does not wait for the microphone to come free."""
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("first.wav", 2.0, [0.1])
+        app.start()
+        with mock.patch.object(dikte.ggml, "stop_all"):
+            app.shutdown()
+        app.pipeline.keep_recording.assert_called_once_with("first.wav")
+        self.assertIsNone(app._live_run)
+
     def test_a_cancel_closes_the_socket(self):
         app = self.instance()
         app.start()
@@ -1125,6 +1167,19 @@ class HoldingARecording(DikteTest):
         self.assertEqual(app.pause_action.text(), t("Pause the recording"))
         app.toggle_pause()
         self.assertEqual(app.pause_action.text(), t("Resume the recording"))
+
+
+    def test_the_agent_finishing_does_not_take_the_hold_off(self):
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 1.0, [])
+        app.start()
+        app.toggle_pause()
+        app._on_ask_finished("q", "done", "")
+        app.toggle_pause()
+        self.assertEqual([call.args for call in app.recorder.pause.call_args_list],
+                         [(True,), (False,)])
 
 
 class SpeculativeWarmup(DikteTest):

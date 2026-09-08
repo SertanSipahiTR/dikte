@@ -413,6 +413,21 @@ class Holding(unittest.TestCase):
         runs.cancel()
         self.assertFalse(runs.paused)
 
+    def test_the_other_run_finishing_does_not_take_the_hold_off(self):
+        """The agent's answer landing while a dictation is held used to clear
+        the hold, and the resume then held it again: the recorder was never
+        taken off it. A hold belongs to the recording that took it."""
+        runs = RunState()
+        runs.try_start(ASK, taken)
+        runs.stop(ASK)
+        runs.recorded()
+        runs.try_start(DICTATION, taken)
+        self.assertIs(runs.toggle_pause(), True)
+        runs.ended(ASK, {"ok": True, "text": "done"})
+        self.assertTrue(runs.paused)
+        self.assertIs(runs.toggle_pause(), False)
+        self.assertFalse(runs.paused)
+
     def test_the_next_start_takes_sound_in(self):
         runs = RunState()
         runs.try_start(DICTATION, taken)

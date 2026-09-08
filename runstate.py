@@ -80,8 +80,10 @@ class RunState:
         self.meeting_message = ""
         # Whether the recording is held: not taking sound in, the microphone
         # still this run's. Not a state of its own - the run is recording
-        # all the while - so it is a flag, and every move clears it.
+        # all the while - so it is a flag, cleared by the moves of the run
+        # that took it and by no other run's finishing.
         self.paused = False
+        self.paused_owner = None
         # Dictations recorded and not yet answered for. The next one can be
         # spoken while the last is still being cleaned up: each is finished
         # and reported in the order it was spoken, and a request that waited
@@ -105,7 +107,9 @@ class RunState:
         return self.ask_state if owner == ASK else self.state
 
     def _move(self, owner, state):
-        self.paused = False
+        if owner == self.paused_owner:
+            self.paused = False
+            self.paused_owner = None
         if owner == ASK:
             self.ask_state = state
         else:
@@ -156,6 +160,10 @@ class RunState:
         if not self.recording:
             return None
         self.paused = not self.paused
+        # The hold belongs to the recording that took it: the other machine
+        # finishing its own run underneath must not take it off.
+        self.paused_owner = ((ASK if self.ask_state == RECORDING else DICTATION)
+                             if self.paused else None)
         return self.paused
 
     def recorded(self):

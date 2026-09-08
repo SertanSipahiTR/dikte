@@ -124,6 +124,22 @@ follows [Semantic Versioning](https://semver.org/).
   held to the keys that press something; `dikte status` names the
   application whether or not a profile matched; the old locations moved
   from on Windows follow the XDG variables when they were set.
+- After the retest of all that: a recording whose recovery could not be
+  moved anywhere is left where it lies and its path named, not deleted with
+  the general cleanup, and the same on the keep-audio path; an engine
+  update whose new copy cannot take its place puts the working one back
+  under the name the record knows; cancelling a command waiting on its
+  live answer starts nothing when the answer arrives anyway, and one
+  waiting behind a live dictation is cancelled too; the agent finishing no
+  longer takes the pause off a dictation held meanwhile; two pipelines
+  keeping recordings in the same second name them apart, under one lock; a
+  migration copy cut short is never adopted - each entry is copied beside
+  its place and handed over with one rename, the whole original moved on
+  the next start, stale partial copies swept first; quitting while a new
+  recording runs still keeps the live run waiting before it; the
+  Antigravity command-line limit is measured on the escaped UTF-16 line,
+  so bodies full of quotes or emoji travel on stdin instead of failing to
+  start.
 - A local cleanup model told to think is given room to think in: llama.cpp
   counts the thinking towards the reply's ceiling along with the answer, so
   a ceiling sized for the answer alone came back empty, all of it thinking.

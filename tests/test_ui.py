@@ -17,6 +17,7 @@ import assistant
 import audio
 import cleanup
 import config as cfg
+import ggml
 import hotkey
 import overlay as overlay_module
 import settings_api
@@ -140,6 +141,13 @@ class Settings(DikteTest):
         self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_transcribe_models"))
         self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_google_models"))
         self.enterContext(mock.patch.object(settings_api.ApiTab, "_load_zai_models"))
+        # The local model boxes list what is on offer when they are shown, on
+        # threads of their own; the catalogue is faked so those threads answer
+        # at once and never reach for the network, whose test-side refusal
+        # printed as an exception nobody counted.
+        self.enterContext(mock.patch.object(ggml, "whisper_models", return_value=[]))
+        self.enterContext(mock.patch.object(ggml, "llm_repos", return_value=[]))
+        self.enterContext(mock.patch.object(ggml, "llm_quants", return_value=[]))
         # The lists are fetched at open for every key that is here, and a
         # key in this shell's environment would be one.
         self.enterContext(mock.patch.dict(os.environ, {

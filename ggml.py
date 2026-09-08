@@ -530,7 +530,19 @@ def install_program(program, tag="", on_progress=None, should_stop=None,
         shutil.rmtree(old, ignore_errors=True)
         if into.exists():
             os.replace(into, old)
-        os.replace(staging, into)
+        try:
+            os.replace(staging, into)
+        except OSError:
+            # The new one could not take its place - a file in it held open,
+            # the folder refused. The working copy goes back to where the
+            # record says it is, rather than leaving the engine nowhere to
+            # be found until somebody reinstalls it by hand.
+            if old.exists() and not into.exists():
+                try:
+                    os.replace(old, into)
+                except OSError:
+                    pass
+            raise
         shutil.rmtree(old, ignore_errors=True)
         binary.chmod(binary.stat().st_mode | 0o111)
         _install_record(program).write_text(

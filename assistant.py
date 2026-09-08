@@ -517,16 +517,19 @@ def _codex_label(item):
 
 # --- Antigravity ----------------------------------------------------------
 
-# Windows cuts a command line at 32,767 characters, and a native program
-# takes the body there fine below that. Above it, an hour of meeting for the
-# minutes, the body goes on stdin, in the shape agy's streaming input reads.
-AGY_ARGUMENT_LIMIT = 24000
+# Windows cuts the whole command line at 32,767 UTF-16 units, and the line
+# that matters is the one after the shell-free quoting - quotes doubled,
+# every character outside the BMP two units - not the characters of the
+# body. Measured the Windows way on every platform, so the one behaviour is
+# the one that has to hold somewhere.
+AGY_COMMAND_UNITS = 31000
 
 
 def agy_input(body):
     """(arguments, stdin) that hand `body` to agy: on the command line when
     it fits there, on stdin as one streaming-input event when it does not."""
-    if len(body) <= AGY_ARGUMENT_LIMIT:
+    line = subprocess.list2cmdline(["-p", body])
+    if len(line.encode("utf-16-le")) <= 2 * AGY_COMMAND_UNITS:
         return ["-p", body], ""
     event = {"event": "user", "message": {"content": body}}
     return ["--input-format", "stream-json"], json.dumps(event) + "\n"

@@ -878,12 +878,35 @@ class Dikte:
         (self.ask_overlay if owner == ASK else self.overlay).dismiss()
 
     def cancel_ask(self):
-        """Call off the agent, whether it is still recording or already working."""
+        """Call off the agent: still recording, already working, or waiting
+        on the live answer that would start it."""
         if self.runs.ask_state == RECORDING:
             self._cancel()
-        elif self.runs.ask_state == BUSY:
+            return
+        if self._cancel_live_ask():
+            return
+        if self.runs.ask_state == BUSY:
             self.ask_overlay.show_busy(t("Stopping…"))
             self.ask_pipeline.cancel()
+
+    def _cancel_live_ask(self):
+        """A command whose live answer has not arrived: the socket is dropped
+        and the run called off here, so the answer arriving anyway starts
+        nothing. True when there was one."""
+        waiting = []
+        if self._live_run is not None and self._live_run[0] == ASK:
+            waiting.append(self._live_run)
+            self._live_run = None
+        held, self._after_live = self._after_live, []
+        waiting.extend(run for run in held if run[0] == ASK)
+        self._after_live = [run for run in held if run[0] != ASK]
+        if not waiting:
+            return False
+        self.live.cancel()
+        # In case anything of it still slips into the pipeline.
+        self.ask_pipeline.cancel()
+        self._on_ask_cancelled()
+        return True
 
     def reset_conversation(self):
         """Drop the thread Claude has been following, so the next command starts
@@ -1424,20 +1447,22 @@ class Dikte:
         runs = self.runs
         runs.quitting = True
         self.evdev.stop()
+        # Whatever waits on a live answer will not happen now: its recording
+        # is kept, where the File tab can try again from it. Ahead of the
+        # recording branch on purpose, so a dictation spoken meanwhile does
+        # not keep the one before it from being kept.
+        waiting, self._live_run = self._live_run, None
+        held, self._after_live = self._after_live, []
+        if waiting is not None:
+            self.live.cancel()
+        for run in ([waiting] if waiting is not None else []) + held:
+            kept = self.pipeline.keep_recording(run[1])
+            print(f"dikte: a dictation was not finished before quitting; "
+                  f"the recording is kept: {kept or run[1]}", file=sys.stderr)
         if runs.recording:
             self._drop_live()
             self.recorder.cancel()
         elif runs.state == BUSY or runs.ask_state == BUSY:
-            # A run whose live answer is still awaited will not happen: its
-            # recording is kept, where the File tab can try again from it.
-            waiting, self._live_run = self._live_run, None
-            held, self._after_live = self._after_live, []
-            if waiting is not None:
-                self.live.cancel()
-            for run in ([waiting] if waiting else []) + held:
-                kept = self.pipeline.keep_recording(run[1])
-                print(f"dikte: a dictation was not finished before quitting; "
-                      f"the recording is kept: {kept or run[1]}", file=sys.stderr)
             # A stop has been asked for and its finishing is still running on
             # the daemon thread: the WAV it is writing is the dictation, and
             # the loop the announcement of it was queued for is about to be

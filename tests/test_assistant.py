@@ -882,7 +882,7 @@ class AskAgyAtLength(DikteTest):
         return popen.call_args.args[0], proc.stdin.text
 
     def test_a_long_command_travels_on_stdin_rather_than_the_command_line(self):
-        cmd, fed = self.run_ask("x" * 30000)
+        cmd, fed = self.run_ask("x" * 40000)
         self.assertNotIn("-p", cmd)
         self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
         self.assertFalse([arg for arg in cmd if len(arg) > 1000])
@@ -892,6 +892,25 @@ class AskAgyAtLength(DikteTest):
 
     def test_a_short_command_still_rides_on_the_command_line(self):
         cmd, fed = self.run_ask("book it")
+        self.assertIn("-p", cmd)
+        self.assertEqual(fed, "")
+
+    def test_the_cut_is_measured_on_the_escaped_line_not_the_characters(self):
+        """Twenty thousand quotes are twice themselves by the time Windows
+        has escaped them, and an emoji is two UTF-16 units: both took the
+        process down with WinError 206 while being well under the character
+        count the limit was measured on."""
+        for body in ('"' * 20000, "\U0001f600" * 18000):
+            with self.subTest(body=body[:1]):
+                cmd, fed = self.run_ask(body)
+                self.assertNotIn("-p", cmd)
+                self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
+                self.assertFalse([arg for arg in cmd if len(arg) > 1000])
+                sent = json.loads(fed.strip())
+                self.assertTrue(sent["message"]["content"].endswith(body))
+
+    def test_twenty_thousand_plain_characters_still_ride_the_command_line(self):
+        cmd, fed = self.run_ask("x" * 20000)
         self.assertIn("-p", cmd)
         self.assertEqual(fed, "")
 

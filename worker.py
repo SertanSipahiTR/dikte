@@ -35,6 +35,11 @@ CHUNK_SECONDS = audio.CHUNK_FRAMES / audio.RATE
 # at once would paste one answer and restore the other's clipboard over it.
 _paste_lock = threading.Lock()
 
+# Claims the name of a kept recording, shared by both pipelines: the
+# dictation's and the agent's can each keep one in the same second, and the
+# claim - exclusive creation of the name - is what keeps the two apart.
+_keep_lock = threading.Lock()
+
 
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
@@ -267,23 +272,49 @@ class Pipeline(QObject):
         if recorded:
             return message
         kept = self._keep(wav_path)
-        if not kept:
-            return message
-        return message + "\n" + t("The recording is kept: {path}", path=kept)
+        if kept:
+            return message + "\n" + t("The recording is kept: {path}", path=kept)
+        if os.path.exists(wav_path):
+            # Nowhere it could be moved to: it stays where it lies, named,
+            # rather than deleted by the general cleanup once this returns.
+            self._unmovable = wav_path
+            return message + "\n" + t("The recording is at {path}", path=wav_path)
+        return message
 
     def _keep(self, wav_path):
-        """Move the recording in with the kept ones: its new path, or ""."""
+        """Move the recording in with the kept ones: its new path, or "" when
+        it could not be moved anywhere, in which case it is left where it
+        lies, being the only copy of what was said."""
         try:
             cfg.make_private_dir(cfg.RECORDINGS_DIR)
             stamp = time.strftime("%Y%m%d-%H%M%S")
-            kept = cfg.RECORDINGS_DIR / f"{stamp}.wav"
-            # Two dictations can end in the same second now that they queue,
-            # and a move writes over what is there.
-            number = 1
-            while kept.exists():
-                number += 1
-                kept = cfg.RECORDINGS_DIR / f"{stamp}-{number}.wav"
-            shutil.move(wav_path, kept)
+            with _keep_lock:
+                kept = cfg.RECORDINGS_DIR / f"{stamp}.wav"
+                number = 1
+                while True:
+                    try:
+                        # The claim is what makes the name ours. Two runs can
+                        # end in the same second now that dictations queue and
+                        # the agent keeps its own, and a move writes over what
+                        # is there: two picks that each saw the other's file
+                        # not there yet wrote one recording over the other.
+                        # Exclusive creation cannot be talked out of its name.
+                        open(kept, "xb").close()
+                        break
+                    except FileExistsError:
+                        number += 1
+                        kept = cfg.RECORDINGS_DIR / f"{stamp}-{number}.wav"
+            # Moved with the claim released: the name is already ours, and
+            # the copy - a model of a second, on a disk that answers late -
+            # is nobody's to make the other keepers wait for.
+            try:
+                shutil.move(wav_path, kept)
+            except OSError:
+                try:
+                    kept.unlink()
+                except OSError:
+                    pass
+                raise
             # The recording is a conversation somebody had; kept means
             # kept for the account, not for the whole machine.
             cfg.restrict_to_owner(kept)
@@ -298,7 +329,15 @@ class Pipeline(QObject):
     def _discard(self, wav_path):
         if not os.path.exists(wav_path):
             return
-        if self.conf["keep_audio"] and self._keep(wav_path):
+        if wav_path == getattr(self, "_unmovable", None):
+            # A failure already said where it is; nowhere it could be moved
+            # to is no reason to delete the only copy of it.
+            return
+        if self.conf["keep_audio"]:
+            if self._keep(wav_path):
+                return
+            print(f"dikte: could not move the recording anywhere; it is left "
+                  f"at {wav_path}", file=sys.stderr)
             return
         try:
             os.unlink(wav_path)

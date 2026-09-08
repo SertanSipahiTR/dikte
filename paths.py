@@ -60,6 +60,24 @@ def former(platform=None, home=None):
             old("XDG_CACHE_HOME", ".cache"))
 
 
+def _copy_into(source, staged):
+    """A copy of one entry, files and directory trees alike."""
+    if source.is_dir():
+        shutil.copytree(source, staged)
+    else:
+        shutil.copy2(source, staged)
+
+
+def _remove(path):
+    if path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
 def _move_into(old, new):
     """Everything in `old` into `new`, entry by entry. Whether all of it went.
 
@@ -68,9 +86,26 @@ def _move_into(old, new):
     data directory, and a cache written before the move is asked for would
     otherwise have kept the models from ever moving. A name already taken
     on the new side stays where it was, and is said on stderr; so is a move
-    that fails. The old directory goes once it is empty.
+    that fails.
+
+    Each entry is copied beside its place and handed over with one rename,
+    so a copy cut short - a disk that fills, a volume across the network
+    that answers late - leaves the whole original where it was and nothing
+    half-written under the name this program reads; the next start moves
+    the original rather than adopting the half of it that arrived. The old
+    directory goes once it is empty.
     """
+    if not old.is_dir():
+        # Nothing left to move: whole, and not an error. A caller that asks
+        # twice - the second start after a move that finished - gets the
+        # same answer as one that never had anything to move.
+        return True
     new.mkdir(parents=True, exist_ok=True)
+    # A copy cut short leaves a ".moving" behind; adopting it would run on
+    # half a file, so the leftovers of the last attempt go before anything
+    # is copied again.
+    for leftover in new.glob("*.moving"):
+        _remove(leftover)
     left = False
     for child in sorted(old.iterdir()):
         target = new / child.name
@@ -79,13 +114,18 @@ def _move_into(old, new):
                   file=sys.stderr)
             left = True
             continue
+        staged = new / (child.name + ".moving")
         try:
-            # A move rather than a rename: a roaming AppData can be a
-            # directory on another volume, redirected by the domain.
-            shutil.move(str(child), str(target))
+            _copy_into(child, staged)
+            os.replace(staged, target)
         except OSError as exc:
             print(f"dikte: could not move {child} to {target}: {exc}", file=sys.stderr)
+            _remove(staged)
             left = True
+            continue
+        # The copy is the whole entry now; the original has nothing left to
+        # be the only copy of.
+        _remove(child)
     if not left:
         try:
             old.rmdir()

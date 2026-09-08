@@ -105,6 +105,51 @@ class Migrating(unittest.TestCase):
         self.assertFalse((self.home / ".local" / "share" / "dikte").exists())
         self.assertEqual(paths.migrate("win32", home=self.home), [])
 
+    def test_nothing_left_to_move_is_whole(self):
+        """The second start after a move that finished, and a machine that
+        never had the old places: one answer, and not an error."""
+        gone = self.home / ".config" / "dikte"
+        self.assertTrue(paths._move_into(gone, self.root / "roaming" / "Dikte"))
+
+    def test_a_copy_cut_short_is_not_adopted_by_the_next_start(self):
+        """A cross-volume copy that fills the disk leaves half a file under
+        the name this program reads; the next start found it there and kept
+        the good original instead of moving it. The copy lands beside its
+        place and is handed over with one rename, or not at all."""
+        old = self.home / ".config" / "dikte"
+        new = self.root / "roaming" / "Dikte"
+        old.mkdir(parents=True)
+        new.mkdir(parents=True)
+        source = old / "config.json"
+        source.write_text("complete", encoding="utf-8")
+
+        def cut_short(src, dst):
+            pathlib.Path(dst).write_text("half", encoding="utf-8")
+            raise OSError(28, "synthetic disk full")
+
+        with mock.patch.object(paths.shutil, "copy2", side_effect=cut_short):
+            whole = paths._move_into(old, new)
+        self.assertFalse(whole)
+        self.assertFalse((new / "config.json").exists())
+        self.assertEqual(source.read_text(encoding="utf-8"), "complete")
+        # And the next start, with the disk back, moves the whole thing.
+        self.assertTrue(paths._move_into(old, new))
+        self.assertEqual((new / "config.json").read_text(encoding="utf-8"),
+                         "complete")
+        self.assertFalse(source.exists())
+
+    def test_a_partial_copy_left_behind_is_swept_before_anything_moves(self):
+        old = self.home / ".config" / "dikte"
+        new = self.root / "roaming" / "Dikte"
+        old.mkdir(parents=True)
+        new.mkdir(parents=True)
+        (old / "config.json").write_text("complete", encoding="utf-8")
+        (new / "config.json.moving").write_text("half", encoding="utf-8")
+        self.assertTrue(paths._move_into(old, new))
+        self.assertFalse((new / "config.json.moving").exists())
+        self.assertEqual((new / "config.json").read_text(encoding="utf-8"),
+                         "complete")
+
     def test_a_file_already_there_is_left_alone_and_said_and_the_rest_moves(self):
         """Whichever Dikte wrote the new one is the one whose file is read
         now; the old one stays where it can be looked at."""

@@ -342,6 +342,31 @@ class InstallProgram(Local):
                                                     RELEASE_LIBRARY)))
         self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
 
+    def test_a_new_copy_that_cannot_take_its_place_puts_the_working_one_back(self):
+        """The first rename had already moved the working copy aside; the
+        second one failing left the engine nowhere to be found, its record
+        pointing at a path that no longer existed, until somebody
+        reinstalled it by hand."""
+        path, _ = self.install(RELEASE_ASSET)
+        real = ggml.os.replace
+
+        def refusing(src, dst):
+            if pathlib.Path(src).is_dir() and str(src).endswith(".part"):
+                raise PermissionError(5, "in use", str(src))
+            return real(src, dst)
+
+        with serving(self.release(RELEASE_ASSET), self.archive), \
+                mock.patch.object(ggml.os, "replace", side_effect=refusing), \
+                self.assertRaises(ggml.LocalError):
+            ggml.install_program(ggml.WHISPER)
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(path),
+                                                    RELEASE_LIBRARY)))
+        self.assertEqual(ggml.installed_program(ggml.WHISPER), path)
+        parent = pathlib.Path(path).parent.parent
+        self.assertEqual([p.name for p in parent.iterdir()
+                          if p.name.endswith(".old")], [])
+
     def test_the_copy_moved_aside_is_gone_once_the_new_one_stands(self):
         path, _ = self.install(RELEASE_ASSET)
         self.install(RELEASE_ASSET)
