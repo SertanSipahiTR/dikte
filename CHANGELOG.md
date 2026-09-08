@@ -8,6 +8,14 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Antigravity, Google's agent CLI (`agy`), as a fourth agent and a seventh
+  cleanup provider, the way Codex is: a command goes to `agy -p` and the
+  conversation carries across commands; cleanup runs it on a project of its
+  own with slash commands off. The model box is filled from `agy models` at
+  open, and a run is given the timeout from Settings rather than agy's own
+  five minutes. Antigravity takes neither a permission mode nor a sandbox
+  from Dikte: what it may do without asking is whatever its own allow-rules
+  say. `dikte ask --provider agy` reaches it from a terminal.
 - The next dictation can be spoken while the last is still being cleaned
   up: it waits its turn and each is finished, pasted and reported in the
   order it was spoken. The corner stays the recording's meanwhile, and a

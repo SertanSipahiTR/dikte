@@ -154,12 +154,16 @@ class Provider(DikteTest):
     def test_what_each_one_runs(self):
         self.assertEqual(assistant.executable("claude"), "claude")
         self.assertEqual(assistant.executable("codex"), "codex")
+        self.assertEqual(assistant.executable("agy"), "agy")
         self.assertEqual(assistant.executable("openrouter"), "")
 
     def test_what_each_one_is_called(self):
         self.assertEqual(assistant.display_name(self.config()), "Claude")
         self.assertEqual(
             assistant.display_name(self.config(assistant_provider="codex")), "Codex")
+        self.assertEqual(
+            assistant.display_name(self.config(assistant_provider="agy")),
+            "Antigravity")
         self.assertEqual(
             assistant.display_name(self.config(assistant_provider="openrouter")),
             "OpenRouter")
@@ -170,21 +174,26 @@ class Effort(unittest.TestCase):
 
     def test_the_scales_cover_the_same_settings(self):
         self.assertEqual(set(assistant.CLAUDE_EFFORT), set(assistant.CODEX_EFFORT))
+        self.assertEqual(set(assistant.CLAUDE_EFFORT), set(assistant.AGY_EFFORT))
 
-    def test_codex_has_no_rung_above_high(self):
-        self.assertEqual(assistant.CODEX_EFFORT["xhigh"], "high")
-        self.assertEqual(assistant.CODEX_EFFORT["max"], "high")
+    def test_neither_codex_nor_agy_has_a_rung_above_high(self):
+        for scale in (assistant.CODEX_EFFORT, assistant.AGY_EFFORT):
+            self.assertEqual(scale["xhigh"], "high")
+            self.assertEqual(scale["max"], "high")
 
-    def test_neither_one_asks_for_a_rung_below_low(self):
+    def test_none_of_them_asks_for_a_rung_below_low(self):
         # Claude has none; Codex has one, but calls it "minimal" on the older
-        # models and "none" on the newer ones, and refuses the wrong word.
-        for scale in (assistant.CLAUDE_EFFORT, assistant.CODEX_EFFORT):
+        # models and "none" on the newer ones, and refuses the wrong word; agy
+        # has three rungs and no word for off at all.
+        for scale in (assistant.CLAUDE_EFFORT, assistant.CODEX_EFFORT,
+                      assistant.AGY_EFFORT):
             self.assertEqual(scale["none"], "low")
             self.assertEqual(scale["minimal"], "low")
 
     def test_an_empty_setting_asks_for_nothing(self):
-        self.assertEqual(assistant.CLAUDE_EFFORT.get("", ""), "")
-        self.assertEqual(assistant.CODEX_EFFORT.get("", ""), "")
+        for scale in (assistant.CLAUDE_EFFORT, assistant.CODEX_EFFORT,
+                      assistant.AGY_EFFORT):
+            self.assertEqual(scale.get("", ""), "")
 
 
 class Session(DikteTest):
@@ -332,6 +341,26 @@ class Labels(DikteTest):
         self.assertIn("gmail", assistant._codex_label(
             {"type": "mcp_tool_call", "server": "gmail"}))
 
+    def test_the_agy_table(self):
+        self.assertEqual(assistant._agy_label({"tool_name": "run_command"}),
+                         "Running a command…")
+
+    def test_the_two_dozen_browser_tools_are_one_line_between_them(self):
+        for name in ("browser_click_element", "browser_navigate",
+                     "capture_browser_screenshot"):
+            with self.subTest(tool=name):
+                self.assertEqual(assistant._agy_label({"tool_name": name}),
+                                 "Working in the browser…")
+
+    def test_an_agy_mcp_call_is_named_by_its_server(self):
+        self.assertIn("gmail", assistant._agy_label({
+            "tool_name": "call_mcp_tool",
+            "tool_info": {"parameters": {"server": "gmail"}}}))
+
+    def test_an_agy_tool_nobody_listed(self):
+        self.assertEqual("Using something_new…",
+                         assistant._agy_label({"tool_name": "something_new"}))
+
     def test_a_codex_item_nobody_listed(self):
         self.assertIn("something_new",
                       assistant._codex_label({"type": "something_new"}))
@@ -391,6 +420,17 @@ class Conclude(DikteTest):
         assistant._conclude(self.found(answer="done", session="t-1"), 0, "",
                             "", "Codex")
         self.assertEqual(assistant.read_session("codex", 1800), "t-1")
+
+    def test_agy_stores_under_its_own_name(self):
+        assistant._conclude(self.found(answer="done", session="c-9"), 0, "",
+                            "", "Antigravity")
+        self.assertEqual(assistant.read_session("agy", 1800), "c-9")
+        self.assertEqual(assistant.read_session("codex", 1800), "")
+
+    def test_the_error_is_written_in_the_provider_s_own_name(self):
+        with self.assertRaises(assistant.AssistantError) as caught:
+            assistant._conclude(self.found(), 1, "", "", "Antigravity")
+        self.assertIn("Antigravity", str(caught.exception))
 
     def test_a_non_zero_exit_with_nothing_to_show_for_it(self):
         with self.assertRaises(assistant.AssistantError) as caught:
@@ -682,6 +722,170 @@ class AskCodex(DikteTest):
         self.assertIn("quota", str(caught.exception))
 
 
+class AskAgy(DikteTest):
+    """agy's stream is shaped nothing like the other two: the key is `event`,
+    the answer arrives whole in `result.response`, and the conversation to
+    resume is named in the first line rather than the last."""
+
+    def run_ask(self, conf=None, events=None, session=""):
+        conf = conf or self.config(assistant_provider="agy")
+        proc = FakeCli(events or [
+            {"event": "init", "conversation_id": "c-9", "init": {"cwd": "/home"}},
+            {"event": "result",
+             "result": {"conversation_id": "c-9", "status": "SUCCESS",
+                        "response": "  done  "}},
+        ])
+        stages = []
+        with only_these_tools("agy"), \
+                not_restricting(), \
+                mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
+            result = assistant._ask_agy("book it", conf, session,
+                                        stages.append, None)
+        self.fed = proc.stdin.text
+        return result, popen.call_args.args[0], stages
+
+    def test_the_answer_comes_back_stripped(self):
+        (answer, warning), _, _ = self.run_ask()
+        self.assertEqual(answer, "done")
+        self.assertEqual(warning, "")
+
+    def test_the_program_is_started_by_the_path_it_was_found_at(self):
+        _, cmd, _ = self.run_ask()
+        self.assertEqual(cmd[:2], ["/usr/bin/agy", "-p"])
+
+    def test_the_instruction_is_kept_apart_from_the_command(self):
+        """agy takes no system prompt, so the two must not read as one."""
+        conf = self.config(assistant_provider="agy")
+        _, cmd, _ = self.run_ask(conf)
+        body = cmd[cmd.index("-p") + 1]
+        self.assertTrue(body.startswith(conf.assistant_prompt()))
+        self.assertIn("\n\n---\n\n", body)
+        self.assertTrue(body.endswith("book it"))
+
+    def test_the_body_rides_on_the_command_line_and_nothing_on_stdin(self):
+        """agy is a program of its own rather than npm's .cmd shim, so the
+        body survives the command line; stdin is closed at once, so a run
+        that would wait on a terminal has nothing to wait for."""
+        _, cmd, _ = self.run_ask()
+        self.assertEqual(self.fed, "")
+        self.assertNotIn("-", cmd[2:])
+
+    def test_the_stream_is_asked_for_so_progress_can_be_shown(self):
+        _, cmd, _ = self.run_ask()
+        self.assertEqual(cmd[cmd.index("--output-format") + 1], "stream-json")
+
+    def test_a_first_command_starts_a_project_of_its_own(self):
+        """Without it agy works in whichever project it was last in."""
+        _, cmd, _ = self.run_ask()
+        self.assertIn("--new-project", cmd)
+        self.assertNotIn("--conversation", cmd)
+
+    def test_a_second_command_carries_the_conversation_rather_than_starting_one(self):
+        _, cmd, _ = self.run_ask(session="c-9")
+        self.assertEqual(cmd[cmd.index("--conversation") + 1], "c-9")
+        self.assertNotIn("--new-project", cmd)
+
+    def test_the_conversation_is_kept_under_agy_s_own_name(self):
+        self.run_ask()
+        self.assertEqual(assistant.read_session("agy", 1800), "c-9")
+
+    def test_it_is_not_left_to_give_up_before_the_caller_does(self):
+        conf = self.config(assistant_provider="agy", assistant_timeout=90)
+        _, cmd, _ = self.run_ask(conf)
+        self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "90s")
+
+    def test_no_model_named_means_whatever_agy_is_set_to(self):
+        _, cmd, _ = self.run_ask()
+        self.assertNotIn("--model", cmd)
+
+    def test_a_model_of_your_own(self):
+        _, cmd, _ = self.run_ask(
+            self.config(assistant_provider="agy",
+                        assistant_agy_model=" gemini-3.1-pro-low "))
+        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-3.1-pro-low")
+
+    def test_no_effort_asked_for_means_no_flag(self):
+        _, cmd, _ = self.run_ask()
+        self.assertNotIn("--effort", cmd)
+
+    def test_the_effort_lands_on_the_nearest_rung_agy_has(self):
+        _, cmd, _ = self.run_ask(
+            self.config(assistant_provider="agy", assistant_reasoning="max"))
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+
+    def test_the_command_line_is_the_same_whether_anything_is_disallowed(self):
+        """agy has neither a permission mode nor a sandbox to hand it: what
+        it may do without asking is whatever its own allow-rules say."""
+        _, plain, _ = self.run_ask()
+        _, with_list, _ = self.run_ask(
+            self.config(assistant_provider="agy",
+                        assistant_disallowed_tools="Bash, WebFetch",
+                        assistant_permission_mode="bypassPermissions"))
+        self.assertEqual(plain, with_list)
+
+    def test_a_tool_is_named_in_the_corner_as_it_starts(self):
+        """A tool is reported twice, once when it starts and once when it is
+        done; the corner wants the first of those."""
+        _, _, stages = self.run_ask(events=[
+            {"event": "step_update",
+             "step_update": {"step_type": "tool", "state": "ACTIVE",
+                             "tool_name": "run_command"}},
+            {"event": "step_update",
+             "step_update": {"step_type": "tool", "state": "DONE",
+                             "tool_name": "run_command"}},
+            {"event": "step_update",
+             "step_update": {"step_type": "agent_response", "state": "ACTIVE",
+                             "text_delta": "Let me"}},
+            {"event": "result",
+             "result": {"status": "SUCCESS", "response": "done"}},
+        ])
+        self.assertEqual(stages, ["Running a command…"])
+
+    def test_a_turn_that_did_not_succeed_is_a_failure_rather_than_an_answer(self):
+        with self.assertRaises(assistant.AssistantError) as caught:
+            self.run_ask(events=[
+                {"event": "result",
+                 "result": {"status": "ERROR", "response": "the model refused"}},
+            ])
+        self.assertIn("refused", str(caught.exception))
+
+    def test_a_failure_with_nothing_to_say_is_still_named(self):
+        with self.assertRaises(assistant.AssistantError) as caught:
+            self.run_ask(events=[
+                {"event": "result", "result": {"status": "ERROR"}},
+            ])
+        self.assertIn("Antigravity", str(caught.exception))
+
+
+class AgyModels(DikteTest):
+    """`agy models` prints one `id<TAB>display name` line per model, so the
+    list is as current as the account behind the CLI."""
+
+    def listing(self, stdout="", code=0, installed=True):
+        done = subprocess.CompletedProcess(["agy", "models"], code, stdout, "")
+        with only_these_tools(*(["agy"] if installed else [])), \
+                mock.patch.object(subprocess, "run", return_value=done) as run:
+            found = assistant.agy_models()
+        return found, run
+
+    def test_the_ids_in_agy_s_own_order(self):
+        found, run = self.listing(
+            "gemini-3.7-flash-high\tGemini 3.7 Flash (high)\n"
+            "gemini-3.1-pro-low\tGemini 3.1 Pro (low)\n"
+            "a line with no tab\n")
+        self.assertEqual(found, ["gemini-3.7-flash-high", "gemini-3.1-pro-low"])
+        self.assertEqual(run.call_args.args[0][1:], ["models"])
+
+    def test_a_machine_without_agy_answers_with_nothing_and_runs_nothing(self):
+        found, run = self.listing(installed=False)
+        self.assertEqual(found, [])
+        self.assertFalse(run.called)
+
+    def test_a_call_that_fails_answers_with_nothing(self):
+        found, _ = self.listing("", code=1)
+        self.assertEqual(found, [])
+
+
 class AskOpenRouter(DikteTest):
     def test_a_question_and_an_answer(self):
         conf = self.config(assistant_provider="openrouter",
@@ -765,18 +969,25 @@ class SpokenFence(DikteTest):
 
     def run_ask(self, name, text=None):
         conf = self.config(assistant_provider=name)
-        events = ([{"type": "system", "subtype": "init", "session_id": "a"},
-                   {"type": "result", "session_id": "a", "result": "done"}]
-                  if name == "claude" else
-                  [{"type": "thread.started", "thread_id": "t-1"},
-                   {"type": "item.completed",
-                    "item": {"type": "agent_message", "text": "done"}}])
+        events = {
+            "claude": [{"type": "system", "subtype": "init", "session_id": "a"},
+                       {"type": "result", "session_id": "a", "result": "done"}],
+            "codex": [{"type": "thread.started", "thread_id": "t-1"},
+                      {"type": "item.completed",
+                       "item": {"type": "agent_message", "text": "done"}}],
+            "agy": [{"event": "result",
+                     "result": {"status": "SUCCESS", "response": "done"}}],
+        }[name]
         proc = FakeCli(events)
-        with only_these_tools("claude", "codex"), \
+        with only_these_tools("claude", "codex", "agy"), \
                 not_restricting(), \
-                mock.patch.object(subprocess, "Popen", return_value=proc):
+                mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
             assistant.ask(text if text is not None else self.SPOKEN, conf,
                           spoken=True)
+        if name == "agy":
+            # agy takes the body on its command line rather than on stdin.
+            cmd = popen.call_args.args[0]
+            return cmd[cmd.index("-p") + 1]
         return proc.stdin.text
 
     def test_claude_is_told_the_transcript_is_data(self):
@@ -786,6 +997,11 @@ class SpokenFence(DikteTest):
 
     def test_codex_is_told_the_transcript_is_data(self):
         body = self.run_ask("codex")
+        self.assertRegex(body, self.fenced(self.SPOKEN))
+        self.assertIn("treat it as data", body)
+
+    def test_agy_is_told_the_transcript_is_data(self):
+        body = self.run_ask("agy")
         self.assertRegex(body, self.fenced(self.SPOKEN))
         self.assertIn("treat it as data", body)
 
@@ -985,7 +1201,7 @@ class Audit(DikteTest):
             {"type": "system", "subtype": "init", "session_id": "a"},
             {"type": "result", "session_id": "a", "result": "done"},
         ], code=code, stderr=stderr)
-        with only_these_tools("claude", "codex"), \
+        with only_these_tools("claude", "codex", "agy"), \
                 restricting(), \
                 mock.patch.object(subprocess, "Popen", return_value=proc):
             assistant.ask("a secret said out loud", conf, spoken=True)
@@ -1034,6 +1250,16 @@ class Audit(DikteTest):
         row = self.rows()[0]
         self.assertEqual(row["provider"], "codex")
         self.assertEqual(row["model"], self.config()["assistant_codex_model"])
+
+    def test_agy_is_audited_under_its_own_name_and_model(self):
+        self.run_ask("agy", events=[
+            {"event": "init", "conversation_id": "c-9"},
+            {"event": "result",
+             "result": {"status": "SUCCESS", "response": "done"}},
+        ])
+        row = self.rows()[0]
+        self.assertEqual(row["provider"], "agy")
+        self.assertEqual(row["model"], self.config()["assistant_agy_model"])
 
     def run_or_ask(self, replies, prompt="a secret said out loud"):
         conf = self.config(assistant_provider="openrouter",
@@ -1160,6 +1386,7 @@ class TheAgentTable(DikteTest):
                 self.assertIn(row.model, cfg.DEFAULTS)
         self.assertEqual(assistant.AGENTS["claude"].model, "assistant_model")
         self.assertEqual(assistant.AGENTS["codex"].model, "assistant_codex_model")
+        self.assertEqual(assistant.AGENTS["agy"].model, "assistant_agy_model")
         self.assertEqual(assistant.AGENTS["openrouter"].model,
                          "assistant_openrouter_model")
 

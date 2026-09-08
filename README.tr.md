@@ -71,7 +71,7 @@ makinede tutan seçenek burada llama.cpp'dir. Sesi yazıya çevirmeyi istersen
 **OpenAI**, **Groq** ya da **OpenRouter**'da (`gpt-4o-transcribe`),
 **Google AI Studio**'da ya da Türkçesi ve zaman damgası birlikte olan
 **ElevenLabs** Scribe'da çalıştırabilirsin; temizleme de kuruluysa Claude
-Code veya Codex'te çalıştırılabilir, sesi yazıya çevirmenin hâlihazırda
+Code, Codex veya Antigravity'de çalıştırılabilir, sesi yazıya çevirmenin hâlihazırda
 kullandığı Google anahtarıyla Google AI Studio'da, ya da bir GLM kodlama
 planı anahtarının açtığı OpenAI-uyumlu uç nokta üzerinden Z.ai'de.
 Anahtarları boş bırakırsan `OPENAI_API_KEY`, `GROQ_API_KEY`,
@@ -150,10 +150,12 @@ olmasını ister.
   yapıştırır: cevabı ya da ne yapıldığını söyleyen bir cümle. Kendi açacağın
   oturumun aynısıdır, yani skill'lerin ve bağlı servislerin oradadır; "bunu
   perşembe üçe takvime koy" cümlesini Claude olmayan bir pencerede söyleyebilir
-  olmanı sağlayan da budur. Codex (`codex exec`) da aynı şekilde çalışır;
-  OpenRouter ise ikisi de kurulu olmayan bir makinede düz soru cevap için
-  duruyor. Sağlayıcı, model, izinler ve çalışma dizini Ayarlar → Ajan
-  sekmesinde; arka arkaya verilen komutlar tek bir konuşmada kalır.
+  olmanı sağlayan da budur. Codex (`codex exec`) ile Antigravity (`agy -p`) da
+  aynı şekilde çalışır; ama Antigravity'ye Dikte bir izin kipi ya da sandbox
+  vermez, sormadan ne yapabileceğini kendi allow-rule'ları belirler. OpenRouter
+  ise hiçbiri kurulu olmayan bir makinede düz soru cevap için duruyor.
+  Sağlayıcı, model, izinler ve çalışma dizini Ayarlar → Ajan sekmesinde; arka
+  arkaya verilen komutlar tek bir konuşmada kalır.
 - **Toplantılar** mikrofonla hoparlör çıkışından aynı anda kaydedilir; kimin ne
   dediği tahmin edilmez, sesin hangi kanaldan geldiğiyle belli olur. İki taraf
   ayrı ayrı yazıya çevrilip tek bir zaman damgalı transkriptte birleştirilir,
@@ -192,9 +194,9 @@ config.py         diskteki ayarlar, geçmiş ve toplantı dizini
 paths.py          bunların her sistemde nerede durduğu, eski yerden taşınma
 audio.py          PCM kaydı: diktede pw-record ya da ffmpeg, toplantıda ffmpeg ve hoparlör
 meeting.py        kanal ayırma, konuşmacı etiketi, temizleme, tutanak
-assistant.py      dikteyi Claude Code, Codex ya da OpenRouter'dan geçirme
+assistant.py      dikteyi Claude Code, Codex, Antigravity ya da OpenRouter'dan geçirme
 api.py            transkript ve temizleme istekleri (yalnız stdlib)
-cleanup.py        transkripti kim temizler: OpenRouter, Google, Z.ai, burası, Claude ya da Codex
+cleanup.py        transkripti kim temizler: OpenRouter, Google, Z.ai, burası, Claude, Codex ya da Antigravity
 ggml.py           whisper.cpp ve llama.cpp'yi indirip burada çalıştırma
 hub.py            GitHub ve Hugging Face'te bugün ne olduğu
 worker.py         transkript → temizleme → pano → yapıştırma

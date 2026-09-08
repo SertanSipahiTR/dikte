@@ -11,12 +11,15 @@ from PyQt6.QtWidgets import (
 )
 
 import api
+import assistant
 import cleanup
 import config as cfg
 import ggml
 from i18n import t
 from modelbox import LocalModelBox
-from settings_widgets import CODEX_MODELS, REASONING_LEVELS, Tab, row, select_data
+from settings_widgets import (
+    AGY_MODELS, CODEX_MODELS, REASONING_LEVELS, Tab, refill, row, select_data,
+)
 
 # The provider box offers what config knows how to reach, this machine first.
 TRANSCRIBE_PROVIDERS = ([("This machine (whisper.cpp)", "local")]
@@ -76,6 +79,9 @@ class ApiTab(Tab):
     cleaner_changed = pyqtSignal(str, str, str)
     # The OpenRouter list, which the Meeting tab offers for the minutes too.
     openrouter_models = pyqtSignal(list)
+    # The models agy offers, asked of it at open: the Agent tab's box is
+    # filled from the same answer as the cleanup box here.
+    agy_models = pyqtSignal(list)
 
     def __init__(self, conf):
         super().__init__(conf)
@@ -179,10 +185,10 @@ class ApiTab(Tab):
             "OpenRouter is the quickest and the only one that needs nothing "
             "installed. Google AI Studio cleans up on the key speech to text "
             "already uses, and Z.ai on the key a GLM coding plan opens. "
-            "llama.cpp runs here, on a model downloaded below. Claude Code and "
-            "Codex clean up on the subscription you already have, without a "
-            "second key, and take a few seconds longer because each one opens "
-            "a session to do it."
+            "llama.cpp runs here, on a model downloaded below. Claude Code, "
+            "Codex and Antigravity clean up on the subscription you already "
+            "have, without a second key, and take a few seconds longer because "
+            "each one opens a session to do it."
         ))
         self.cleanup_provider.currentIndexChanged.connect(self.show_cleaner)
         orr_form.addRow(t("Runs on"), self.cleanup_provider)
@@ -225,6 +231,11 @@ class ApiTab(Tab):
         self.cleanup_codex_model.setEditable(True)
         self.cleanup_codex_model.addItems([t("Codex's own default")] + CODEX_MODELS)
         orr_form.addRow(t("Model"), self.cleanup_codex_model)
+
+        self.cleanup_agy_model = QComboBox()
+        self.cleanup_agy_model.setEditable(True)
+        self.cleanup_agy_model.addItems([t("Antigravity's own default")] + AGY_MODELS)
+        orr_form.addRow(t("Model"), self.cleanup_agy_model)
 
         self.cleanup_reasoning = QComboBox()
         for label, value in REASONING_LEVELS:
@@ -289,6 +300,7 @@ class ApiTab(Tab):
         self._models_loaded.connect(self._on_models_loaded)
         self._google_models_loaded.connect(self._on_google_models_loaded)
         self._zai_models_loaded.connect(self._on_zai_models_loaded)
+        self.agy_models.connect(self._offer_agy_models)
         self._transcribe_models_loaded.connect(self._on_transcribe_models_loaded)
         self._test_done.connect(self._on_test_done)
 
@@ -324,6 +336,7 @@ class ApiTab(Tab):
         select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
         self._fetch_lists()
+        self._load_agy_models()
         self.local_gpu.setChecked(conf["local_gpu"])
         self.local_preload.setChecked(conf["local_preload"])
         self.local_threads.setValue(int(conf["local_threads"]))
@@ -339,6 +352,9 @@ class ApiTab(Tab):
         self.cleanup_claude_model.setCurrentText(conf["cleanup_claude_model"])
         self.cleanup_codex_model.setCurrentText(
             conf["cleanup_codex_model"] or t("Codex's own default")
+        )
+        self.cleanup_agy_model.setCurrentText(
+            conf["cleanup_agy_model"] or t("Antigravity's own default")
         )
         select_data(self.cleanup_provider, conf["cleanup_provider"])
         self.show_cleaner()  # selecting index 0 fires no signal
@@ -379,6 +395,11 @@ class ApiTab(Tab):
         codex_cleanup_model = self.cleanup_codex_model.currentText().strip()
         entered["cleanup_codex_model"] = (
             "" if codex_cleanup_model == t("Codex's own default") else codex_cleanup_model
+        )
+        agy_cleanup_model = self.cleanup_agy_model.currentText().strip()
+        entered["cleanup_agy_model"] = (
+            "" if agy_cleanup_model == t("Antigravity's own default")
+            else agy_cleanup_model
         )
         entered["cleanup_reasoning"] = self.cleanup_reasoning.currentData() or ""
         entered["local_llm_model"] = self.local_llm.selected()
@@ -438,6 +459,27 @@ class ApiTab(Tab):
             self._load_google_models()
         if self.conf.zai_key():
             self._load_zai_models()
+
+    def _load_agy_models(self):
+        """Ask Antigravity which models it offers, off the interface thread.
+
+        agy answers over the network rather than from a cache, so the couple
+        of seconds it takes are spent where nobody is waiting. Skipped when
+        agy is not installed, which is also when the built-in list stays on
+        screen and nobody is running Antigravity anyway.
+        """
+        if not shutil.which("agy"):
+            return
+
+        def work():
+            found = assistant.agy_models()
+            if found:
+                self.agy_models.emit(found)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _offer_agy_models(self, models):
+        refill(self.cleanup_agy_model, t("Antigravity's own default"), models)
 
     def _load_transcribe_models(self):
         """The model list of whichever provider is selected."""
@@ -623,6 +665,8 @@ class ApiTab(Tab):
                                         provider == "claude")
         self.cleanup_form.setRowVisible(self.cleanup_codex_model,
                                         provider == "codex")
+        self.cleanup_form.setRowVisible(self.cleanup_agy_model,
+                                        provider == "agy")
         self.cleanup_form.setRowVisible(self.cleanup_reasoning,
                                         provider != "local")
         self.cleanup_form.setRowVisible(self.local_llm, provider == "local")
@@ -690,6 +734,10 @@ class ApiTab(Tab):
         if provider == "codex":
             text = self.cleanup_codex_model.currentText().strip()
             return "codex" if not text or text == t("Codex's own default") else text
+        if provider == "agy":
+            text = self.cleanup_agy_model.currentText().strip()
+            return ("agy" if not text or text == t("Antigravity's own default")
+                    else text)
         if provider == "local":
             return self.local_llm.selected()
         return self.cleanup_model.currentText().strip()

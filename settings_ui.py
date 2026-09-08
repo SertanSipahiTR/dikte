@@ -69,6 +69,8 @@ class SettingsWindow(QDialog):
         # list serves both boxes that offer its models.
         self.api.cleaner_changed.connect(self.meeting.follow_cleaner)
         self.api.openrouter_models.connect(self.meeting.offer_models)
+        # And the one answer from agy serves both boxes that offer its models.
+        self.api.agy_models.connect(self.agent.offer_agy_models)
 
         # Save keeps the window open, so the window is closed with the titlebar
         # cross (or Escape) instead. A "Cancel" next to it would be a lie: the

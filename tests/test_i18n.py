@@ -147,6 +147,8 @@ class Names(DikteTest):
         i18n.set_language("tr")
         self.assertEqual(i18n.name("Claude", "dative"), "Claude'a")
         self.assertEqual(i18n.name("Codex", "dative"), "Codex'e")
+        self.assertEqual(i18n.name("Antigravity", "dative"), "Antigravity'ye")
+        self.assertEqual(i18n.name("Antigravity", "accusative"), "Antigravity'yi")
         self.assertEqual(i18n.name("OpenRouter", "accusative"), "OpenRouter'ı")
 
     def test_no_case_asked_for(self):
@@ -267,7 +269,8 @@ class DynamicLabels(unittest.TestCase):
     def test_tool_progress_labels(self):
         import assistant
         for label in (*assistant.CLAUDE_TOOLS.values(),
-                      *assistant.CODEX_ITEMS.values()):
+                      *assistant.CODEX_ITEMS.values(),
+                      *assistant.AGY_TOOLS.values()):
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
 

@@ -106,6 +106,7 @@ class Provider(DikteTest):
     def test_what_each_one_runs(self):
         self.assertEqual(cleanup.executable("claude"), "claude")
         self.assertEqual(cleanup.executable("codex"), "codex")
+        self.assertEqual(cleanup.executable("agy"), "agy")
         self.assertEqual(cleanup.executable("openrouter"), "")
         self.assertEqual(cleanup.executable("google"), "")
         self.assertEqual(cleanup.executable("zai"), "")
@@ -124,6 +125,13 @@ class Provider(DikteTest):
         self.assertEqual(
             cleanup.model(self.config(cleanup_provider="codex",
                                       cleanup_codex_model="gpt-5.4")), "gpt-5.4")
+        # Antigravity is left on its own default the way Codex is.
+        self.assertEqual(
+            cleanup.model(self.config(cleanup_provider="agy")), "agy")
+        self.assertEqual(
+            cleanup.model(self.config(cleanup_provider="agy",
+                                      cleanup_agy_model="gemini-3.7-flash-low")),
+            "gemini-3.7-flash-low")
         self.assertEqual(
             cleanup.model(self.config(cleanup_provider="google",
                                       cleanup_google_model="gemini-2.5-flash")),
@@ -364,6 +372,71 @@ class Codex(DikteTest):
     def test_an_answer_of_nothing(self):
         with self.assertRaises(cleanup.CleanupError):
             self.run_cleanup(stdout="tokens used 400", last_message="")
+
+
+class Antigravity(DikteTest):
+    """agy runs the same way Codex does, the rules in front of the
+    transcript; but it is a program of its own rather than npm's .cmd shim,
+    so the body rides on the command line and stdin stays empty."""
+
+    def setUp(self):
+        super().setUp()
+        self.conf = self.config(cleanup_provider="agy")
+        self.patch_attr(cleanup.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def run_cleanup(self, text="uh, book it", **kwargs):
+        patcher, calls = fake_run(**kwargs)
+        with patcher:
+            answer = cleanup.run(text, self.conf, "the rules")
+        return answer, calls[0]
+
+    def test_the_rules_ride_in_front_of_the_transcript(self):
+        answer, cmd = self.run_cleanup(stdout="Book it.\n")
+        self.assertEqual(answer, "Book it.")
+        self.assertEqual(cmd[:2], ["/usr/bin/agy", "-p"])
+        self.assertRegex(
+            cmd[2],
+            r"\Athe rules\n\n---\n\n<transcript-([0-9a-f]{16})>\nuh, book it"
+            r"\n</transcript-\1>\Z")
+        self.assertEqual(cmd.stdin, "")
+
+    def test_it_starts_somewhere_of_its_own_and_takes_no_slash_commands(self):
+        """Without --new-project agy works in whichever project it was last
+        in; a transcript that begins with a slash is still a transcript."""
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertIn("--new-project", cmd)
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertEqual(cmd[cmd.index("--output-format") + 1], "text")
+
+    def test_it_is_not_left_to_give_up_before_the_caller_does(self):
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertEqual(cmd[cmd.index("--print-timeout") + 1], "180s")
+
+    def test_the_model_is_left_alone_until_one_is_typed_in(self):
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertNotIn("--model", cmd)
+        self.conf["cleanup_agy_model"] = "gemini-3.7-flash-low"
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "gemini-3.7-flash-low")
+
+    def test_the_thinking_setting_lands_on_the_nearest_rung_agy_has(self):
+        self.conf["cleanup_reasoning"] = "max"
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
+
+    def test_no_thinking_setting_means_no_flag(self):
+        _, cmd = self.run_cleanup(stdout="Book it.")
+        self.assertNotIn("--effort", cmd)
+
+    def test_an_answer_of_nothing_is_a_failure_rather_than_an_empty_paste(self):
+        with self.assertRaises(cleanup.CleanupError):
+            self.run_cleanup(stdout="   ")
+
+    def test_a_program_that_is_not_installed_says_so_before_running_anything(self):
+        self.patch_attr(cleanup.shutil, "which", lambda name: "")
+        with self.assertRaises(cleanup.CleanupError) as caught:
+            self.run_cleanup(stdout="Book it.")
+        self.assertIn("agy", str(caught.exception))
 
 
 @windows_only
@@ -743,11 +816,12 @@ class TheCleanerTable(DikteTest):
                 self.assertIn(cleanup.CLEANERS[name].key, cfg.DEFAULTS)
                 self.assertIn(cleanup.CLEANERS[name].model, cfg.DEFAULTS)
 
-    def test_the_rows_that_run_a_program_are_the_two_agents(self):
+    def test_the_rows_that_run_a_program_are_the_three_agents(self):
         self.assertEqual({name for name, row in cleanup.CLEANERS.items()
-                          if row.executable}, {"claude", "codex"})
+                          if row.executable}, {"claude", "codex", "agy"})
         self.assertEqual(cleanup.CLEANERS["claude"].fallback, "haiku")
         self.assertEqual(cleanup.CLEANERS["codex"].fallback, "codex")
+        self.assertEqual(cleanup.CLEANERS["agy"].fallback, "agy")
 
     def test_the_labels_are_the_ones_the_settings_window_shows(self):
         import settings_api

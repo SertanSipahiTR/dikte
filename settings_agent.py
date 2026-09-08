@@ -13,7 +13,9 @@ from PyQt6.QtWidgets import (
 import assistant
 import config as cfg
 from i18n import t
-from settings_widgets import CODEX_MODELS, REASONING_LEVELS, Tab, row, select_data
+from settings_widgets import (
+    AGY_MODELS, CODEX_MODELS, REASONING_LEVELS, Tab, refill, row, select_data,
+)
 
 ASSISTANT_PROVIDERS = [(who.label, name) for name, who in assistant.AGENTS.items()]
 # Aliases resolve to the newest model of that name, so they age better than an
@@ -52,9 +54,9 @@ class AgentTab(Tab):
             "This shortcut records the same way dictation does, but the "
             "transcript is not what gets pasted. It goes to an agent as a "
             "command, and what comes back is pasted instead: the answer to a "
-            "question, or a sentence saying what was done. Claude Code and "
-            "Codex run as the session you would have opened yourself, with your "
-            "skills, your connected services and your account."
+            "question, or a sentence saying what was done. Claude Code, Codex "
+            "and Antigravity run as the session you would have opened yourself, "
+            "with your skills, your connected services and your account."
         ))
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -137,7 +139,8 @@ class AgentTab(Tab):
             "Tools Claude Code may not touch, by the names it gives them "
             "and separated by commas — “Bash, WebFetch” for example. Left "
             "empty, the agent keeps its own defaults. Codex is held by its "
-            "sandbox instead: this does nothing there."
+            "sandbox instead, and Antigravity by its own allow-rules: this "
+            "does nothing there."
         ))
         claude_form.addRow(t("Disallow tools"), self.assistant_disallowed_tools)
         layout.addWidget(self.claude_box)
@@ -155,6 +158,23 @@ class AgentTab(Tab):
             self.assistant_codex_sandbox.addItem(t(label), value)
         codex_form.addRow(t("Sandbox"), self.assistant_codex_sandbox)
         layout.addWidget(self.codex_box)
+
+        self.agy_box = QGroupBox(t("Antigravity"))
+        agy_form = QFormLayout(self.agy_box)
+        self.assistant_agy_model = QComboBox()
+        self.assistant_agy_model.setEditable(True)
+        self.assistant_agy_model.addItem(t("Antigravity's own default"), "")
+        for name in AGY_MODELS:
+            self.assistant_agy_model.addItem(name, name)
+        agy_form.addRow(t("Model"), self.assistant_agy_model)
+        agy_note = QLabel(t(
+            "Antigravity has neither a permission mode nor a sandbox to hand "
+            "it, so what it may do without asking is whatever its own "
+            "allow-rules say. The working directory still applies."
+        ))
+        agy_note.setWordWrap(True)
+        agy_form.addRow(agy_note)
+        layout.addWidget(self.agy_box)
 
         self.openrouter_box = QGroupBox("OpenRouter")
         or_form = QFormLayout(self.openrouter_box)
@@ -240,6 +260,9 @@ class AgentTab(Tab):
         self.assistant_disallowed_tools.setText(conf["assistant_disallowed_tools"])
         self.assistant_codex_model.setCurrentText(conf["assistant_codex_model"])
         select_data(self.assistant_codex_sandbox, conf["assistant_codex_sandbox"])
+        self.assistant_agy_model.setCurrentText(
+            conf["assistant_agy_model"] or t("Antigravity's own default")
+        )
         self.assistant_openrouter_model.setCurrentText(conf["assistant_openrouter_model"])
         self._assistant_provider_changed()  # selecting index 0 fires no signal
         select_data(self.assistant_reasoning, conf["assistant_reasoning"])
@@ -270,6 +293,10 @@ class AgentTab(Tab):
         )
         entered["assistant_codex_sandbox"] = (self.assistant_codex_sandbox.currentData()
                                               or "workspace-write")
+        agy_model = self.assistant_agy_model.currentText().strip()
+        entered["assistant_agy_model"] = (
+            "" if agy_model == t("Antigravity's own default") else agy_model
+        )
         entered["assistant_openrouter_model"] = (
             self.assistant_openrouter_model.currentText().strip()
             or cfg.DEFAULTS["assistant_openrouter_model"]
@@ -289,6 +316,7 @@ class AgentTab(Tab):
         provider = self.assistant_provider.currentData() or "claude"
         self.claude_box.setVisible(provider == "claude")
         self.codex_box.setVisible(provider == "codex")
+        self.agy_box.setVisible(provider == "agy")
         self.openrouter_box.setVisible(provider == "openrouter")
         self._refresh_assistant_status()
 
@@ -314,6 +342,10 @@ class AgentTab(Tab):
             self.assistant_session_status.setText(
                 t("Last used {minutes} min ago.", minutes=int(age // 60))
             )
+
+    def offer_agy_models(self, models):
+        """The models agy itself offers, asked for at open by the API tab."""
+        refill(self.assistant_agy_model, t("Antigravity's own default"), models)
 
     def _reset_assistant_session(self):
         assistant.clear_session()

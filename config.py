@@ -477,6 +477,7 @@ DEFAULTS = {
     "cleanup_zai_model": "glm-4.6",
     "cleanup_claude_model": "haiku",   # Claude Code: an alias, or a full model id
     "cleanup_codex_model": "",         # empty -> whatever Codex is set to
+    "cleanup_agy_model": "",           # empty -> whatever Antigravity is set to
     "cleanup_reasoning": "",        # empty -> whatever the model does by default
 
     # The words for the marks ("nokta", "comma"), swapped for the marks
@@ -567,7 +568,7 @@ DEFAULTS = {
 
     # --- speaking a command to an agent -------------------------------------
     "assistant_shortcut": "",       # empty -> tray only
-    "assistant_provider": "claude",  # claude | codex | openrouter
+    "assistant_provider": "claude",  # a name in assistant.PROVIDERS
     "assistant_model": "sonnet",    # Claude Code: an alias, or a full model id
     "assistant_permission_mode": "auto",
     # A deny list rather than an allow list: it composes with whatever the
@@ -581,6 +582,7 @@ DEFAULTS = {
     "assistant_disallowed_tools": "",    # empty -> the CLI's own defaults
     "assistant_codex_model": "",    # empty -> whatever Codex is set to
     "assistant_codex_sandbox": "workspace-write",
+    "assistant_agy_model": "",      # empty -> whatever Antigravity is set to
     "assistant_openrouter_model": "google/gemini-3.5-flash",
     "assistant_reasoning": "",      # empty -> the model's own default
     "assistant_dir": "",            # empty -> a directory of Dikte's own

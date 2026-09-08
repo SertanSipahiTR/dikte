@@ -64,8 +64,10 @@ def t(text, /, **kwargs):
 # by the sentence, so it arrives already inflected. English takes the name as it
 # is and puts the preposition in the sentence, where it belongs.
 _TR_CASES = {
-    "dative": {"Claude": "Claude'a", "Codex": "Codex'e", "OpenRouter": "OpenRouter'a"},
-    "accusative": {"Claude": "Claude'u", "Codex": "Codex'i", "OpenRouter": "OpenRouter'ı"},
+    "dative": {"Claude": "Claude'a", "Codex": "Codex'e", "OpenRouter": "OpenRouter'a",
+               "Antigravity": "Antigravity'ye"},
+    "accusative": {"Claude": "Claude'u", "Codex": "Codex'i",
+                   "OpenRouter": "OpenRouter'ı", "Antigravity": "Antigravity'yi"},
 }
 
 
@@ -327,16 +329,18 @@ TR = {
     "OpenRouter is the quickest and the only one that needs nothing installed. "
     "Google AI Studio cleans up on the key speech to text already uses, "
     "and Z.ai on the key a GLM coding plan opens. "
-    "llama.cpp runs here, on a model downloaded below. Claude Code and Codex "
-    "clean up on the subscription you already have, without a second key, "
-    "and take a few seconds longer because each one opens a session to do it.":
+    "llama.cpp runs here, on a model downloaded below. Claude Code, Codex and "
+    "Antigravity clean up on the subscription you already have, without a "
+    "second key, and take a few seconds longer because each one opens a "
+    "session to do it.":
         "En hızlısı OpenRouter'dır ve kurulu bir program istemeyen tek "
         "seçenektir. Google AI Studio temizliği, sesi yazıya çevirmenin "
         "hâlihazırda kullandığı anahtarla, Z.ai ise bir GLM kodlama planı "
         "anahtarıyla yapar. llama.cpp burada çalışır, "
-        "aşağıda indirilen modelle. Claude Code ile Codex, temizliği hâlihazırda "
-        "ödediğin abonelik üzerinden yapar, ikinci bir anahtar istemez; her "
-        "biri bunun için bir oturum açtığından birkaç saniye daha uzun sürer.",
+        "aşağıda indirilen modelle. Claude Code, Codex ve Antigravity, temizliği "
+        "hâlihazırda ödediğin abonelik üzerinden yapar, ikinci bir anahtar "
+        "istemez; her biri bunun için bir oturum açtığından birkaç saniye daha "
+        "uzun sürer.",
     "The transcript is sent to Google AI Studio, on the key speech to text "
     "already uses.":
         "Transkript, sesi yazıya çevirmenin hâlihazırda kullandığı anahtarla "
@@ -615,6 +619,9 @@ TR = {
         "{seconds} saniye içinde bitmedi.",
     "Claude ended with an error.": "Claude bir hatayla sonlandı.",
     "Codex ended with an error.": "Codex bir hatayla sonlandı.",
+    "{service} ended with an error.": "{service} bir hatayla sonlandı.",
+    "Working in the browser…": "Tarayıcıda çalışıyor…",
+    "Drawing…": "Çiziyor…",
     "{service} answered with nothing.": "{service} boş cevap verdi.",
     "It was not allowed to use: {tools}": "Şunları kullanmasına izin yoktu: {tools}",
     "The model returned an empty reply.": "Model boş cevap döndürdü.",
@@ -634,15 +641,15 @@ TR = {
     "This shortcut records the same way dictation does, but the transcript is "
     "not what gets pasted. It goes to an agent as a command, and what comes "
     "back is pasted instead: the answer to a question, or a sentence saying "
-    "what was done. Claude Code and Codex run as the session you would have "
-    "opened yourself, with your skills, your connected services and your "
-    "account.":
+    "what was done. Claude Code, Codex and Antigravity run as the session you "
+    "would have opened yourself, with your skills, your connected services and "
+    "your account.":
         "Bu kısayol dikte ile aynı şekilde kaydeder, ama yapıştırılan şey "
         "transkript değildir. Transkript bir ajana komut olarak gider ve yerine "
         "oradan döneni yapıştırılır: bir sorunun cevabı ya da ne yapıldığını "
-        "söyleyen bir cümle. Claude Code ve Codex, kendi açacağın oturumun "
-        "aynısı olarak çalışır: skill'lerinle, bağlı servislerinle ve kendi "
-        "hesabınla.",
+        "söyleyen bir cümle. Claude Code, Codex ve Antigravity, kendi açacağın "
+        "oturumun aynısı olarak çalışır: skill'lerinle, bağlı servislerinle ve "
+        "kendi hesabınla.",
     "How it runs": "Nasıl çalışıyor",
     "Runs on": "Şunun üstünde çalışır",
     "More thinking is slower, and you are standing in front of the screen while "
@@ -653,6 +660,14 @@ TR = {
     "Claude Code": "Claude Code",
     "Codex": "Codex",
     "Codex's own default": "Codex'in kendi varsayılanı",
+    "Antigravity": "Antigravity",
+    "Antigravity's own default": "Antigravity'nin kendi varsayılanı",
+    "Antigravity has neither a permission mode nor a sandbox to hand it, so "
+    "what it may do without asking is whatever its own allow-rules say. The "
+    "working directory still applies.":
+        "Antigravity'ye verilebilecek bir izin kipi ya da sandbox yok; sormadan "
+        "ne yapabileceğini kendi allow-rule'ları belirler. Çalışma dizini "
+        "burada da geçerli.",
     "Sandbox": "Kum havuzu",
     "Read anything, write in the working directory":
         "Her şeyi okusun, çalışma dizinine yazsın",
@@ -688,12 +703,12 @@ TR = {
     "Disallow tools": "Dokunmayacağı araçlar",
     "Tools Claude Code may not touch, by the names it gives them and "
     "separated by commas — “Bash, WebFetch” for example. Left empty, the "
-    "agent keeps its own defaults. Codex is held by its sandbox instead: "
-    "this does nothing there.":
+    "agent keeps its own defaults. Codex is held by its sandbox instead, and "
+    "Antigravity by its own allow-rules: this does nothing there.":
         "Claude Code'un dokunmayacağı araçlar, onların kendi adlarıyla ve "
         "virgülle ayrılmış — örneğin “Bash, WebFetch”. Boş bırakılırsa ajan "
-        "kendi varsayılanlarında kalır. Codex'i tutan kum havuzudur: bu ayar "
-        "orada bir şey yapmaz.",
+        "kendi varsayılanlarında kalır. Codex'i tutan kum havuzu, Antigravity'yi "
+        "tutan kendi allow-rule'larıdır: bu ayar orada bir şey yapmaz.",
     "Decide on its own, with the safety checks on":
         "Kendi karar versin, güvenlik denetimleri açık",
     "Allow everything": "Her şeye izin ver",

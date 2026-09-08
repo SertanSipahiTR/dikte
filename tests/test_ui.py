@@ -73,6 +73,7 @@ CHANGED = {
     "zai_api_key": "zk-test-key",
     "cleanup_claude_model": "opus",
     "cleanup_codex_model": "gpt-5",
+    "cleanup_agy_model": "gemini-3.7-flash-low",
     "cleanup_reasoning": "high",
     "local_model": "ggml-small.bin",
     "local_gpu": False,
@@ -94,6 +95,7 @@ CHANGED = {
     "assistant_disallowed_tools": "Bash, WebFetch",
     "assistant_codex_model": "gpt-5",
     "assistant_codex_sandbox": "read-only",
+    "assistant_agy_model": "gemini-3.1-pro-low",
     "assistant_openrouter_model": "some/agent-model",
     "assistant_reasoning": "high",
     "assistant_dir": "/tmp",
@@ -285,7 +287,8 @@ class Settings(DikteTest):
                  "google": window.api.cleanup_google_model_row,
                  "zai": window.api.cleanup_zai_model_row,
                  "claude": window.api.cleanup_claude_model,
-                 "codex": window.api.cleanup_codex_model}
+                 "codex": window.api.cleanup_codex_model,
+                 "agy": window.api.cleanup_agy_model}
         for provider, box in boxes.items():
             with self.subTest(provider=provider):
                 select_data(window.api.cleanup_provider, provider)
@@ -640,6 +643,34 @@ class Settings(DikteTest):
                    for i in range(window.agent.assistant_provider.count())]
         self.assertEqual(sorted(offered), sorted(assistant.PROVIDERS))
 
+    def test_the_agent_box_on_screen_belongs_to_whoever_answers(self):
+        """One box per provider, only the chosen one on screen: they have
+        nothing in common past the model."""
+        window = self.window(cfg.Config())
+        boxes = {"claude": window.agent.claude_box,
+                 "codex": window.agent.codex_box,
+                 "agy": window.agent.agy_box,
+                 "openrouter": window.agent.openrouter_box}
+        for provider, box in boxes.items():
+            with self.subTest(provider=provider):
+                select_data(window.agent.assistant_provider, provider)
+                shown = [name for name, other in boxes.items()
+                         if not other.isHidden()]
+                self.assertEqual(shown, [provider])
+
+    def test_the_models_agy_offers_fill_both_of_its_boxes(self):
+        """Asked of agy itself at open, off the interface thread, and the
+        cleaner's box and the agent's box are filled from the one answer;
+        what was typed in either stays."""
+        window = self.window(self.config(assistant_agy_model="mine"))
+        window.api.agy_models.emit(["gemini-9-flash", "gemini-9-pro"])
+        for combo in (window.api.cleanup_agy_model,
+                      window.agent.assistant_agy_model):
+            with self.subTest(box=combo.objectName() or "a box"):
+                offered = [combo.itemText(i) for i in range(combo.count())]
+                self.assertEqual(offered[1:], ["gemini-9-flash", "gemini-9-pro"])
+        self.assertEqual(window.agent.assistant_agy_model.currentText(), "mine")
+
     def test_every_thinking_level_offered_is_one_a_cli_understands(self):
         """Each maps the words to what its own flag accepts, and a level with
         no row in those tables falls to "" - which is the same answer as "the
@@ -650,6 +681,7 @@ class Settings(DikteTest):
             with self.subTest(level=label):
                 self.assertIn(value, assistant.CLAUDE_EFFORT)
                 self.assertIn(value, assistant.CODEX_EFFORT)
+                self.assertIn(value, assistant.AGY_EFFORT)
 
     def test_every_provider_can_have_a_model_offered_for_it(self):
         """The model box is filled by looking the provider up in a table of

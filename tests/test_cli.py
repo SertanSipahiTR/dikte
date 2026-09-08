@@ -13,6 +13,7 @@ import sys
 import unittest
 from unittest import mock
 
+import assistant
 import cleanup
 import cli
 import config as cfg
@@ -381,6 +382,13 @@ class Providers(DikteTest):
                 self.assertEqual(opts.provider, provider)
                 self.assertEqual(parser.parse_args(["test-key", provider]).which,
                                  provider)
+
+    def test_every_agent_the_settings_window_offers_is_a_choice_here_too(self):
+        for provider in assistant.PROVIDERS:
+            with self.subTest(provider=provider):
+                opts = cli.build_parser().parse_args(
+                    ["ask", "--provider", provider, "hi"])
+                self.assertEqual(opts.provider, provider)
 
     def test_the_model_list_is_read_from_the_chosen_provider(self):
         self.write_config({"groq_api_key": "gsk-test"})

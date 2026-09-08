@@ -70,7 +70,7 @@ machine whenever an OpenRouter key is set, and llama.cpp here is the option
 that keeps it in. Speech to text can instead run on **OpenAI**, **Groq** or
 **OpenRouter** (`gpt-4o-transcribe`), on **Google AI Studio**, or on
 **ElevenLabs** Scribe, the one with Turkish and timestamps both; cleanup on
-Claude Code or Codex when either is installed, on Google AI Studio with the
+Claude Code, Codex or Antigravity when one is installed, on Google AI Studio with the
 Google key speech to text already uses, or on Z.ai, on the OpenAI-compatible
 endpoint a GLM coding plan key opens. The keys fall back to `OPENAI_API_KEY`,
 `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY`, `ELEVENLABS_API_KEY`
@@ -149,11 +149,13 @@ running.
   what comes of it: the answer, or a sentence saying what was done. It is the
   session you would have opened yourself, so your skills and connected services
   are there, which is what makes "put that in my calendar on Thursday at three"
-  a thing you can say to a window that is not Claude. Codex (`codex exec`) runs
-  the same way, and OpenRouter is there as a plain question-and-answer fallback
-  for a machine with neither CLI on it. Provider, model, permissions and working
-  directory are under Settings → Agent, and commands close together stay in one
-  conversation.
+  a thing you can say to a window that is not Claude. Codex (`codex exec`) and
+  Antigravity (`agy -p`) run the same way, though Antigravity takes neither a
+  permission mode nor a sandbox from Dikte: what it may do without asking is
+  whatever its own allow-rules say. OpenRouter is there as a plain
+  question-and-answer fallback for a machine with no CLI on it. Provider,
+  model, permissions and working directory are under Settings → Agent, and
+  commands close together stay in one conversation.
 - **Meetings** are recorded from the microphone and the speaker output at the
   same time, which settles who said what by the channel a voice arrived on
   instead of guessing at it. The two sides are transcribed separately and
@@ -192,9 +194,9 @@ config.py         the settings, the history and the meeting index on disk
 paths.py          where those live on each system, and the move from where they were
 audio.py          PCM capture: pw-record or ffmpeg for dictation, ffmpeg and the speakers for a meeting
 meeting.py        channel split, speaker labelling, cleanup, minutes
-assistant.py      running a dictation through Claude Code, Codex or OpenRouter
+assistant.py      running a dictation through Claude Code, Codex, Antigravity or OpenRouter
 api.py            transcription and cleanup requests (stdlib only)
-cleanup.py        who rewrites the transcript: OpenRouter, Google, Z.ai, here, Claude or Codex
+cleanup.py        who rewrites the transcript: OpenRouter, Google, Z.ai, here, Claude, Codex or Antigravity
 ggml.py           whisper.cpp and llama.cpp here: fetch, verify, keep serving
 hub.py            what GitHub and Hugging Face have on offer today
 worker.py         transcribe → clean up → clipboard → paste

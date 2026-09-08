@@ -111,7 +111,8 @@ class DikteTest(unittest.TestCase):
         # it opens, on threads of its own; a test that opens one with a key
         # in its config would reach the network from those.
         for loader in ("_load_models", "_load_transcribe_models",
-                       "_load_google_models", "_load_zai_models"):
+                       "_load_google_models", "_load_zai_models",
+                       "_load_agy_models"):
             self.patch_attr(settings_api.ApiTab, loader, mock.MagicMock())
 
         # A process per protected file on Windows, a third of a second each,

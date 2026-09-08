@@ -20,6 +20,23 @@ REASONING_LEVELS = [
     ("Very high", "xhigh"), ("Maximum", "max"),
 ]
 CODEX_MODELS = ["gpt-5.4-codex", "gpt-5.4", "o4-mini"]
+# Starting points only: the box is editable, and at open the API tab asks agy
+# itself for the current list, which replaces these.
+AGY_MODELS = [
+    "gemini-3.7-flash-low", "gemini-3.7-flash-medium", "gemini-3.7-flash-high",
+    "gemini-3.5-flash-low", "gemini-3.1-pro-low",
+]
+
+
+def refill(combo, first, models):
+    """Offer `models` in an editable box behind `first`, the label for "no
+    choice" whose data is "", keeping whatever was typed or chosen."""
+    current = combo.currentText()
+    combo.clear()
+    combo.addItem(first, "")
+    for name in models:
+        combo.addItem(name, name)
+    combo.setCurrentText(current)
 
 
 class Tab(QWidget):
