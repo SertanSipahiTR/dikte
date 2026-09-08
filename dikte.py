@@ -50,6 +50,7 @@ import vad  # noqa: E402
 from i18n import t  # noqa: E402
 from meeting import MeetingPipeline  # noqa: E402
 from overlay import Overlay  # noqa: E402
+from stream import LiveTranscriber  # noqa: E402
 from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,  # noqa: E402
                       M_WORKING, MEETING, RECORDING, RunState)
 from settings_ui import SettingsWindow  # noqa: E402
@@ -205,7 +206,7 @@ class _ProbeSignal(QObject):
 # way run_app builds it rather than out of __new__ and a bag of attributes.
 Parts = collections.namedtuple(
     "Parts", "overlay ask_overlay recorder pipeline ask_pipeline "
-             "meeting_recorder meetings evdev tray")
+             "meeting_recorder meetings evdev tray live")
 
 
 def build_parts(conf):
@@ -225,6 +226,7 @@ def build_parts(conf):
         meetings=MeetingPipeline(conf),
         evdev=hotkey.listener(),
         tray=QSystemTrayIcon(),
+        live=LiveTranscriber(),
     )
 
 
@@ -250,6 +252,7 @@ class Dikte:
         self.meetings = parts.meetings
         self.evdev = parts.evdev
         self.tray = parts.tray
+        self.live = parts.live
         self.settings_window = None
         # Whether the built-in listener has been retired for this session.
         # The retire writes nothing, so a reload reads the setting back on
@@ -270,10 +273,18 @@ class Dikte:
         # with the audio.
         self._application = ""
         self._profile = None
+        # Whether the recording in progress goes out to the live transcriber
+        # as it is captured, and the run waiting on that transcriber's
+        # answer: (owner, wav_path, duration, rms_values, wants_paste, profile).
+        self._live_on = False
+        self._live_run = None
 
         self.recorder.level.connect(self._on_level)
         self.recorder.stopped.connect(self._on_recorded)
         self.recorder.failed.connect(self._on_recorder_error)
+        self.live.partial.connect(self._on_partial)
+        self.live.done.connect(self._on_live_done)
+        self.live.failed.connect(self._on_live_failed)
         self.pipeline.stage.connect(self._on_stage)
         self.pipeline.finished.connect(self._on_finished)
         self.pipeline.failed.connect(self._on_error)
@@ -780,14 +791,35 @@ class Dikte:
         self.silence = vad.SilenceWatch(self.conf["speech_margin_db"],
                                         self.conf["vad_stop_seconds"],
                                         self.conf["silence_db"])
+        # Now rather than at the paste: this is the window the words are
+        # for, whatever has focus by the time they land.
+        self._application = focus.application()
+        self._profile = focus.matching(self.conf["profiles"], self._application)
+        # The tap goes on before the recorder starts, or the first chunks
+        # would be captured before anybody listened for them.
+        self._live_on = self._live_wanted()
+        self.recorder.chunk_sink = self.live.feed if self._live_on else None
         if self.recorder.start(self.conf["mic_target"], self.conf["max_seconds"]):
-            # Now rather than at the paste: this is the window the words are
-            # for, whatever has focus by the time they land.
-            self._application = focus.application()
-            self._profile = focus.matching(self.conf["profiles"], self._application)
+            if self._live_on:
+                language = ((self._profile or {}).get("language") or ""
+                            ).strip().lower() or self.conf["language"]
+                self.live.start(self.conf.api_key("elevenlabs_api_key"), language,
+                                self.conf["elevenlabs_base_url"])
             return True
+        self._live_on = False
+        self.recorder.chunk_sink = None
         self.ticker.stop()
         return False
+
+    def _live_wanted(self):
+        """Whether this recording is transcribed as it is spoken: ElevenLabs
+        with the switch on and a key, and its one socket not still busy
+        answering for the last run."""
+        conf = self.conf
+        return bool(conf["transcribe_provider"] == "elevenlabs"
+                    and conf["elevenlabs_live"]
+                    and conf.api_key("elevenlabs_api_key")
+                    and not self.live.busy)
 
     def _prewarm_for_recording(self):
         """Load the local models while the user is still talking.
@@ -836,6 +868,7 @@ class Dikte:
         if not self.runs.recording:
             return
         self.ticker.stop()
+        self._drop_live()
         self.recorder.cancel()
         owner = self.runs.cancel()
         (self.ask_overlay if owner == ASK else self.overlay).dismiss()
@@ -1148,12 +1181,50 @@ class Dikte:
     def _on_recorded(self, wav_path, duration, rms_values):
         owner, wants_paste = self.runs.recorded()
         profile, self._profile = self._profile, None
+        self.recorder.chunk_sink = None
+        run = (owner, wav_path, duration, rms_values, wants_paste, profile)
+        if self._live_on:
+            # The socket has the words already; its answer starts the run,
+            # and its failure starts it the usual way.
+            self._live_on = False
+            self._live_run = run
+            self.live.finish()
+            return
+        self._start_run(*run)
+
+    def _start_run(self, owner, wav_path, duration, rms_values, wants_paste,
+                   profile, **extra):
         if owner == ASK:
             self.ask_pipeline.run(wav_path, duration, rms_values, ask=True,
-                                  paste=wants_paste, profile=profile)
+                                  paste=wants_paste, profile=profile, **extra)
         else:
             self.pipeline.run(wav_path, duration, rms_values, paste=wants_paste,
-                              profile=profile)
+                              profile=profile, **extra)
+
+    def _on_partial(self, text):
+        # Under the waveform of whichever recording is on; the two never are
+        # at once, since the one socket serves one recording at a time.
+        if self.runs.ask_state == RECORDING:
+            self.ask_overlay.set_partial(text)
+        elif self.runs.state == RECORDING:
+            self.overlay.set_partial(text)
+
+    def _on_live_done(self, text):
+        run, self._live_run = self._live_run, None
+        if run:
+            self._start_run(*run, text=text)
+
+    def _on_live_failed(self, message):
+        # Mid-recording, the tap is turned off and the stop will go the usual
+        # way; after the stop, the usual way starts now. Either way the
+        # recording is kept and nothing said is lost, only the head start.
+        print(f"dikte: live transcription: {message}; transcribing the "
+              f"recording instead", file=sys.stderr)
+        self._live_on = False
+        self.recorder.chunk_sink = None
+        run, self._live_run = self._live_run, None
+        if run:
+            self._start_run(*run)
 
     def _on_stage(self, message):
         # The corner belongs to the recording when one is on: the last run's
@@ -1208,10 +1279,18 @@ class Dikte:
         self.ask_overlay.show_done(t("Stopped."), 2000)
         self.runs.ended(ASK, {"ok": False, "cancelled": True, "error": "stopped"})
 
+    def _drop_live(self):
+        """A recording thrown away takes its socket with it."""
+        if self._live_on:
+            self._live_on = False
+            self.recorder.chunk_sink = None
+            self.live.cancel()
+
     def _on_recorder_error(self, message):
         """The microphone itself could not run, so it belongs to whoever asked."""
         owner = self.runs.recorder_failed()
         self.ticker.stop()
+        self._drop_live()
         self._report(message, self.ask_overlay if owner == ASK else self.overlay)
         # Dropped rather than ended: this recording never reached the
         # pipeline, so the queue has nothing to say about it.
@@ -1324,6 +1403,7 @@ class Dikte:
         runs.quitting = True
         self.evdev.stop()
         if runs.recording:
+            self._drop_live()
             self.recorder.cancel()
         elif runs.state == BUSY or runs.ask_state == BUSY:
             # A stop has been asked for and its finishing is still running on

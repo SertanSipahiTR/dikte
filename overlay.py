@@ -11,6 +11,7 @@ HEIGHT = 56
 MIN_WIDTH = 210
 MAX_WIDTH = 460
 MARGIN = 28
+PARTIAL_HEIGHT = 22   # the line of what has been heard so far, under the waveform
 GAP = 10        # between two indicators sharing a corner
 
 BG = QColor(22, 24, 29, 238)
@@ -57,6 +58,7 @@ class Overlay(QWidget):
         # A pause is not a state of its own: what is on screen is still the
         # recording, held where the pause found it.
         self.paused = False
+        self.partial = ""   # what the live transcriber has heard so far
         self._phase = 0.0
         self._concealed = True
 
@@ -96,6 +98,7 @@ class Overlay(QWidget):
         self.message = ""
         self.seconds = 0.0
         self.paused = False
+        self.partial = ""
         self.levels = [0.0] * BARS
         self.muted = False   # a new run starts visible, whatever the last one did
         self._hide_timer.stop()
@@ -169,6 +172,19 @@ class Overlay(QWidget):
     def set_seconds(self, seconds):
         self.seconds = seconds
 
+    def set_partial(self, text):
+        """What the live transcriber has heard so far, one line under the
+        waveform; the ribbon grows a line for it and shows the end of it,
+        which is where the words being said are."""
+        text = " ".join(str(text or "").split())
+        if text == self.partial:
+            return
+        self.partial = text
+        if self.state in LIVE:
+            self._resize_to_content()
+            self._reposition()
+            self.update()
+
     def set_paused(self, paused):
         """Held, or taken up again. The ribbon and the clock stop of their
         own accord, since nothing feeds them while it is held; the pulse
@@ -206,15 +222,18 @@ class Overlay(QWidget):
         self.repaint()
 
     def _resize_to_content(self):
+        height = HEIGHT
         if self.state in LIVE:
             # A meeting runs long enough to need an hours field.
             width = MIN_WIDTH + (24 if self.state == "meeting" else 0)
+            if self.partial:
+                width, height = MAX_WIDTH, HEIGHT + PARTIAL_HEIGHT
         else:
             metrics = QFontMetrics(self._label_font())
             extra = 76 + (18 if self._can_dismiss else 0)
             width = max(MIN_WIDTH,
                         min(MAX_WIDTH, metrics.horizontalAdvance(self.message) + extra))
-        self.resize(width, HEIGHT)
+        self.resize(width, height)
 
     def _screen(self):
         """The screen this indicator belongs on right now.
@@ -287,6 +306,8 @@ class Overlay(QWidget):
         if self.state in LIVE:
             self._draw_waveform(painter, accent)
             self._draw_time(painter)
+            if self.partial:
+                self._draw_partial(painter)
         else:
             self._draw_message(painter)
             if self._can_dismiss:
@@ -386,6 +407,21 @@ class Overlay(QWidget):
                 y = mid - 1.5 - h if up else mid + 1.5
                 painter.setBrush(self._bar_colour(shaped, accent))
                 painter.drawRoundedRect(QRectF(x, y, bar_w, h), 1.3, 1.3)
+
+    def _draw_partial(self, painter):
+        font = QFont(self.font())
+        font.setPointSizeF(9.0)
+        painter.setFont(font)
+        painter.setPen(MUTED)
+        box = QRectF(14, self.height() - PARTIAL_HEIGHT - 2, self.width() - 28,
+                     PARTIAL_HEIGHT)
+        metrics = QFontMetrics(font)
+        # The end rather than the start: the words being said are there.
+        text = metrics.elidedText(self.partial, Qt.TextElideMode.ElideLeft,
+                                  int(box.width()))
+        painter.drawText(
+            box, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text
+        )
 
     def _draw_time(self, painter):
         font = QFont(self.font())

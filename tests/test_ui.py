@@ -65,6 +65,7 @@ CHANGED = {
     "google_transcribe_model": "gemini-3.5-flash-lite",
     "elevenlabs_api_key": "sk_eleven-test-key",
     "elevenlabs_transcribe_model": "scribe_v1",
+    "elevenlabs_live": True,
     "cleanup_enabled": False,
     "spoken_punctuation": False,
     "cleanup_provider": "local",
@@ -1004,6 +1005,12 @@ class LocalModels(DikteTest):
         select_data(window.api.transcribe_provider, "local")
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.transcribe_model_row))
         self.assertTrue(window.api.stt_form.isRowVisible(window.api.local_whisper))
+
+    def test_the_live_switch_belongs_to_elevenlabs(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        self.assertFalse(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))
+        select_data(window.api.transcribe_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))
 
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())

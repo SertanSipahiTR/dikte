@@ -23,6 +23,7 @@ import cleanup
 import config as cfg
 import i18n
 import paste
+import stream
 import vad
 from i18n import t
 
@@ -60,7 +61,7 @@ class Pipeline(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     def run(self, wav_path, duration, rms_values=(), ask=False, paste=None,
-            profile=None):
+            profile=None, text=None):
         """`paste` overrides the setting for this one run, which is what a
         dictation asked for from a terminal wants: the text comes back down the
         socket, and pasting it into whatever had focus is nobody's intention.
@@ -71,7 +72,7 @@ class Pipeline(QObject):
         reported in the order it was spoken."""
         with self._jobs_lock:
             self._jobs.append((wav_path, duration, list(rms_values), ask, paste,
-                               profile))
+                               profile, text))
             if self._draining:
                 return
             self._draining = True
@@ -98,7 +99,10 @@ class Pipeline(QObject):
         self._stop.set()
 
     def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
-              profile=None):
+              profile=None, text=None):
+        """`text` is a transcript that arrived while the words were spoken,
+        which skips the transcription; empty or None, the recording is
+        transcribed here as usual."""
         conf = self.conf
         # The application's own choices, where its profile makes any: the
         # language it is spoken in, rules of its own after the general ones,
@@ -128,14 +132,19 @@ class Pipeline(QObject):
                 return
 
         try:
-            self.stage.emit(t("Transcribing…"))
-            target = conf.transcribe_target()
-            raw = api.transcribe(
-                target,
-                wav_path,
-                language=language,
-                prompt=conf["transcribe_prompt"],
-            )
+            live = (text or "").strip()
+            if live:
+                raw, model = live, stream.MODEL
+            else:
+                self.stage.emit(t("Transcribing…"))
+                target = conf.transcribe_target()
+                raw = api.transcribe(
+                    target,
+                    wav_path,
+                    language=language,
+                    prompt=conf["transcribe_prompt"],
+                )
+                model = target.model
 
             if conf["filter_hallucinations"] and vad.looks_like_hallucination(raw, duration):
                 self._discard(wav_path)
@@ -198,7 +207,7 @@ class Pipeline(QObject):
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "duration": round(duration, 1),
                 "elapsed": round(time.monotonic() - started, 1),
-                "model": target.model,
+                "model": model,
                 # Which setting decides depends on which of the two ran: a
                 # command for the agent is cleaned up on its own switch, so
                 # reading the dictation one here named a model that never ran

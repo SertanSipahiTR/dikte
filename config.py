@@ -442,6 +442,10 @@ DEFAULTS = {
     "elevenlabs_api_key": "",
     "elevenlabs_base_url": api.ELEVENLABS_URL,
     "elevenlabs_transcribe_model": "scribe_v2",
+    # Transcribe as the words are spoken, over ElevenLabs' realtime socket
+    # (stream.py): the transcript is there when the recording stops. Off
+    # until somebody turns it on: it is a second way of being billed.
+    "elevenlabs_live": False,
     # Z.ai's GLM models, asked over the OpenAI-compatible endpoint a
     # coding plan key opens: a cleanup provider with no speech side of its
     # own, so it is not in TRANSCRIBERS with the rest of these.

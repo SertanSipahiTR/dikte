@@ -144,6 +144,17 @@ class ApiTab(Tab):
         self.transcribe_status.setWordWrap(True)
         stt_form.addRow(self.transcribe_status)
 
+        self.elevenlabs_live = QCheckBox(t("Transcribe while you speak"))
+        self.elevenlabs_live.setToolTip(t(
+            "The words go to ElevenLabs as they are said, over its realtime "
+            "socket, and the corner shows them as they come: when you stop, "
+            "the transcript is already there and only the cleanup is left. "
+            "The recording is still kept, and transcribed the usual way "
+            "whenever the socket fails. Billed by the audio hour like the "
+            "rest; check your plan."
+        ))
+        stt_form.addRow("", self.elevenlabs_live)
+
         self.local_whisper = LocalModelBox(
             ggml.WHISPER, t("On this machine"),
             ggml.whisper_models, ggml.whisper_model_path)
@@ -333,6 +344,7 @@ class ApiTab(Tab):
             self._models[name] = conf[who.model]
         self._key_fields["zai"].setText(conf["zai_api_key"])
         self._shown_provider = ""
+        self.elevenlabs_live.setChecked(bool(conf["elevenlabs_live"]))
         select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
         self._fetch_lists()
@@ -370,6 +382,7 @@ class ApiTab(Tab):
         if provider in self._models:
             self._models[provider] = self.transcribe_model.currentText().strip()
         entered["transcribe_provider"] = provider
+        entered["elevenlabs_live"] = self.elevenlabs_live.isChecked()
         for name, who in cfg.TRANSCRIBERS.items():
             entered[who.key] = self._key_fields[name].text().strip()
             entered[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
@@ -433,6 +446,7 @@ class ApiTab(Tab):
         local = provider == "local"
         self.stt_form.setRowVisible(self.transcribe_model_row, not local)
         self.stt_form.setRowVisible(self.transcribe_status, not local)
+        self.stt_form.setRowVisible(self.elevenlabs_live, provider == "elevenlabs")
         self.stt_form.setRowVisible(self.local_whisper, local)
         self.stt_form.setRowVisible(self.local_options, local)
         if local:

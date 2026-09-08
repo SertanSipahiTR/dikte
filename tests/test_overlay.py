@@ -10,6 +10,7 @@ from unittest import mock
 
 from PyQt6.QtWidgets import QApplication
 
+import overlay as overlay_module
 from overlay import Overlay
 
 
@@ -45,6 +46,39 @@ class TheScreen(unittest.TestCase):
         with mock.patch.object(QApplication, "screenAt", return_value=elsewhere):
             self.assertIs(upper._screen(), under.screen())
         under.dismiss()
+
+
+class TheWordsSoFar(unittest.TestCase):
+    """What the live transcriber has heard, under the waveform."""
+
+    def setUp(self):
+        QApplication.instance() or QApplication([])
+
+    def test_a_line_of_text_makes_the_ribbon_taller(self):
+        ribbon = Overlay()
+        ribbon.show_recording()
+        self.assertEqual(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.set_partial("book it for Thursday")
+        self.assertEqual(ribbon.partial, "book it for Thursday")
+        self.assertGreater(ribbon.height(), overlay_module.HEIGHT)
+        self.assertEqual(ribbon.width(), overlay_module.MAX_WIDTH)
+        ribbon.dismiss()
+
+    def test_a_new_recording_starts_with_nothing_heard(self):
+        ribbon = Overlay()
+        ribbon.show_recording()
+        ribbon.set_partial("book it")
+        ribbon.show_recording()
+        self.assertEqual(ribbon.partial, "")
+        self.assertEqual(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.dismiss()
+
+    def test_nothing_heard_yet_leaves_the_ribbon_as_it_was(self):
+        ribbon = Overlay()
+        ribbon.show_recording()
+        ribbon.set_partial("   ")
+        self.assertEqual(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.dismiss()
 
 
 if __name__ == "__main__":

@@ -69,6 +69,9 @@ class Recorder(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._paused = False
+        # Told of every chunk the recording keeps, on the pump's own thread:
+        # the live transcriber, when one is listening. None otherwise.
+        self.chunk_sink = None
         self._proc = None
         self._thread = None
         self._finisher = None
@@ -185,6 +188,9 @@ class Recorder(QObject):
                     self._buffer.extend(chunk)
                     self._rms.append(rms)
                     too_long = len(self._buffer) >= self._max_bytes
+                sink = self.chunk_sink
+                if sink is not None:
+                    sink(chunk)
                 self.level.emit(peak)
                 if too_long:
                     self._terminate()

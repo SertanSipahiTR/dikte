@@ -246,6 +246,26 @@ TR = {
     "Microphone": "Mikrofon",
     "Default microphone": "Varsayılan mikrofon",
     "Speech language": "Konuşma dili",
+    "Transcribe while you speak": "Konuşurken yazıya çevir",
+    "The words go to ElevenLabs as they are said, over its realtime socket, "
+    "and the corner shows them as they come: when you stop, the transcript "
+    "is already there and only the cleanup is left. The recording is still "
+    "kept, and transcribed the usual way whenever the socket fails. Billed "
+    "by the audio hour like the rest; check your plan.":
+        "Sözler söylendikçe ElevenLabs'ın gerçek zamanlı soketine gider ve köşe "
+        "geldikçe gösterir: durduğunda transkript hazırdır, geriye yalnız "
+        "temizlik kalır. Kayıt yine tutulur ve soket ne zaman aksarsa her "
+        "zamanki yoldan çevrilir. Diğerleri gibi ses saati üzerinden "
+        "faturalanır; planına bak.",
+    "The live transcription was not running.":
+        "Canlı transkripsiyon çalışmıyordu.",
+    "The live transcription could not connect: {error}":
+        "Canlı transkripsiyon bağlanamadı: {error}",
+    "The live transcription connection dropped.":
+        "Canlı transkripsiyon bağlantısı koptu.",
+    "Live transcription: {error}": "Canlı transkripsiyon: {error}",
+    "The last sentence did not settle within {seconds} seconds.":
+        "Son cümle {seconds} saniye içinde kesinleşmedi.",
     "Detect automatically": "Otomatik algıla",
     "German": "Almanca",
     "French": "Fransızca",

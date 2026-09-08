@@ -8,6 +8,15 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Transcribing while you speak, on ElevenLabs (Settings → API and models →
+  Speech to text → "Transcribe while you speak", off by default): the
+  recording goes out over ElevenLabs' realtime socket as it is captured,
+  the corner shows what has been heard so far under the waveform, and when
+  you stop the transcript is already there, leaving only the cleanup. The
+  recording is still kept, and transcribed the usual way whenever the
+  socket fails: a refused or dropped connection, an error, a last sentence
+  that does not settle in five seconds. A command to the agent goes the
+  same way.
 - Profiles per application (Settings → Profiles): a row per program that
   wants the dictation another way, by a pattern on its file name
   (“code”, “*teams*”), with a language, extra cleanup rules added after

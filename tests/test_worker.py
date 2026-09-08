@@ -43,7 +43,7 @@ class Chain(DikteTest):
                   cleaned="Book it for Thursday.",
                   cleanup_error=None, answer=("Booked.", ""), rms=None,
                   clipboard=b"what was there before", stolen=None,
-                  profile=None):
+                  profile=None, text=None):
         """`stolen` is text another application puts on the clipboard while
         the paste key is going in: the restore must not write over it."""
         pipeline = worker.Pipeline(self.conf)
@@ -80,7 +80,7 @@ class Chain(DikteTest):
                      "copy": copy, "copy_bytes": copy_bytes, "press": press}
             pipeline._work(self.wav, duration,
                            self.rms if rms is None else rms, ask, paste_override,
-                           profile)
+                           profile, text)
         return {"done": done, "failures": failures, "stages": stages,
                 "cancelled": cancels, **calls}
 
@@ -139,6 +139,20 @@ class Chain(DikteTest):
         run = self.run_chain()
         self.assertEqual(run["transcribe"].call_args.kwargs["language"], "tr")
         self.assertEqual(run["transcribe"].call_args.kwargs["prompt"], "Paraşüt")
+
+    # ---- a transcript that arrived while the words were spoken --------------
+
+    def test_a_transcript_that_already_arrived_skips_the_transcription(self):
+        run = self.run_chain(text="uh, book it for Thursday")
+        self.assertFalse(run["transcribe"].called)
+        self.assertEqual(run["done"][0],
+                         ("uh, book it for Thursday", "Book it for Thursday.", ""))
+        self.assertNotIn("Transcribing…", run["stages"])
+        self.assertEqual(cfg.read_history(10)[-1]["model"], "scribe_v2_realtime")
+
+    def test_an_empty_live_transcript_falls_back_to_the_recording(self):
+        run = self.run_chain(text="")
+        self.assertTrue(run["transcribe"].called)
 
     # ---- the application's profile -----------------------------------------
 

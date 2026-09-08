@@ -156,6 +156,11 @@ olmasını ister.
   ise hiçbiri kurulu olmayan bir makinede düz soru cevap için duruyor.
   Sağlayıcı, model, izinler ve çalışma dizini Ayarlar → Ajan sekmesinde; arka
   arkaya verilen komutlar tek bir konuşmada kalır.
+- **Konuşurken yazıya çevirme**, ElevenLabs'ta: Ayarlar → API ve modeller'den
+  açılınca kayıt yakalandıkça ElevenLabs'ın gerçek zamanlı soketine gider ve
+  köşe o ana kadar duyulanı gösterir; durduğunda transkript hazırdır, geriye
+  yalnız temizlik kalır. Kayıt yine tutulur ve soket ne zaman aksarsa her
+  zamanki yoldan çevrilir.
 - **Uygulamaya göre profiller.** Ayarlar → Profiller'de, dikteyi başka türlü
   isteyen her program için dosya adına bir desenle (“code”, “*teams*”) bir
   satır: dil, genel kuralların ardına eklenen ek temizleme kuralları, kendi
@@ -194,11 +199,13 @@ grubunda olmasını gerektirir: `sudo usermod -aG input $USER`.
 ```
 dikte.py          giriş noktası, tepsi simgesi, koşuların çevresindeki kablolama
 runstate.py       üç koşunun durumu, mikrofonun sahibi, kimin neyi beklediği
+focus.py          odaktaki pencerenin programı ve onun için yazılmış profil
 cli.py            komut satırı: bütün fiiller ve verdikleri cevap
 ipc.py            yerel sokette ya da adlandırılmış boruda bir istek, bir cevap
 config.py         diskteki ayarlar, geçmiş ve toplantı dizini
 paths.py          bunların her sistemde nerede durduğu, eski yerden taşınma
 audio.py          PCM kaydı: diktede pw-record ya da ffmpeg, toplantıda ffmpeg ve hoparlör
+stream.py         konuşurken yazıya çevirme, ElevenLabs'ın gerçek zamanlı soketi üzerinden
 meeting.py        kanal ayırma, konuşmacı etiketi, temizleme, tutanak
 assistant.py      dikteyi Claude Code, Codex, Antigravity ya da OpenRouter'dan geçirme
 api.py            transkript ve temizleme istekleri (yalnız stdlib)

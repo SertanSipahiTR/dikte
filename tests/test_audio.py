@@ -1260,6 +1260,42 @@ class Holding(DikteTest):
         # Nothing was said about the chunks that went: the ribbon holds still.
         self.assertEqual(len(heard), total - 4)
 
+    def test_a_sink_hears_what_is_kept_and_not_what_is_dropped(self):
+        """The live transcriber listens on the pump's own thread, chunk by
+        chunk, and hears exactly what the recording keeps."""
+        data = tone(2.0)
+        total = -(-len(data) // audio.CHUNK_BYTES)
+        proc = GatedProcess(data, gate_after=12)
+        heard, sunk = [], []
+
+        def hearing(recorder, level):
+            heard.append(level)
+            if len(heard) == 8:
+                recorder.pause()
+
+        recorder = audio.Recorder()
+        recorder.chunk_sink = sunk.append
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        results = []
+        recorder.stopped.connect(lambda *args: results.append(args))
+        recorder.level.connect(lambda level: hearing(recorder, level),
+                               Qt.ConnectionType.DirectConnection)
+        with mock.patch.object(subprocess, "Popen", return_value=proc):
+            recorder.start()
+        deadline = time.monotonic() + 5
+        while proc._reads < 13 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        recorder.pause(False)
+        proc.gate.set()
+        recorder._thread.join(timeout=5)
+        recorder.stop()
+        settle(recorder)
+        self.addCleanup(os.unlink, results[0][0])
+        self.assertEqual(len(sunk), total - 4)
+        self.assertEqual(b"".join(sunk), data[:8 * audio.CHUNK_BYTES]
+                         + data[12 * audio.CHUNK_BYTES:])
+
     def test_a_new_start_takes_sound_in(self):
         recorder = audio.Recorder()
         recorder.pause()

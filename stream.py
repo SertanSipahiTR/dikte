@@ -1,0 +1,230 @@
+"""Transcribing as the words are spoken, over ElevenLabs' realtime socket.
+
+The recording goes out chunk by chunk as it is captured, and the transcript
+comes back the same way: a partial line that changes as the sentence goes
+on, and a committed one whenever the server settles a sentence, at a pause
+of its own hearing or when the recording ends and the last of it is asked
+for. The server holds the context; nothing is cut into windows and stitched
+back on this side.
+
+Nothing depends on it going well. The recording is kept as it always was,
+and every way the socket can let a run down, a refused connection, a
+dropped one, an error from the server, a last sentence that never settles,
+ends in `failed`, on which the caller transcribes the recording the usual
+way. What is lost is the head start, never the dictation.
+"""
+
+import base64
+import json
+from urllib.parse import urlencode
+
+from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
+from PyQt6.QtNetwork import QNetworkRequest
+from PyQt6.QtWebSockets import QWebSocket, QWebSocketProtocol
+
+from i18n import t
+
+MODEL = "scribe_v2_realtime"
+RATE = 16000
+# The commit rides on a chunk of audio. With the recording over there is
+# none left to ride on, so it goes on this much silence: ten milliseconds.
+SILENCE = bytes(RATE * 2 // 100)
+
+
+def realtime_url(base_url):
+    """The socket endpoint beside the provider's HTTP base URL."""
+    base = base_url.strip().rstrip("/")
+    for http, ws in (("https://", "wss://"), ("http://", "ws://")):
+        if base.startswith(http):
+            base = ws + base[len(http):]
+            break
+    return base + "/speech-to-text/realtime"
+
+
+class LiveTranscriber(QObject):
+    """One socket, one recording at a time.
+
+    start() opens it, feed() sends what the recorder captured (from any
+    thread), finish() asks for the last sentence and answers with `done`,
+    cancel() drops the lot. `partial` carries what has been heard so far,
+    committed sentences and the one still changing, for the corner.
+    """
+
+    partial = pyqtSignal(str)
+    done = pyqtSignal(str)
+    failed = pyqtSignal(str)
+    # The recorder's chunks, crossing from the pump's thread to this one,
+    # which is the only one the socket may be spoken to from.
+    _fed = pyqtSignal(bytes)
+
+    # How long a commit the server does not answer is waited on before
+    # everything heard is taken as settled, and how long before a sentence
+    # still hanging is given up on and the recording transcribed instead.
+    quiet_ms = 1000
+    finish_ms = 5000
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.busy = False
+        self._socket = None
+        self._open = False
+        self._queue = []
+        self._committed = []
+        self._pending = ""
+        self._finishing = False
+        self._fed.connect(self._send)
+        self._quiet = QTimer(self)
+        self._quiet.setSingleShot(True)
+        self._quiet.timeout.connect(self._settle)
+        self._deadline = QTimer(self)
+        self._deadline.setSingleShot(True)
+        self._deadline.timeout.connect(self._give_up)
+
+    def start(self, api_key, language, base_url):
+        self.cancel()
+        query = {"model_id": MODEL, "audio_format": "pcm_16000",
+                 "commit_strategy": "vad"}
+        if language and language != "auto":
+            query["language_code"] = language
+        request = QNetworkRequest(QUrl(realtime_url(base_url) + "?" + urlencode(query)))
+        request.setRawHeader(b"xi-api-key", api_key.encode("utf-8"))
+        socket = QWebSocket("", QWebSocketProtocol.Version.VersionLatest, self)
+        socket.connected.connect(self._on_connected)
+        socket.textMessageReceived.connect(self._on_message)
+        socket.disconnected.connect(self._on_disconnected)
+        socket.errorOccurred.connect(self._on_error)
+        self._socket = socket
+        self._open = False
+        self._queue = []
+        self._committed = []
+        self._pending = ""
+        self._finishing = False
+        self.busy = True
+        socket.open(request)
+
+    def feed(self, chunk):
+        """A chunk of PCM from the recorder, on whatever thread it arrives."""
+        self._fed.emit(bytes(chunk))
+
+    def finish(self):
+        """The recording is over: settle the last sentence, then `done`."""
+        if not self.busy:
+            # Nothing was started, or it failed already: the caller has the
+            # recording and is told to use it.
+            self.failed.emit(t("The live transcription was not running."))
+            return
+        self._finishing = True
+        self._deadline.start(self.finish_ms)
+        if self._open:
+            self._commit()
+
+    def cancel(self):
+        self._close()
+
+    # ---- the socket ---------------------------------------------------------
+
+    def _send(self, chunk, commit=False):
+        if not self.busy:
+            return
+        if not self._open:
+            self._queue.append(chunk)
+            return
+        self._socket.sendTextMessage(json.dumps({
+            "message_type": "input_audio_chunk",
+            "audio_base_64": base64.b64encode(chunk).decode("ascii"),
+            "sample_rate": RATE,
+            "commit": commit,
+        }))
+
+    def _commit(self):
+        self._send(SILENCE, commit=True)
+        self._quiet.start(self.quiet_ms)
+
+    def _on_connected(self):
+        if not self.busy:
+            return
+        self._open = True
+        queued, self._queue = self._queue, []
+        for chunk in queued:
+            self._send(chunk)
+        if self._finishing:
+            self._commit()
+
+    def _on_message(self, text):
+        if not self.busy:
+            return
+        try:
+            message = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(message, dict):
+            return
+        kind = str(message.get("message_type") or "")
+        if kind == "partial_transcript":
+            self._pending = " ".join(str(message.get("text") or "").split())
+            self.partial.emit(self._heard())
+        elif kind == "committed_transcript":
+            sentence = " ".join(str(message.get("text") or "").split())
+            if sentence:
+                self._committed.append(sentence)
+            self._pending = ""
+            self.partial.emit(self._heard())
+            if self._finishing:
+                self._finished()
+        elif kind == "error" or kind.endswith("_error"):
+            self._fail(str(message.get("error") or message.get("message") or kind))
+
+    def _on_disconnected(self):
+        if not self.busy:
+            return
+        if self._open:
+            self._fail(t("The live transcription connection dropped."))
+        else:
+            # Refused, or never answered: Windows tries a closed port for a
+            # few seconds before saying so, and says it here rather than as
+            # an error.
+            self._fail(t("The live transcription could not connect: {error}",
+                         error=self._socket.errorString() if self._socket else ""))
+
+    def _on_error(self, _code):
+        if self.busy and self._socket is not None:
+            self._fail(t("Live transcription: {error}",
+                         error=self._socket.errorString()))
+
+    # ---- the answer ---------------------------------------------------------
+
+    def _heard(self):
+        return " ".join(x for x in self._committed + [self._pending] if x)
+
+    def _settle(self):
+        # The commit went a moment unanswered. With nothing heard and left
+        # unsettled, everything said was committed already and the server
+        # has nothing to add.
+        if self._finishing and not self._pending:
+            self._finished()
+
+    def _give_up(self):
+        if self._finishing:
+            self._fail(t("The last sentence did not settle within {seconds} seconds.",
+                         seconds=self.finish_ms // 1000))
+
+    def _finished(self):
+        text = " ".join(self._committed)
+        self._close()
+        self.done.emit(text)
+
+    def _fail(self, message):
+        self._close()
+        self.failed.emit(message)
+
+    def _close(self):
+        self.busy = False
+        self._finishing = False
+        self._quiet.stop()
+        self._deadline.stop()
+        socket, self._socket = self._socket, None
+        self._open = False
+        self._queue = []
+        if socket is not None:
+            socket.close()
+            socket.deleteLater()

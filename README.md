@@ -156,6 +156,12 @@ running.
   question-and-answer fallback for a machine with no CLI on it. Provider,
   model, permissions and working directory are under Settings → Agent, and
   commands close together stay in one conversation.
+- **Transcribing while you speak**, on ElevenLabs: switched on under
+  Settings → API and models, the recording goes out over ElevenLabs'
+  realtime socket as it is captured and the corner shows what has been heard
+  so far; when you stop, the transcript is already there and only the
+  cleanup is left. The recording is kept and transcribed the usual way
+  whenever the socket fails.
 - **Profiles per application.** Settings → Profiles holds a row per program
   that wants the dictation another way, by a pattern on its file name
   (“code”, “*teams*”): a language, extra cleanup rules after the general
@@ -194,11 +200,13 @@ needs your user in the `input` group: `sudo usermod -aG input $USER`.
 ```
 dikte.py          entry point, tray icon, the wiring around the runs
 runstate.py       the three runs' states, the microphone's owner, who waits on what
+focus.py          the program behind the focused window, and the profile written for it
 cli.py            the command line: every verb, and what it answers with
 ipc.py            one request and one reply over the local socket, or named pipe
 config.py         the settings, the history and the meeting index on disk
 paths.py          where those live on each system, and the move from where they were
 audio.py          PCM capture: pw-record or ffmpeg for dictation, ffmpeg and the speakers for a meeting
+stream.py         transcribing while you speak, over ElevenLabs' realtime socket
 meeting.py        channel split, speaker labelling, cleanup, minutes
 assistant.py      running a dictation through Claude Code, Codex, Antigravity or OpenRouter
 api.py            transcription and cleanup requests (stdlib only)

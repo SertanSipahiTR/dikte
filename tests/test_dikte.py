@@ -863,6 +863,108 @@ class TheApplicationSpokenTo(DikteTest):
         self.assertEqual(status["profile"], "")
 
 
+class TranscribingAsItIsSpoken(DikteTest):
+    """ElevenLabs' realtime socket, opened with the recording and asked for
+    its answer at the stop; the recording is kept and transcribed the slow
+    way whenever the socket lets the run down."""
+
+    def instance(self, **settings):
+        settings.setdefault("transcribe_provider", "elevenlabs")
+        settings.setdefault("elevenlabs_api_key", "sk_x")
+        settings.setdefault("elevenlabs_live", True)
+        app = built(self.config(**settings))
+        app.recorder.start.return_value = True
+        app.live.busy = False
+        return app
+
+    def test_a_start_opens_the_socket_and_taps_the_recorder(self):
+        app = self.instance(language="tr")
+        app.start()
+        app.live.start.assert_called_once_with("sk_x", "tr", app.conf["elevenlabs_base_url"])
+        self.assertIs(app.recorder.chunk_sink, app.live.feed)
+
+    def test_the_profile_s_language_is_the_one_the_socket_is_told(self):
+        app = self.instance(language="tr",
+                            profiles=[{"match": "code", "language": "en"}])
+        self.patch_attr(dikte.focus, "application", lambda: "code.exe")
+        app.start()
+        self.assertEqual(app.live.start.call_args.args[1], "en")
+
+    def test_a_stop_asks_the_socket_and_the_answer_goes_to_the_pipeline(self):
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        app.live.finish.assert_called_once()
+        self.assertFalse(app.pipeline.run.called)
+        app._on_live_done("Book it.")
+        app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1], paste=None,
+                                                 profile=None, text="Book it.")
+
+    def test_a_socket_that_let_the_run_down_falls_back_to_the_recording(self):
+        app = self.instance()
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        app._on_live_failed("the socket dropped")
+        app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1], paste=None,
+                                                 profile=None)
+
+    def test_what_is_heard_so_far_reaches_the_corner(self):
+        app = self.instance()
+        app.start()
+        app._on_partial("book it")
+        app.overlay.set_partial.assert_called_with("book it")
+
+    def test_the_agent_s_command_is_transcribed_live_too(self):
+        app = self.instance()
+        app.start_ask()
+        app._on_partial("book it")
+        app.ask_overlay.set_partial.assert_called_with("book it")
+        app.stop_ask()
+        app._on_recorded("asked.wav", 3.0, [])
+        app.live.finish.assert_called_once()
+        app._on_live_done("Book it.")
+        app.ask_pipeline.run.assert_called_once_with(
+            "asked.wav", 3.0, [], ask=True, paste=None, profile=None, text="Book it.")
+
+    def test_a_cancel_closes_the_socket(self):
+        app = self.instance()
+        app.start()
+        app._cancel()
+        app.live.cancel.assert_called_once()
+
+    def test_the_switch_off_opens_nothing(self):
+        app = self.instance(elevenlabs_live=False)
+        app.start()
+        app.stop()
+        app._on_recorded("said.wav", 2.0, [0.1])
+        self.assertFalse(app.live.start.called)
+        self.assertIsNone(app.recorder.chunk_sink)
+        app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1], paste=None,
+                                                 profile=None)
+
+    def test_another_provider_never_opens_it(self):
+        app = self.instance(transcribe_provider="groq", groq_api_key="gsk")
+        app.start()
+        self.assertFalse(app.live.start.called)
+
+    def test_no_key_opens_nothing(self):
+        app = self.instance(elevenlabs_api_key="")
+        with mock.patch.dict(os.environ, {"ELEVENLABS_API_KEY": ""}):
+            app.start()
+        self.assertFalse(app.live.start.called)
+
+    def test_a_socket_still_finishing_the_last_run_is_left_to_it(self):
+        """One socket; the next dictation spoken before its answer arrives
+        runs the slow way rather than tangling with it."""
+        app = self.instance()
+        app.live.busy = True
+        app.start()
+        self.assertFalse(app.live.start.called)
+        self.assertIsNone(app.recorder.chunk_sink)
+
+
 class TheIndicatorsSettings(DikteTest):
     def test_a_save_moves_both_indicators(self):
         app = built(self.config(transcribe_provider="groq"))
