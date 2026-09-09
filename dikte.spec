@@ -24,9 +24,12 @@ HERE = pathlib.Path(SPECPATH)
 # soundcard reaches WASAPI through cffi and is imported inside a function, so
 # nothing static points at it; numpy is imported the same way, where the blocks
 # it converts are. Both are needed only to record a meeting, and both would
-# otherwise be left out of the build and fail there. collect_all brings the
-# package's own PyInstaller hooks and their tests along as data; those are
-# build machinery, not anything a shipped program runs.
+# otherwise be left out of the build and fail there. collect_all also hands
+# back the package's own PyInstaller hooks and their tests, as data and as
+# hidden imports alike - and through those the whole build toolchain comes
+# along: pytest, PyInstaller itself, macholib, pefile, setuptools. None of it
+# is anything a shipped program runs, so the __pyinstaller entries are dropped
+# from both lists.
 hidden = ["soundcard", "numpy", "cffi", "_cffi_backend"]
 datas, binaries = [], []
 for package in ("soundcard",):
@@ -34,7 +37,8 @@ for package in ("soundcard",):
     datas += [entry for entry in extra_datas
               if "__pyinstaller" not in entry[0].replace("\\", "/")]
     binaries += extra_binaries
-    hidden += extra_hidden
+    hidden += [name for name in extra_hidden
+               if "__pyinstaller" not in name]
 
 analysis = Analysis(
     [str(HERE / "dikte.py")],
