@@ -319,7 +319,6 @@ class Pipeline(QObject):
         lies, being the only copy of what was said."""
         try:
             cfg.make_private_dir(cfg.RECORDINGS_DIR)
-            _sweep_empty_claims()
             stamp = time.strftime("%Y%m%d-%H%M%S")
             with _keep_lock:
                 _sweep_empty_claims()
