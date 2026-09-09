@@ -240,6 +240,47 @@ class Chain(DikteTest):
         self.assertEqual(list(cfg.RECORDINGS_DIR.glob("*.wav")),
                          [pathlib.Path(kept)])
 
+    def test_the_sweep_leaves_a_claim_that_is_still_being_filled(self):
+        """One keeper has claimed a name and is moving its recording into
+        it; the next keeper's sweep took the half-second-old claim for a
+        crashed one's leftover, deleted it, and used the name - the same
+        one-recording loss the claim was built to prevent."""
+        first = make_wav(self.path("one.wav"), speech(0.5))
+        second = make_wav(self.path("two.wav"), speech(0.5))
+        originals = [pathlib.Path(first).read_bytes(),
+                     pathlib.Path(second).read_bytes()]
+        gate = threading.Barrier(2, timeout=3)
+        real_move = worker.shutil.move
+
+        def scheduled_move(source, destination):
+            try:
+                gate.wait()
+            except threading.BrokenBarrierError:
+                pass
+            return real_move(source, destination)
+
+        kept, errors = [], []
+
+        def keep(path):
+            try:
+                kept.append(worker.Pipeline(self.conf).keep_recording(path))
+            except BaseException as exc:   # noqa: BLE001 - reported, not raised
+                errors.append(exc)
+
+        with mock.patch.object(worker.shutil, "move", side_effect=scheduled_move), \
+                mock.patch.object(worker.time, "strftime",
+                                  return_value="20260908-121212"):
+            threads = [threading.Thread(target=keep, args=(str(path),))
+                       for path in (first, second)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=8)
+        self.assertEqual(errors, [])
+        self.assertNotEqual(kept[0], kept[1])
+        preserved = {pathlib.Path(path).read_bytes() for path in kept}
+        self.assertEqual(preserved, set(originals))
+
     def test_a_recording_kept_but_not_locked_down_is_still_reported(self):
         """The move is the part that keeps it; the lock on it is hygiene.
         Reported as nowhere when the lock refused, the recording was kept

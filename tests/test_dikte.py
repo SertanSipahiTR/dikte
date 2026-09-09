@@ -994,6 +994,7 @@ class TranscribingAsItIsSpoken(DikteTest):
         app.cancel_ask()
         app.live.cancel.assert_not_called()
         self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        app.ask_pipeline.discard_recording.assert_called_once_with("asked.wav")
         app._on_live_done("Book it.")
         app.pipeline.run.assert_called_once_with("first.wav", 2.0, [0.1],
                                                  paste=None, profile=None,
@@ -1015,10 +1016,34 @@ class TranscribingAsItIsSpoken(DikteTest):
         app.cancel_ask()
         app.live.cancel.assert_called_once()
         self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        app.ask_pipeline.discard_recording.assert_called_once_with("asked.wav")
         app.pipeline.run.assert_called_once_with("said.wav", 2.0, [0.1],
                                                  paste=None, profile=None)
         app._on_live_done("late")    # an answer nobody waits for starts nothing
         self.assertEqual(app.pipeline.run.call_count, 1)
+
+    def test_a_cancel_while_the_audio_is_still_landing_holds_for_the_delivery(self):
+        """Stopped, its WAV still being written by the finisher: the cancel
+        used to mark a pipeline with nothing in it, and the delivery then
+        ran the command with its cancellation cleared."""
+        for live in (True, False):
+            with self.subTest(live=live):
+                app = (self.instance() if live
+                       else built(self.config(transcribe_provider="groq",
+                                              groq_api_key="gsk")))
+                app.recorder.start.return_value = True
+                app.start_ask()
+                app.stop_ask()
+                self.assertEqual(app.runs.ask_state, dikte.BUSY)
+                app.cancel_ask()
+                self.assertEqual(app.runs.ask_state, dikte.IDLE)
+                app._on_recorded("asked.wav", 3.0, [])
+                app.ask_pipeline.run.assert_not_called()
+                app.ask_pipeline.discard_recording.assert_called_once_with(
+                    "asked.wav")
+                app._on_live_done("late") if live else None
+                app.ask_pipeline.run.assert_not_called()
+                self.assertIsNone(app._live_run)
 
     def test_the_cancel_key_reaches_a_command_waiting_on_its_live_answer(self):
         """The global cancel, not only the tray's Stop, calls off a command

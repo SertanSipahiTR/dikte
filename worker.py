@@ -41,16 +41,25 @@ _paste_lock = threading.Lock()
 _keep_lock = threading.Lock()
 
 
+# Names claimed but not yet filled. A claim stands from before its file
+# exists until its recording has been moved into it, so that a sweep can
+# tell a leftover apart from a keeper still at work.
+_active_claims = set()
+
+
 def _sweep_empty_claims():
     """Remove the empty claims of runs that never finished moving.
 
     Power lost between claiming a name and moving the recording into it
     leaves an empty file where the kept ones are. An empty WAV is never a
     recording - the header alone is more than nothing - and left standing
-    it pushes every later kept recording one name further out.
+    it pushes every later kept recording one name further out. A claim
+    still being filled is not a leftover, and is left alone.
     """
     try:
         for kept in cfg.RECORDINGS_DIR.glob("*.wav"):
+            if kept in _active_claims:
+                continue   # a keeper is filling it right now
             parts = kept.stem.split("-")
             if len(parts) not in (2, 3) or not all(part.isdigit() for part in parts) \
                     or len(parts[0]) != 8 or len(parts[1]) != 6:
@@ -313,22 +322,27 @@ class Pipeline(QObject):
             _sweep_empty_claims()
             stamp = time.strftime("%Y%m%d-%H%M%S")
             with _keep_lock:
-                kept = cfg.RECORDINGS_DIR / f"{stamp}.wav"
+                _sweep_empty_claims()
                 number = 1
                 while True:
+                    kept = cfg.RECORDINGS_DIR / (f"{stamp}.wav" if number == 1
+                                                 else f"{stamp}-{number}.wav")
+                    # The claim is what makes the name ours. Two runs can
+                    # end in the same second now that dictations queue and
+                    # the agent keeps its own, and a move writes over what
+                    # is there: two picks that each saw the other's file
+                    # not there yet wrote one recording over the other.
+                    # Exclusive creation cannot be talked out of its name,
+                    # and it stands as claimed from before the file exists,
+                    # so no sweep takes a keeper at work for a leftover.
+                    _active_claims.add(kept)
                     try:
-                        # The claim is what makes the name ours. Two runs can
-                        # end in the same second now that dictations queue and
-                        # the agent keeps its own, and a move writes over what
-                        # is there: two picks that each saw the other's file
-                        # not there yet wrote one recording over the other.
-                        # Exclusive creation cannot be talked out of its name.
                         open(kept, "xb").close()
                         break
                     except FileExistsError:
+                        _active_claims.discard(kept)
                         number += 1
-                        kept = cfg.RECORDINGS_DIR / f"{stamp}-{number}.wav"
-            # Moved with the claim released: the name is already ours, and
+            # Moved with the lock released: the name is already ours, and
             # the copy - a model of a second, on a disk that answers late -
             # is nobody's to make the other keepers wait for.
             try:
@@ -339,6 +353,9 @@ class Pipeline(QObject):
                 except OSError:
                     pass
                 raise
+            finally:
+                with _keep_lock:
+                    _active_claims.discard(kept)
             # Moved: the path is the answer from here, whatever happens to
             # the lock on it. Kept means kept, and a lock that refuses is
             # said rather than allowed to unreport the recording.
@@ -356,6 +373,12 @@ class Pipeline(QObject):
     def keep_recording(self, wav_path):
         """Keep a recording whose run will not happen: its new path, or ""."""
         return self._keep(wav_path)
+
+    def discard_recording(self, wav_path):
+        """Apply the keep-or-delete policy to a recording whose run was
+        called off before it began: kept under the setting, deleted
+        without it - and never left in the temp directory untracked."""
+        self._discard(wav_path)
 
     def _discard(self, wav_path):
         if not os.path.exists(wav_path):

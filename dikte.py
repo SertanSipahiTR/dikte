@@ -278,6 +278,9 @@ class Dikte:
         # answer: (owner, wav_path, duration, rms_values, wants_paste, profile).
         self._live_on = False
         self._live_run = None
+        # A command cancelled between its stop and its audio landing: the
+        # delivery is turned away when it comes.
+        self._ask_cancel_pending = False
         # Recordings that landed while that answer was awaited, in order:
         # they take their turn behind it, or the second would be pasted
         # before the first.
@@ -871,7 +874,10 @@ class Dikte:
         """Throw away whichever recording is running; with none running,
         call off a command waiting on its live answer."""
         if not self.runs.recording:
-            self._cancel_live_ask()
+            if self._cancel_live_ask():
+                return
+            if self.runs.recorder_owner == ASK:
+                self._cancel_ask_gap()
             return
         self.ticker.stop()
         self._drop_live()
@@ -885,11 +891,26 @@ class Dikte:
         if self.runs.ask_state == RECORDING:
             self._cancel()
             return
+        if self.runs.recorder_owner == ASK:
+            self._cancel_ask_gap()
+            return
         if self._cancel_live_ask():
             return
         if self.runs.ask_state == BUSY:
             self.ask_overlay.show_busy(t("Stopping…"))
             self.ask_pipeline.cancel()
+
+    def _cancel_ask_gap(self):
+        """A command whose recording has stopped but whose audio has not
+        landed: the cancel holds for the delivery, and what arrives is
+        thrown away under the same policy as any cancelled run. Marking
+        only the pipeline lost the cancel: the delivery started the run
+        with the flag cleared."""
+        self._ask_cancel_pending = True
+        self._drop_live()
+        # In case anything of it still slips into the pipeline.
+        self.ask_pipeline.cancel()
+        self._on_ask_cancelled()
 
     def _cancel_live_ask(self):
         """A command whose live answer has not arrived, or one waiting behind
@@ -908,8 +929,11 @@ class Dikte:
             self.live.cancel()
             # In case anything of it still slips into the pipeline.
             self.ask_pipeline.cancel()
-            for other in ([run] if run[0] == ASK else []) + held:
+            self.ask_pipeline.discard_recording(run[1])
+            self._on_ask_cancelled()
+            for other in held:
                 if other[0] == ASK:
+                    self.ask_pipeline.discard_recording(other[1])
                     self._on_ask_cancelled()
                 else:
                     self._start_run(*other)
@@ -922,6 +946,8 @@ class Dikte:
         # Behind a dictation's answer: nothing of this command's is on the
         # socket, so it stays open for the run that is using it.
         self.ask_pipeline.cancel()
+        for run in waiting:
+            self.ask_pipeline.discard_recording(run[1])
         self._on_ask_cancelled()
         return True
 
@@ -1226,6 +1252,12 @@ class Dikte:
         owner, wants_paste = self.runs.recorded()
         profile, self._profile = self._profile, None
         self.recorder.chunk_sink = None
+        if owner == ASK and self._ask_cancel_pending:
+            # Cancelled while its audio was still on its way: thrown away
+            # here, and nothing that arrives late starts it.
+            self._ask_cancel_pending = False
+            self.ask_pipeline.discard_recording(wav_path)
+            return
         run = (owner, wav_path, duration, rms_values, wants_paste, profile)
         if self._live_run is not None:
             # An answer is still awaited for the run before this one, which

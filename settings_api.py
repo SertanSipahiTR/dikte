@@ -441,6 +441,26 @@ class ApiTab(Tab):
         if not self._gone.is_set():
             signal.emit(*args)
 
+    def _thread_gate(self, signal):
+        """A deliverer for a thread that may outlive the tab.
+
+        Everything of the tab it needs is held from before the thread
+        started: reading a signal off a wrapper whose Qt side has since
+        gone raises before any gate of ours is asked, so nothing of the
+        tab is read after the thread begins.
+        """
+        gone = self._gone
+
+        def deliver(*args):
+            if gone.is_set():
+                return
+            try:
+                signal.emit(*args)
+            except RuntimeError:
+                pass   # the tab went between the gate and the emit
+
+        return deliver
+
     def _say(self, name, text):
         """The line under the cleanup box, for the fetch of whoever is
         chosen; a fetch at open for somebody else fills its box and says
@@ -510,10 +530,12 @@ class ApiTab(Tab):
         if not shutil.which("agy"):
             return
 
+        deliver = self._thread_gate(self.agy_models)
+
         def work():
             found = assistant.agy_models()
             if found:
-                self._deliver(self.agy_models, found)
+                deliver(found)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -528,13 +550,15 @@ class ApiTab(Tab):
         key, base = self._typed_key(provider)
         service = cfg.TRANSCRIBERS[provider].service
 
+        deliver = self._thread_gate(self._transcribe_models_loaded)
+
         def work():
             try:
                 models = api.models_for(provider, key, base, service,
                                         transcription=True)
-                self._deliver(self._transcribe_models_loaded, models, "")
+                deliver(models, "")
             except api.ApiError as exc:
-                self._deliver(self._transcribe_models_loaded, [], str(exc))
+                deliver([], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -555,11 +579,13 @@ class ApiTab(Tab):
             self.models_label.setText(t("Fetching model list…"))
         key = self.openrouter_key.text().strip() or self.conf.openrouter_key()
 
+        deliver = self._thread_gate(self._models_loaded)
+
         def work():
             try:
-                self._deliver(self._models_loaded, api.openrouter_models(key), "")
+                deliver(api.openrouter_models(key), "")
             except api.ApiError as exc:
-                self._deliver(self._models_loaded, [], str(exc))
+                deliver([], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -583,11 +609,13 @@ class ApiTab(Tab):
             self.models_label.setText(t("Fetching the model list…"))
         key = self.google_key.text().strip() or self.conf.google_key()
 
+        deliver = self._thread_gate(self._google_models_loaded)
+
         def work():
             try:
-                self._deliver(self._google_models_loaded, api.google_models(key), "")
+                deliver(api.google_models(key), "")
             except api.ApiError as exc:
-                self._deliver(self._google_models_loaded, [], str(exc))
+                deliver([], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -609,12 +637,13 @@ class ApiTab(Tab):
             self.models_label.setText(t("Fetching the model list…"))
         key = self._key_fields["zai"].text().strip() or self.conf.zai_key()
 
+        deliver = self._thread_gate(self._zai_models_loaded)
+
         def work():
             try:
-                self._deliver(self._zai_models_loaded,
-                    api.zai_models(key, self.conf["zai_base_url"]), "")
+                deliver(api.zai_models(key, self.conf["zai_base_url"]), "")
             except api.ApiError as exc:
-                self._deliver(self._zai_models_loaded, [], str(exc))
+                deliver([], str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -679,11 +708,13 @@ class ApiTab(Tab):
         button.setEnabled(False)
         answer.setText(t("Trying…"))
 
+        deliver = self._thread_gate(self._test_done)
+
         def work():
             try:
-                self._deliver(self._test_done, provider, True, ask())
+                deliver(provider, True, ask())
             except api.ApiError as exc:
-                self._deliver(self._test_done, provider, False, str(exc))
+                deliver(provider, False, str(exc))
 
         threading.Thread(target=work, daemon=True).start()
 

@@ -799,11 +799,19 @@ class Server:
             if ready:
                 return ready
             # _stop_now rather than stop(): this thread already holds
-            # _starting, and the public stop() waits for it.
+            # _starting, and the public stop() waits for it. No wish is
+            # spent here: one made while this kills is for the load that
+            # follows, not for the corpse.
             self._stop_now()
             with self._lock:
                 settings, key = dict(self._settings), self._settings_key()
-            proc, port, log = self._launch(settings)
+            try:
+                proc, port, log = self._launch(settings)
+            except BaseException:
+                # The load a wish was made for is over - it failed on its
+                # own - and nothing took its place: the wish is spent.
+                self._wishes_spent()
+                raise
             with self._lock:
                 self._proc, self._port, self._log, self._key = proc, port, log, key
                 # Only the clock. The count is not this launch's to reset: a
@@ -815,8 +823,10 @@ class Server:
             if wanted_dead:
                 # Asked for while the model was being read in, by a caller
                 # that could not wait: what it asked for, now that there is
-                # a process to stop.
+                # a process to stop. A wish that landed while this kills is
+                # for the thing being killed: spent.
                 self._stop_now()
+                self._wishes_spent()
                 raise LocalError(t("The model was stopped while it was being loaded."))
             threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
             return self.base_url()
@@ -1008,15 +1018,29 @@ class Server:
         if wait:
             with self._starting:
                 self._stop_now()
+                self._wishes_spent()
             return
         if self._starting.acquire(blocking=False):
             try:
                 self._stop_now()
+                self._wishes_spent()
             finally:
                 self._starting.release()
             return
         with self._lock:
             self._stop_wanted = True
+
+    def _wishes_spent(self):
+        """Every stop asked for so far has been answered by an actual stop.
+
+        Called by whoever held _starting through a kill: a wish made while
+        they were killing was for the thing being killed. The one kill it
+        is not called for is serve()'s stop of the server it is about to
+        replace, where a wish made during the kill is for the load that
+        follows it.
+        """
+        with self._lock:
+            self._stop_wanted = False
 
     def _stop_now(self):
         """stop() for a thread that already holds _starting."""
@@ -1026,12 +1050,6 @@ class Server:
         self._kill(proc, gently=True)
         if proc is not None:
             self._forget()
-        # Whatever was wished for while a load held the lock has been
-        # wished for: either this stopped the thing it meant, or the load
-        # it meant failed on its own. Left standing, the wish killed the
-        # next healthy start instead.
-        with self._lock:
-            self._stop_wanted = False
 
     # ---- servers a killed Dikte left behind -------------------------------
 

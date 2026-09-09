@@ -7,10 +7,12 @@ next time anybody presses Save. That is the failure this catches.
 """
 
 import os
+import threading
 import time
 import unittest
 from unittest import mock
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox, QTabWidget
 
@@ -1015,17 +1017,52 @@ class LocalModels(DikteTest):
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.transcribe_model_row))
         self.assertTrue(window.api.stt_form.isRowVisible(window.api.local_whisper))
 
+    def test_a_key_test_failing_after_its_tab_was_deleted_raises_nothing(self):
+        """The answer crossed a gate, but reading the signal off a tab whose
+        Qt side was already gone raised before the gate was ever asked. The
+        thread holds what it needs from before it started, and the gate
+        closes without a word."""
+        import api
+        window = settings_ui.SettingsWindow(cfg.Config())
+        entered, release, done = threading.Event(), threading.Event(), \
+            threading.Event()
+        errors = []
+
+        def ask():
+            entered.set()
+            release.wait(3)
+            raise api.ApiError("synthetic network refusal")
+
+        def capture(note):
+            errors.append(f"{type(note.exc_value).__name__}: {note.exc_value}")
+            done.set()
+
+        old_hook = threading.excepthook
+        threading.excepthook = capture
+        try:
+            window.api._test_key("openai", ask)
+            self.assertTrue(entered.wait(3))
+            window.reject()
+            sip.delete(window)
+            release.set()
+            done.wait(1)
+        finally:
+            threading.excepthook = old_hook
+        self.assertEqual(errors, [])
+
     def test_the_key_test_answer_goes_through_the_same_gate_as_the_lists(self):
         """A key test in flight when the window closes reported into a dead
-        tab like the lists did; it crosses the same gate."""
+        tab like the lists did; it crosses the same gate, held from before
+        its thread started."""
         window = self.window(cfg.Config())
-        with mock.patch.object(window.api, "_deliver") as deliver:
+        with mock.patch.object(window.api, "_thread_gate") as gate:
+            gate.return_value = deliver = mock.Mock()
             window.api._test_key("openai", lambda: "Connection works.")
             deadline = time.monotonic() + 3
             while deliver.call_count < 1 and time.monotonic() < deadline:
                 time.sleep(0.01)
-        deliver.assert_called_once_with(window.api._test_done, "openai", True,
-                                        "Connection works.")
+        gate.assert_called_once_with(window.api._test_done)
+        deliver.assert_called_once_with("openai", True, "Connection works.")
 
     def test_switching_to_a_provider_lets_its_own_fetch_speak(self):
         """A provider fetched quietly at open, while another was chosen, had

@@ -730,6 +730,31 @@ class Servers(Local):
         self.assertFalse(server.running)
         self.assertEqual(server.base_url(), "")
 
+    def test_a_wish_made_while_the_old_server_is_stopped_stops_the_new_load(self):
+        """A Save landing while the reload is killing the old server means
+        the new load: clearing every wish at every stop spent that one on a
+        corpse, and the new model loaded anyway."""
+        server = self.server()
+        server.serve()
+        real_kill = server._kill
+
+        def kill_then_wish(proc, gently=False):
+            done = real_kill(proc, gently)
+            with server._lock:
+                server._stop_wanted = True   # a Save lands mid-kill
+            return done
+
+        # The server's settings go stale under it without configure()'s
+        # stop, so the next serve() kills the old one itself: the wish has
+        # to land while that kill is running.
+        with server._lock:
+            server._key = "obsolete"
+        with mock.patch.object(server, "_kill", side_effect=kill_then_wish):
+            with self.assertRaises(ggml.LocalError) as caught:
+                server.serve()
+        self.assertIn("stopped while it was being loaded", str(caught.exception))
+        self.assertFalse(server.running)
+
     def test_a_wish_left_by_a_load_that_failed_harms_no_later_start(self):
         """Save asked for a stop during a load that then failed on its own:
         the wish stood, and the next healthy start was killed for it - the
