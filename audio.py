@@ -65,6 +65,7 @@ class Recorder(QObject):
     level = pyqtSignal(float)              # 0.0 - 1.0, for the waveform
     stopped = pyqtSignal(str, float, object)  # wav path, duration (s), per-chunk RMS
     failed = pyqtSignal(str)
+    died = pyqtSignal()                    # the capture ended on its own, audio in hand
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -137,10 +138,17 @@ class Recorder(QObject):
             return False
         cmd = recording_command(target)
         if not cmd:
-            self.failed.emit(t("No audio recorder found. Install ffmpeg.")
-                             if sys.platform == "win32" else
-                             t("No audio recorder found. Install "
-                               "pulseaudio-utils or pipewire-audio."))
+            if sys.platform == "win32" and not target and shutil.which("ffmpeg"):
+                # ffmpeg is there and no device was asked for by name: what
+                # is missing is a microphone to record from, not the
+                # program that would have recorded it.
+                self.failed.emit(t("No microphone was found. Connect one "
+                                   "and try again."))
+            else:
+                self.failed.emit(t("No audio recorder found. Install ffmpeg.")
+                                 if sys.platform == "win32" else
+                                 t("No audio recorder found. Install "
+                                   "pulseaudio-utils or pipewire-audio."))
             return False
 
         try:
@@ -197,13 +205,19 @@ class Recorder(QObject):
                     break
         except (OSError, ValueError):
             pass
-        # Nobody asked it to end and it captured nothing: the recorder is not
-        # installed properly, or the device was refused. Said out loud here,
-        # because stop() would otherwise report it as a recording that was too
-        # short, which sends the user looking in the wrong place.
         with self._lock:
             captured = bool(self._buffer)
-        if self._stopping or self._cancelled or captured:
+        if self._stopping or self._cancelled:
+            return
+        if captured:
+            # The capture ended on its own with something in hand: the
+            # microphone went away, or the recorder quit. Nothing more will
+            # arrive from it, and the recording is worth what it holds, so
+            # the one who started it is told - a stop from the caller writes
+            # the buffer out and the words are kept - rather than the run
+            # standing there, indicator alight, until the user notices the
+            # waveform has gone still.
+            self.died.emit()
             return
         detail = self._read_log()
         self.failed.emit(t(

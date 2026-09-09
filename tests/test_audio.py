@@ -1025,6 +1025,31 @@ class WhetherTheStartTook(DikteTest):
         self.assertIs(recorder.start(), False)
         self.assertEqual(len(self.failures), 1)
 
+    @windows_only
+    def test_no_microphone_is_not_reported_as_a_missing_recorder(self):
+        """ffmpeg is installed and no device was named: what is missing is
+        a microphone, and telling the user to install ffmpeg sends them
+        looking for a thing they already have."""
+        recorder = self.recorder()
+        self.patch_attr(audio, "recording_command", lambda target="": [])
+        self.patch_attr(audio.shutil, "which", lambda name: "C:/Tools/ffmpeg.exe")
+        self.assertIs(recorder.start(), False)
+        self.assertEqual(len(self.failures), 1)
+        self.assertIn("microphone", self.failures[0])
+        self.assertNotIn("ffmpeg", self.failures[0])
+
+    @windows_only
+    def test_a_device_named_by_hand_keeps_the_recorder_message(self):
+        """A named device that cannot be found is the recorder's to report;
+        only an unnamed default with ffmpeg present turns into "no
+        microphone"."""
+        recorder = self.recorder()
+        self.patch_attr(audio, "recording_command", lambda target="": [])
+        self.patch_attr(audio.shutil, "which", lambda name: "C:/Tools/ffmpeg.exe")
+        self.assertFalse(recorder.start(target="Mikrofon"))
+        self.assertEqual(len(self.failures), 1)
+        self.assertIn("ffmpeg", self.failures[0])
+
     def test_a_program_that_would_not_start_is_one_that_did_not_take(self):
         recorder = self.recorder()
         self.patch_attr(audio, "recording_command", lambda target="": ["a-recorder"])
@@ -1129,10 +1154,11 @@ class RecorderChain(DikteTest):
 
     def pump(self, data=b"", stderr=b"", stopping=False, cancelled=False):
         """Run the pump in this thread, where a queued signal would need an
-        event loop nobody is running here."""
+        event loop nobody is running here. Returns (failures, deaths)."""
         recorder = audio.Recorder()
-        failures = []
+        failures, deaths = [], []
         recorder.failed.connect(failures.append)
+        recorder.died.connect(lambda: deaths.append(True))
         proc = FakeProcess(data)
         proc._alive = False
         recorder._proc = proc
@@ -1143,28 +1169,36 @@ class RecorderChain(DikteTest):
         recorder._stopping = stopping
         recorder._cancelled = cancelled
         recorder._pump()
-        return failures
+        return failures, deaths
 
     def test_a_recorder_that_died_on_its_own_says_so(self):
         """parec refused the device, or the sound server went away."""
-        failures = self.pump(stderr=b"connection refused\n")
+        failures, deaths = self.pump(stderr=b"connection refused\n")
         self.assertEqual(len(failures), 1)
         self.assertIn("connection refused", failures[0])
+        self.assertEqual(deaths, [])
 
     def test_a_death_with_nothing_on_stderr_still_names_the_exit_code(self):
-        failures = self.pump()
+        failures, _ = self.pump()
         self.assertIn("exit code", failures[0])
 
     def test_a_recording_we_ended_ourselves_is_not_a_death(self):
         """Otherwise a stray keypress produces two errors, and the first one
         sends the user looking for a broken sound server."""
-        self.assertEqual(self.pump(stopping=True), [])
+        self.assertEqual(self.pump(stopping=True), ([], []))
 
     def test_a_cancelled_recording_is_not_a_death(self):
-        self.assertEqual(self.pump(cancelled=True), [])
+        self.assertEqual(self.pump(cancelled=True), ([], []))
 
-    def test_a_recorder_that_captured_something_first_is_not_a_death(self):
-        self.assertEqual(self.pump(data=silence(0.5)), [])
+    def test_a_recorder_that_captured_something_and_then_ended_is_a_death(self):
+        """The microphone went away, or the recorder quit, partway through.
+        Nothing more will arrive from it, and the recording is worth what it
+        holds: the run is handed over as a death - the caller stops it, the
+        buffer is written out and the words kept - rather than left standing
+        there until the user notices the waveform has gone still."""
+        failures, deaths = self.pump(data=silence(0.5))
+        self.assertEqual(failures, [])
+        self.assertEqual(deaths, [True])
 
     def test_a_short_recording_reports_only_that(self):
         _, results, failures, _ = self.record(silence(0.1))

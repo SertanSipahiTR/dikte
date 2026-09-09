@@ -628,7 +628,11 @@ class WhenTheRecorderRefuses(DikteTest):
             self.assertFalse(app.overlay.show_recording.called)
             self.assertFalse(app.ticker.isActive())
             self.report.assert_called_once()
-            self.assertIn("recorder", self.report.call_args.args[0])
+            # What the refusal says depends on the machine: the recorder
+            # missing, or - with ffmpeg installed and no device named - no
+            # microphone to record from.
+            self.assertRegex(self.report.call_args.args[0],
+                             r"recorder|microphone")
             # The next press is a start again, not a stop of nothing.
             app.last_toggle.invalidate()
             app._toggle()
@@ -664,6 +668,48 @@ class WhenTheRecorderRefuses(DikteTest):
         self.assertFalse(popen.called)
         self.assertEqual(app.runs.ask_state, dikte.IDLE)
         self.assertEqual(app.runs.recorder_owner, dikte.DICTATION)
+
+
+class ARecorderThatDiesOnItsOwn(DikteTest):
+    """The capture program quit partway through: the microphone went away,
+    or the recorder crashed. What was captured is worth keeping, so the
+    stop is pressed for the user and they are told why - the alternative
+    was a run standing there, indicator alight, until they noticed the
+    waveform had gone still."""
+
+    def instance(self):
+        app = built(self.config(transcribe_provider="groq"))
+        app.recorder.start.return_value = True
+        self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
+        return app
+
+    def test_a_dictation_that_lost_its_microphone_is_stopped_and_kept(self):
+        app = self.instance()
+        app.start()
+        self.assertEqual(app.runs.state, dikte.RECORDING)
+        app._on_recorder_died()
+        self.assertEqual(app.runs.state, dikte.BUSY)
+        self.assertTrue(app.recorder.stop.called)
+        self.assertTrue(app.overlay.show_busy.called)
+        self.assertTrue(app.tray.showMessage.called)
+
+    def test_a_command_that_lost_its_microphone_is_stopped_the_same_way(self):
+        app = self.instance()
+        app.start_ask()
+        self.assertEqual(app.runs.ask_state, dikte.RECORDING)
+        app._on_recorder_died()
+        self.assertEqual(app.runs.ask_state, dikte.BUSY)
+        self.assertTrue(app.recorder.stop.called)
+
+    def test_a_death_nobody_is_recording_for_is_ignored(self):
+        """The user pressed the stop first, or the death was queued behind
+        one that already ended: the stop path delivers the words, and a
+        late death stops nothing and says nothing."""
+        app = self.instance()
+        app.runs.state = dikte.BUSY
+        app._on_recorder_died()
+        self.assertFalse(app.recorder.stop.called)
+        self.assertFalse(app.tray.showMessage.called)
 
 
 class ARecordingFromStartToEnd(DikteTest):
@@ -1317,6 +1363,9 @@ class SpeculativeWarmup(DikteTest):
         def __init__(self, error=None):
             self.served = 0
             self.error = error
+            # What a failure in the warm-up is named by, the way a real
+            # server carries its program.
+            self.program = ggml.Program("whisper", "", "", "")
 
         def serve(self):
             self.served += 1

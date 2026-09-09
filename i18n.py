@@ -271,6 +271,10 @@ TR = {
     "Live transcription: {error}": "Canlı transkripsiyon: {error}",
     "This Python is too old to unpack {file} safely.":
         "Bu Python, {file} dosyasını güvenle açmak için çok eski.",
+    "No microphone was found. Connect one and try again.":
+        "Mikrofon bulunamadı. Bir mikrofon bağlayıp tekrar deneyin.",
+    "The microphone went away mid-recording; keeping what was captured.":
+        "Mikrofon kayıt ortasında kayboldu; kaydedilen kısım korunuyor.",
     "Live transcription needs an https address: over http the API key "
     "would travel unencrypted.":
         "Canlı transkripsiyon https bir adres gerektirir: http üzerinden "

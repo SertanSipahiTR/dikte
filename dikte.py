@@ -292,6 +292,7 @@ class Dikte:
         self.recorder.level.connect(self._on_level)
         self.recorder.stopped.connect(self._on_recorded)
         self.recorder.failed.connect(self._on_recorder_error)
+        self.recorder.died.connect(self._on_recorder_died)
         self.live.partial.connect(self._on_partial)
         self.live.done.connect(self._on_live_done)
         self.live.failed.connect(self._on_live_failed)
@@ -853,8 +854,12 @@ class Dikte:
             for server in servers:
                 try:
                     server.serve()
-                except Exception:
-                    pass  # The request that needs it reports the real error.
+                except Exception as exc:
+                    # The request that needs it reports the real error; this
+                    # is only so a bug in serve() leaves a trace rather than
+                    # a confusing failure at press-time with nothing before it.
+                    print(f"dikte: warming {server.program.name} failed: {exc}",
+                          file=sys.stderr)
 
         if servers:
             threading.Thread(target=warm, daemon=True).start()
@@ -1382,6 +1387,28 @@ class Dikte:
             self._live_on = False
             self.recorder.chunk_sink = None
             self.live.cancel()
+
+    def _on_recorder_died(self):
+        """The capture program quit on its own partway through a recording:
+        the microphone went away, or the recorder crashed. What was
+        captured is worth keeping, so the stop is pressed for the user -
+        the buffer is written out and transcribed as any stop's is - and
+        they are told why the recording ended early, rather than left
+        watching a waveform that has gone still."""
+        if self.runs.state == RECORDING:
+            self._say_microphone_gone()
+            self.stop()
+        elif self.runs.ask_state == RECORDING:
+            self._say_microphone_gone()
+            self.stop_ask()
+
+    def _say_microphone_gone(self):
+        self.tray.showMessage(
+            "Dikte",
+            t("The microphone went away mid-recording; keeping what was "
+              "captured."),
+            QSystemTrayIcon.MessageIcon.Warning, 10000,
+        )
 
     def _on_recorder_error(self, message):
         """The microphone itself could not run, so it belongs to whoever asked."""

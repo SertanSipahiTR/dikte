@@ -86,6 +86,12 @@ def claim_single_instance(name=None):
     global _CLAIM
     if claim.held:
         _CLAIM = claim
+    else:
+        # A look that lost is a second launch on its way to the running
+        # one; the handle the look opened is closed again at once, so it
+        # holds nothing for the moment it takes to send a command and quit.
+        kernel32.CloseHandle(handle)
+        claim = Claim(False, None)
     return claim
 
 

@@ -402,5 +402,8 @@ class Pipeline(QObject):
             return
         try:
             os.unlink(wav_path)
-        except OSError:
-            pass
+        except OSError as exc:
+            # A temp file held by something is left behind rather than
+            # taken as a failure of the dictation it was.
+            print(f"dikte: could not delete the temporary recording "
+                  f"({exc})", file=sys.stderr)
