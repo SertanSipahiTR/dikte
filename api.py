@@ -293,7 +293,11 @@ def explain(exc, service):
     if exc.status == 429:
         return ApiError(t("{service} is rate limiting you (HTTP 429). Try again in "
                           "a moment.", service=service), exc.status)
-    return ApiError(f"{service}: {exc}", exc.status)
+    # The one branch with no wording of its own: whatever the provider said
+    # about a status nobody foresaw is passed through behind a lead-in that
+    # speaks the user's language.
+    return ApiError(t("The call to {service} failed: {error}",
+                      service=service, error=exc), exc.status)
 
 
 def _request(url, data, headers, timeout=120, aborter=None):

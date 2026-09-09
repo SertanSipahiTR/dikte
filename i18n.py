@@ -168,6 +168,8 @@ TR = {
     "Unknown key: {key}": "Bilinmeyen tuş: {key}",
     "Could not run {tool}: {error}": "{tool} çalıştırılamadı: {error}",
     "{tool} failed: {error}": "{tool} hatası: {error}",
+    "The call to {service} failed: {error}":
+        "{service} çağrısı başarısız oldu: {error}",
     "Could not send the key press: {error}": "Tuş vuruşu gönderilemedi: {error}",
     "The key press was refused (error {code}, {sent} of {total} sent). "
     "A window running as administrator does not take one from a program "
@@ -267,6 +269,12 @@ TR = {
     "The live transcription connection dropped.":
         "Canlı transkripsiyon bağlantısı koptu.",
     "Live transcription: {error}": "Canlı transkripsiyon: {error}",
+    "This Python is too old to unpack {file} safely.":
+        "Bu Python, {file} dosyasını güvenle açmak için çok eski.",
+    "Live transcription needs an https address: over http the API key "
+    "would travel unencrypted.":
+        "Canlı transkripsiyon https bir adres gerektirir: http üzerinden "
+        "API anahtarı şifresiz gönderilir.",
     "The last sentence did not settle within {seconds} seconds.":
         "Son cümle {seconds} saniye içinde kesinleşmedi.",
     "Detect automatically": "Otomatik algıla",

@@ -444,7 +444,13 @@ def _extract_tar(archive, into):
         try:
             tar.extractall(into, filter="data")
         except TypeError:      # Python without the extraction filters
-            tar.extractall(into)
+            # Refused rather than unpacked without them: the archive is
+            # verified against the hash its publisher named, but an
+            # unfiltered tar can still write outside `into` and set what it
+            # likes on what it writes, and a download that cannot be
+            # unpacked safely is a download that does not happen.
+            raise LocalError(t("This Python is too old to unpack {file} "
+                               "safely.", file=archive))
 
 
 def _extract_zip(archive, into):

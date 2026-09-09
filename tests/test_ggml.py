@@ -239,6 +239,19 @@ class InstallProgram(Local):
         # and an archive is not the same bytes twice.
         self.archive = RELEASE_ARCHIVE(RELEASE_ENTRIES)
 
+    def test_a_tar_is_not_unpacked_without_the_extraction_filters(self):
+        """What the data filter stops is a member writing outside the
+        directory it is unpacked into, and setting what it likes on what it
+        writes. A Python too old to have the filters refuses the archive
+        rather than unpacking it unfiltered: the file is verified against
+        the hash its publisher named, but the unpacking still has to be
+        safe on its own."""
+        opened = mock.MagicMock()
+        opened.__enter__.return_value.extractall.side_effect = TypeError("no filters")
+        with mock.patch.object(ggml.tarfile, "open", return_value=opened), \
+                self.assertRaises(ggml.LocalError):
+            ggml._extract_tar("whisper-bin.tar.gz", "into")
+
     def release(self, *names, archive=None):
         digest = hashlib.sha256(self.archive if archive is None else archive)
         return {"tag_name": "v1.9.1", "assets": [

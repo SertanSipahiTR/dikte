@@ -127,6 +127,24 @@ class Live(unittest.TestCase):
         self.assertEqual(stream.realtime_url("http://127.0.0.1:9/v1/"),
                          "ws://127.0.0.1:9/v1/speech-to-text/realtime")
 
+    def test_an_http_base_off_this_machine_is_refused(self):
+        """The key rides the opening request, so an http base URL would put
+        it on the wire unencrypted, and the dictation audio with it. Anywhere
+        but this machine is refused, and the recording is transcribed the
+        usual way."""
+        self.live.start("sk_x", "tr", "http://api.example.com/v1")
+        self.assertTrue(spin(lambda: self.failures), "the refusal never arrived")
+        self.assertIn("https", self.failures[0])
+        self.assertEqual(self.scribe.sockets, [])
+
+    def test_an_http_base_on_this_machine_is_still_spoken_to(self):
+        """A proxy of one's own on the loopback is plaintext that never
+        leaves the machine; refusing it would take the feature away from
+        whoever set one up on purpose."""
+        self.live.start("sk_x", "tr",
+                        self.scribe.url.replace("ws://", "http://"))
+        self.assertTrue(spin(lambda: self.scribe.sockets), "the socket never opened")
+
     def test_a_language_left_to_the_model_is_not_named(self):
         self.start(language="auto")
         self.assertNotIn("language_code", self.query())
