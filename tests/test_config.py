@@ -887,6 +887,34 @@ class Meetings(DikteTest):
         cfg.delete_meetings(["a"])   # must not raise
         self.assertEqual(cfg.read_meetings(), [])
 
+    def test_a_row_whose_base_points_outside_is_ignored(self):
+        """The index sits beside the recordings as text and can be edited by
+        hand, and the delete follows what a row says: a base holding a
+        separator or a parent would unlink a file that is no meeting's.
+        Such a row never existed as far as the list is concerned."""
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.MEETINGS_FILE.write_text(
+            json.dumps(self.entry("..\\escape")) + "\n"
+            + json.dumps(self.entry("dir/escape")) + "\n"
+            + json.dumps(self.entry("..")) + "\n"
+            + json.dumps(self.entry("a")) + "\n",
+            encoding="utf-8")
+        self.assertEqual([row["base"] for row in cfg.read_meetings()], ["a"])
+
+    def test_a_delete_whose_base_points_outside_deletes_nothing(self):
+        """The delete verb takes a name typed at a terminal: one holding a
+        path is refused rather than followed out of the meetings."""
+        outside = cfg.MEETINGS_DIR / "../../outside.md"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_text("not a meeting", encoding="utf-8")
+        cfg.delete_meetings(["../../outside"])
+        self.assertTrue(outside.exists())
+
+    def test_a_base_that_is_not_a_name_is_not_saved(self):
+        with self.assertRaises(ValueError):
+            cfg.save_meeting(self.entry("dir/a"))
+
+
     def test_deleting_nothing(self):
         cfg.save_meeting(self.entry("a"))
         cfg.delete_meetings([])

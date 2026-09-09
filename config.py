@@ -1102,6 +1102,21 @@ def meeting_paths(base):
     return MEETINGS_DIR / f"{base}.md", MEETINGS_DIR / f"{base}.wav"
 
 
+def _base_is_a_name(base):
+    """Whether a meeting's base is a bare file stem, which is all the
+    application ever makes: no separator either way, no drive or stream
+    colon, no parent. The index sits beside the recordings as text a hand
+    can edit, and the delete verb takes a name typed at a terminal - both
+    are followed to the file system, so a base that is not a name never
+    gets there. PurePath's own idea of a name moves with the platform; a
+    backslash is not a separator to it on Linux, but it is one to the file
+    system this row will be handed to on Windows, so both are refused
+    everywhere."""
+    return (isinstance(base, str) and base not in ("", ".", "..")
+            and not any(mark in base for mark in (":", "/", "\\"))
+            and pathlib.PurePath(base).name == base)
+
+
 @_locked
 def read_meetings():
     """Newest last."""
@@ -1116,7 +1131,7 @@ def read_meetings():
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(row, dict) and row.get("base"):
+        if isinstance(row, dict) and _base_is_a_name(row.get("base")):
             out.append(row)
     return out
 
@@ -1137,6 +1152,11 @@ def _write_meetings(rows):
 @_locked
 def save_meeting(entry):
     """Insert the row, or replace the one with the same base."""
+    if not _base_is_a_name(entry.get("base")):
+        # The application names meetings itself, as timestamps; anything
+        # else here is a bug in the caller, not a name to hand to the
+        # file system.
+        raise ValueError(f"not a meeting name: {entry.get('base')!r}")
     rows = read_meetings()
     for index, row in enumerate(rows):
         if row["base"] == entry["base"]:
@@ -1162,7 +1182,9 @@ def update_meeting(base, **changes):
 @_locked
 def delete_meetings(bases):
     """Drop the rows and the files they point at."""
-    doomed = set(bases)
+    # A name typed at a terminal, or a base out of the index: a path in
+    # either is dropped, not followed out of the meetings directory.
+    doomed = {base for base in bases if _base_is_a_name(base)}
     if not doomed:
         return
     _write_meetings([row for row in read_meetings() if row["base"] not in doomed])
