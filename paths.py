@@ -19,6 +19,8 @@ import os
 import pathlib
 import shutil
 import sys
+import tempfile
+import time
 
 
 def env_path(var, default):
@@ -132,6 +134,30 @@ def _move_into(old, new):
         except OSError:
             pass
     return not left
+
+
+def sweep_temp(older_than=24 * 3600, root=None):
+    """Delete Dikte's own leftovers from the temp directory: a recording
+    orphaned by a crash between its making and its cleaning up, a meeting's
+    or a file job's working directory, a prompt file nothing waited around
+    to remove. Every temp file this program makes carries the one prefix,
+    so that is all the sweep touches, and only what has sat for a day: the
+    sweep runs at startup beside migrate(), and the youngest thing it can
+    rightly meet is one boot old - nothing a running hand still holds is
+    taken, here or in another account sharing the temp directory."""
+    root = pathlib.Path(root) if root is not None else pathlib.Path(tempfile.gettempdir())
+    now = time.time()
+    try:
+        entries = list(root.glob("dikte-*"))
+    except OSError:
+        return
+    for path in entries:
+        try:
+            if now - path.stat().st_mtime <= older_than:
+                continue
+            _remove(path)
+        except OSError:
+            pass
 
 
 def migrate(platform=None, home=None):

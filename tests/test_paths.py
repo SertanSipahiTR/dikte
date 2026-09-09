@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -65,6 +66,51 @@ class Directories(unittest.TestCase):
         self.assertEqual(hub.CACHE_DIR, paths.CACHE_DIR)
         self.assertEqual((paths.CONFIG_DIR, paths.DATA_DIR), paths.directories())
         self.assertEqual(paths.CACHE_DIR, paths.cache_dir())
+
+
+class SweepingTemp(unittest.TestCase):
+    """What a crash left in the temp directory: a recording that never
+    reached its cleaning up, a meeting's working directory. Every temp file
+    this program makes carries the one prefix, and only what has sat for a
+    day goes, so a running hand's own files are never taken."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-paths-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.day = 24 * 3600
+
+    def stale(self, name, directory=False):
+        path = self.root / name
+        if directory:
+            path.mkdir()
+            (path / "part.wav").write_bytes(b"RIFF")
+        else:
+            path.write_bytes(b"RIFF")
+        old = time.time() - 2 * self.day
+        os.utime(path, (old, old))
+        return path
+
+    def test_dikte_s_own_stale_leftovers_go(self):
+        wav = self.stale("dikte-abcd.wav")
+        working = self.stale("dikte-meeting-abcd", directory=True)
+        paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertFalse(wav.exists())
+        self.assertFalse(working.exists())
+
+    def test_what_is_still_fresh_stays(self):
+        """The sweep runs at startup; the youngest thing it can rightly meet
+        is one boot old. A file from this boot is somebody's, not its own."""
+        fresh = self.root / "dikte-new.wav"
+        fresh.write_bytes(b"RIFF")
+        paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertTrue(fresh.exists())
+
+    def test_another_program_s_files_are_not_touched(self):
+        """The prefix is what makes a file Dikte's to take: without it, the
+        temp directory is not Dikte's to clean."""
+        other = self.stale("someone-elses.txt")
+        paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertTrue(other.exists())
 
 
 class Migrating(unittest.TestCase):

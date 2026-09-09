@@ -1609,8 +1609,10 @@ def main():
     # for one.
     spawn.add_bundled_tools()
     # Before anything is read: what an earlier Dikte left in the old places
-    # on Windows is moved to where this one reads, once.
+    # on Windows is moved to where this one reads, once, and what a crash
+    # left in the temp directory goes.
     paths.migrate()
+    paths.sweep_temp()
     argv = sys.argv[1:]
     # Anything typed at a terminal is the command line's business, including
     # --help and the verbs that only need a message sent. It comes back here

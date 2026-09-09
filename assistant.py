@@ -46,6 +46,10 @@ from i18n import t
 
 SESSION_FILE = cfg.DATA_DIR / "assistant.json"
 AUDIT_FILE = cfg.DATA_DIR / "audit.jsonl"
+# The audit is one line per run of the agent, appended forever by a machine
+# nobody watches. Past a megabyte - years of anyone's use - it starts over
+# with the run that tipped it, the way the windowed build's own log does.
+AUDIT_MAX_BYTES = 1024 * 1024
 
 # How many messages of an OpenRouter conversation are carried forward. The
 # CLIs keep their own history and need no such number; here every turn is resent
@@ -378,7 +382,12 @@ def _audit(name, conf, started, failure=None):
         if not AUDIT_FILE.exists() or AUDIT_FILE.stat().st_size == 0:
             AUDIT_FILE.touch()
             cfg.restrict_to_owner(AUDIT_FILE)
-        with open(AUDIT_FILE, "a", encoding="utf-8") as fh:
+        try:
+            grown_past_its_ceiling = AUDIT_FILE.stat().st_size > AUDIT_MAX_BYTES
+        except OSError:
+            grown_past_its_ceiling = False
+        with open(AUDIT_FILE, "w" if grown_past_its_ceiling else "a",
+                  encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError:
         pass

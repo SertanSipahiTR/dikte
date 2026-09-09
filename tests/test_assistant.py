@@ -1429,6 +1429,20 @@ class Audit(DikteTest):
         assistant._audit("claude", self.config(), time.monotonic())
         self.assertEqual(restricted, [assistant.AUDIT_FILE])
 
+    def test_a_log_grown_past_its_ceiling_starts_over(self):
+        """The audit is appended once per run of the agent and read by
+        nobody in the program: left alone it grows for the life of the
+        install. Past a megabyte - years of anyone's use - it starts over
+        with the run that tipped it."""
+        cfg.make_private_dir(cfg.DATA_DIR)
+        with open(assistant.AUDIT_FILE, "w", encoding="utf-8") as fh:
+            fh.write("x" * (assistant.AUDIT_MAX_BYTES + 1))
+        assistant._audit("claude", self.config(), time.monotonic())
+        text = assistant.AUDIT_FILE.read_text(encoding="utf-8")
+        self.assertIn("\"provider\": \"claude\"", text)
+        self.assertNotIn("xxxx", text)
+        self.assertLess(assistant.AUDIT_FILE.stat().st_size, 1024)
+
     @linux_only
     def test_the_log_is_readable_by_nobody_else(self):
         # _audit straight, without a faked Popen: icacls runs through one,
