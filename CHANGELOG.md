@@ -153,6 +153,14 @@ follows [Semantic Versioning](https://semver.org/).
   own Fetch answer aloud; an empty claim left by a crash is swept from the
   kept recordings before the next is named; a recording whose lock-down
   failed is still reported as kept.
+- After the third retest: a cancel held for a command's audio no longer
+  leaks onto the next command when that audio fails instead of arriving
+  (the flag belongs to the run it was set on, spent on either terminal
+  path); a keeper bumping into a taken name no longer drops that name's
+  protection on its way past, which let a later keeper sweep a
+  half-filled claim and overwrite the recording in it; the idle watcher's
+  unload and the manual one spend the stop wished for while they run,
+  where it used to kill the next healthy launch.
 - A local cleanup model told to think is given room to think in: llama.cpp
   counts the thinking towards the reply's ceiling along with the answer, so
   a ceiling sized for the answer alone came back empty, all of it thinking.

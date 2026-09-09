@@ -281,6 +281,54 @@ class Chain(DikteTest):
         preserved = {pathlib.Path(path).read_bytes() for path in kept}
         self.assertEqual(preserved, set(originals))
 
+    def test_a_failed_claim_cannot_drop_another_keeper_s_protection(self):
+        """A second keeper that bumps into a taken name used to drop that
+        name's protection on its way past; the first keeper's half-filled
+        claim was then swept and the name reused, its recording written
+        over. Three recordings, two pipelines, one held move."""
+        sources = [make_wav(self.path(f"{name}.wav"), speech(0.5))
+                   for name in ("one", "two", "three")]
+        originals = {pathlib.Path(path).read_bytes() for path in sources}
+        first_moving = threading.Event()
+        first_may_finish = threading.Event()
+        real_move = worker.shutil.move
+
+        def scheduled_move(source, destination):
+            if str(source) == str(sources[0]):
+                first_moving.set()
+                first_may_finish.wait(5)
+            return real_move(source, destination)
+
+        kept, errors = [], []
+
+        def keep(index):
+            try:
+                kept.append(worker.Pipeline(self.conf).keep_recording(
+                    str(sources[index])))
+            except BaseException as exc:   # noqa: BLE001 - reported, not raised
+                errors.append(exc)
+
+        with mock.patch.object(worker.shutil, "move", side_effect=scheduled_move), \
+                mock.patch.object(worker.time, "strftime",
+                                  return_value="20260909-121212"):
+            first = threading.Thread(target=keep, args=(0,))
+            first.start()
+            self.assertTrue(first_moving.wait(3))    # claimed, being filled
+            second = threading.Thread(target=keep, args=(1,))
+            second.start()
+            second.join(timeout=5)                   # bumped to -2, done
+            third = threading.Thread(target=keep, args=(2,))
+            third.start()
+            third.join(timeout=5)                    # must not take the name
+            first_may_finish.set()
+            first.join(timeout=5)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(kept), 3)
+        self.assertEqual(len({pathlib.Path(path).name for path in kept}), 3,
+                         [pathlib.Path(path).name for path in kept])
+        preserved = {pathlib.Path(path).read_bytes() for path in kept}
+        self.assertEqual(preserved, originals)
+
     def test_a_recording_kept_but_not_locked_down_is_still_reported(self):
         """The move is the part that keeps it; the lock on it is hygiene.
         Reported as nowhere when the lock refused, the recording was kept

@@ -897,6 +897,7 @@ class Server:
                 # arrive at a server killed here.
                 if self._idle_now(proc):
                     self._stop_now()
+                    self._wishes_spent()
                     return
 
     def unload(self):
@@ -919,6 +920,7 @@ class Server:
                 if self._busy:
                     return False
             self._stop_now()
+            self._wishes_spent()
             return True
         finally:
             self._starting.release()

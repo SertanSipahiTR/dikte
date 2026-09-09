@@ -279,8 +279,11 @@ class Dikte:
         self._live_on = False
         self._live_run = None
         # A command cancelled between its stop and its audio landing: the
-        # delivery is turned away when it comes.
-        self._ask_cancel_pending = False
+        # delivery is turned away when it comes. Held as the number of the
+        # run it was set on, so that a recording that fails instead of
+        # delivering - too short, unwritable - cannot leave it standing for
+        # the next command to walk into.
+        self._ask_cancel_pending = None
         # Recordings that landed while that answer was awaited, in order:
         # they take their turn behind it, or the second would be pasted
         # before the first.
@@ -906,7 +909,7 @@ class Dikte:
         thrown away under the same policy as any cancelled run. Marking
         only the pipeline lost the cancel: the delivery started the run
         with the flag cleared."""
-        self._ask_cancel_pending = True
+        self._ask_cancel_pending = self.runs.current.get(ASK)
         self._drop_live()
         # In case anything of it still slips into the pipeline.
         self.ask_pipeline.cancel()
@@ -1252,12 +1255,14 @@ class Dikte:
         owner, wants_paste = self.runs.recorded()
         profile, self._profile = self._profile, None
         self.recorder.chunk_sink = None
-        if owner == ASK and self._ask_cancel_pending:
-            # Cancelled while its audio was still on its way: thrown away
-            # here, and nothing that arrives late starts it.
-            self._ask_cancel_pending = False
-            self.ask_pipeline.discard_recording(wav_path)
-            return
+        if owner == ASK and self._ask_cancel_pending is not None:
+            if self._ask_cancel_pending == self.runs.current.get(ASK):
+                # Cancelled while its audio was still on its way: thrown
+                # away here, and nothing that arrives late starts it.
+                self.ask_pipeline.discard_recording(wav_path)
+                return
+            # A flag from a run that never delivered: spent, not inherited.
+        self._ask_cancel_pending = None
         run = (owner, wav_path, duration, rms_values, wants_paste, profile)
         if self._live_run is not None:
             # An answer is still awaited for the run before this one, which
@@ -1383,6 +1388,11 @@ class Dikte:
         owner = self.runs.recorder_failed()
         self.ticker.stop()
         self._drop_live()
+        if owner == ASK:
+            # The audio this cancel was holding out for will never arrive:
+            # spent here, on the run it belonged to, and not left standing
+            # for the next command to walk into.
+            self._ask_cancel_pending = None
         self._report(message, self.ask_overlay if owner == ASK else self.overlay)
         # Dropped rather than ended: this recording never reached the
         # pipeline, so the queue has nothing to say about it.

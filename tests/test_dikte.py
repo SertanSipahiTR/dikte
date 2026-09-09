@@ -1045,6 +1045,42 @@ class TranscribingAsItIsSpoken(DikteTest):
                 app.ask_pipeline.run.assert_not_called()
                 self.assertIsNone(app._live_run)
 
+    def test_a_cancelled_short_recording_does_not_take_the_next_command(self):
+        """The recorder refuses a too-short recording by failing rather than
+        delivering: the cancel flag set for it stayed standing, and the next
+        command's healthy audio was thrown away with nobody left to answer
+        for it, the machine wedged busy."""
+        app = self.instance()
+        app.start_ask()
+        app.stop_ask()
+        app.cancel_ask()
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        # The recorder gives up on the audio instead of handing it over.
+        app._on_recorder_error("Recording too short, speak for at least 0.3 s")
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        # The next command is nobody's casualty.
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 1.0, [])
+        app._on_live_done("Book it.")
+        app.ask_pipeline.run.assert_called_once()
+        app.ask_pipeline.discard_recording.assert_not_called()
+
+    def test_a_stale_cancel_never_reaches_a_later_command(self):
+        """The flag belongs to the run it was set on, by number. A later
+        run - the only kind that can follow, the microphone being held
+        until the cancelled one ends one way or the other - is not that
+        run, and a flag left by a path nobody foresaw does not reach it."""
+        app = self.instance()
+        app.runs.try_start(dikte.ASK, lambda: True)
+        app.runs.stop(dikte.ASK)
+        app._ask_cancel_pending = 0          # of a run two starts ago
+        app._on_recorded("asked.wav", 1.0, [])
+        app._on_live_done("Book it.")
+        app.ask_pipeline.run.assert_called_once()
+        app.ask_pipeline.discard_recording.assert_not_called()
+        self.assertIsNone(app._ask_cancel_pending)
+
     def test_the_cancel_key_reaches_a_command_waiting_on_its_live_answer(self):
         """The global cancel, not only the tray's Stop, calls off a command
         whose answer has not arrived."""

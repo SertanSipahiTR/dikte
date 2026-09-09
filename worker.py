@@ -332,14 +332,22 @@ class Pipeline(QObject):
                     # the agent keeps its own, and a move writes over what
                     # is there: two picks that each saw the other's file
                     # not there yet wrote one recording over the other.
-                    # Exclusive creation cannot be talked out of its name,
-                    # and it stands as claimed from before the file exists,
-                    # so no sweep takes a keeper at work for a leftover.
+                    # A name already claimed is taken whether its file is
+                    # there yet or not, and only its own keeper can drop
+                    # the claim: a keeper that bumped into it and moved on
+                    # used to drop it on the way past, and the sweep then
+                    # took the first keeper's half-filled claim.
+                    if kept in _active_claims:
+                        number += 1
+                        continue
                     _active_claims.add(kept)
                     try:
                         open(kept, "xb").close()
                         break
                     except FileExistsError:
+                        # Nothing living holds this name, so the file is a
+                        # leftover of a crash: let go of ours, and the sweep
+                        # of the next keeper removes it.
                         _active_claims.discard(kept)
                         number += 1
             # Moved with the lock released: the name is already ours, and

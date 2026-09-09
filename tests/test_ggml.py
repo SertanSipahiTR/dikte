@@ -755,6 +755,49 @@ class Servers(Local):
         self.assertIn("stopped while it was being loaded", str(caught.exception))
         self.assertFalse(server.running)
 
+    def test_a_wish_made_while_the_watcher_unloads_is_spent(self):
+        """The idle watcher killing the model while a Save lands leaves the
+        wish standing unless the watcher spends it; the next healthy start
+        was killed for a wish its own load never saw."""
+        self.patch_attr(ggml, "IDLE_CHECK_SECONDS", 0.05)
+        server = self.server()
+        server.set_idle(0.2)
+        server.serve()
+        real_kill = server._kill
+
+        def kill_then_wish(proc, gently=False):
+            done = real_kill(proc, gently)
+            with server._lock:
+                server._stop_wanted = True   # a Save lands mid-kill
+            return done
+
+        with mock.patch.object(server, "_kill", side_effect=kill_then_wish):
+            self.assertTrue(self.gone_within(server, 3))
+            # The kill sets the wish; the watcher spends it a moment after
+            # the server is already gone. Waited for, not raced.
+            deadline = time.monotonic() + 2
+            while server._stop_wanted and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertFalse(server._stop_wanted, "the watcher left the wish standing")
+        self.assertRegex(server.serve(), r"^http://127\.0\.0\.1:\d+/v1$")
+
+    def test_a_wish_made_while_the_unload_runs_is_spent(self):
+        server = self.server()
+        server.serve()
+        real_kill = server._kill
+
+        def kill_then_wish(proc, gently=False):
+            done = real_kill(proc, gently)
+            with server._lock:
+                server._stop_wanted = True   # a Save lands mid-kill
+            return done
+
+        with mock.patch.object(server, "_kill", side_effect=kill_then_wish):
+            self.assertTrue(server.unload())
+        with server._lock:
+            self.assertFalse(server._stop_wanted, "the unload left the wish standing")
+        self.assertRegex(server.serve(), r"^http://127\.0\.0\.1:\d+/v1$")
+
     def test_a_wish_left_by_a_load_that_failed_harms_no_later_start(self):
         """Save asked for a stop during a load that then failed on its own:
         the wish stood, and the next healthy start was killed for it - the
