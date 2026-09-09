@@ -372,8 +372,9 @@ def _codex(text, conf, system_prompt, timeout, aborter=None):
 def _agy(text, conf, system_prompt, timeout, aborter=None):
     # Antigravity takes no system prompt of its own either, so the rules ride in
     # front of the transcript, kept apart from it so the two are not read as
-    # one. On the command line rather than stdin: agy is a program of its own,
-    # not npm's .cmd shim, so the body survives the trip.
+    # one. On the command line when agy is a program of its own; a .cmd shim
+    # is sent the body on stdin instead, where cmd.exe cannot read a quote and
+    # an ampersand in it as a command of the user's own.
     body = f"{system_prompt}\n\n---\n\n{_wrap(text)}"
     arguments, stdin = assistant.agy_input(body)
     cmd = [

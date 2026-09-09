@@ -525,11 +525,23 @@ def _codex_label(item):
 AGY_COMMAND_UNITS = 31000
 
 
+def _agy_is_shim():
+    """Whether the agy on the PATH is cmd.exe's to run rather than a
+    program of its own: npm installs its CLIs as .cmd shims, and a shim's
+    arguments are read by the shell's rules, not the C runtime's."""
+    found = shutil.which("agy")
+    return found is not None and found.lower().endswith((".cmd", ".bat"))
+
+
 def agy_input(body):
     """(arguments, stdin) that hand `body` to agy: on the command line when
-    it fits there, on stdin as one streaming-input event when it does not."""
+    it fits there and the agy on the PATH is a program of its own, on stdin
+    as one streaming-input event when it does not or the agy is a .cmd shim,
+    whose reading of a command line is cmd.exe's (see prompt_file): a `"`
+    in the dictated words and an `&` after it are a command run as the
+    user."""
     line = subprocess.list2cmdline(["-p", body])
-    if len(line.encode("utf-16-le")) <= 2 * AGY_COMMAND_UNITS:
+    if not _agy_is_shim() and len(line.encode("utf-16-le")) <= 2 * AGY_COMMAND_UNITS:
         return ["-p", body], ""
     event = {"event": "user", "message": {"content": body}}
     return ["--input-format", "stream-json"], json.dumps(event) + "\n"
@@ -538,11 +550,13 @@ def agy_input(body):
 def _ask_agy(prompt, conf, session, on_stage, should_stop):
     # Antigravity takes no system prompt of its own either, so the instruction
     # rides in front of the command, kept apart from it so the two are not read
-    # as one. On the command line rather than stdin: agy is a program of its
-    # own, not npm's .cmd shim, so the body survives the trip, and a stdin
-    # closed at once leaves a run nothing to wait on. Nothing is made of the
-    # permission mode or the disallowed tools: agy has no flag for either, and
-    # what it may do without asking is whatever its own allow-rules say.
+    # as one. On the command line when agy is a program of its own, which is
+    # what it usually is: the body survives the trip, and a stdin closed at
+    # once leaves a run nothing to wait on. A .cmd shim is an exception agy_input
+    # makes on its own, sending the body on stdin where the shell cannot read
+    # it. Nothing is made of the permission mode or the disallowed tools: agy
+    # has no flag for either, and what it may do without asking is whatever
+    # its own allow-rules say.
     body = f"{conf.assistant_prompt()}\n\n---\n\n{prompt}"
     arguments, stdin = agy_input(body)
     cmd = [

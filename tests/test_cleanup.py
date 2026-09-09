@@ -401,6 +401,20 @@ class Antigravity(DikteTest):
             r"\n</transcript-\1>\Z")
         self.assertEqual(cmd.stdin, "")
 
+    def test_a_cmd_shim_is_sent_the_transcript_on_stdin(self):
+        """npm installs its CLIs as .cmd shims, and cmd.exe reads a shim's
+        arguments by rules of its own: a `"` closes the quoting and an `&`
+        after it starts a command, as the user. A transcript is dictated
+        words, not a command line, so a shim gets it on stdin instead; a
+        native agy keeps taking it as an argument."""
+        self.patch_attr(cleanup.shutil, "which",
+                        lambda name: f"C:\\npm\\{name}.cmd")
+        answer, cmd = self.run_cleanup(stdout="Book it.\n")
+        self.assertEqual(answer, "Book it.")
+        self.assertNotIn("-p", cmd)
+        self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
+        self.assertIn("uh, book it", cmd.stdin)
+
     def test_it_starts_somewhere_of_its_own_and_takes_no_slash_commands(self):
         """Without --new-project agy works in whichever project it was last
         in; a transcript that begins with a slash is still a transcript."""

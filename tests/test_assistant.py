@@ -780,6 +780,42 @@ class AskAgy(DikteTest):
         self.assertEqual(self.fed, "")
         self.assertNotIn("-", cmd[2:])
 
+    def test_the_body_leaves_the_command_line_when_agy_is_a_cmd_shim(self):
+        """npm installs its CLIs as .cmd shims, and cmd.exe reads a shim's
+        arguments by rules of its own: a `"` closes the quoting and an `&`
+        after it starts a command, as the user (prompt_file's reason). A
+        transcript is dictated words, not a command line, so a shim is fed
+        the body as one streaming-input event instead."""
+        proc = FakeCli([
+            {"event": "init", "conversation_id": "c-9", "init": {"cwd": "/home"}},
+            {"event": "result",
+             "result": {"conversation_id": "c-9", "status": "SUCCESS",
+                        "response": "  done  "}},
+        ])
+        with mock.patch("shutil.which", return_value="C:\\npm\\agy.cmd"), \
+                not_restricting(), \
+                mock.patch.object(subprocess, "Popen", return_value=proc) as popen:
+            assistant._ask_agy('say " & calc', self.config(
+                assistant_provider="agy"), "", lambda _: None, None)
+        cmd = popen.call_args.args[0]
+        self.assertNotIn("-p", cmd)
+        self.assertEqual(cmd[cmd.index("--input-format") + 1], "stream-json")
+        event = json.loads(proc.stdin.text)
+        self.assertEqual(event["event"], "user")
+        self.assertTrue(event["message"]["content"].endswith('say " & calc'))
+
+    def test_a_native_agy_still_takes_the_body_as_an_argument(self):
+        with mock.patch("shutil.which", return_value="/usr/bin/agy"):
+            arguments, stdin = assistant.agy_input("book it")
+        self.assertEqual(arguments, ["-p", "book it"])
+        self.assertEqual(stdin, "")
+
+    def test_a_cmd_shim_is_told_the_body_on_stdin_by_agy_input(self):
+        with mock.patch("shutil.which", return_value="C:\\npm\\agy.cmd"):
+            arguments, stdin = assistant.agy_input("book it")
+        self.assertEqual(arguments, ["--input-format", "stream-json"])
+        self.assertIn("book it", stdin)
+
     def test_the_stream_is_asked_for_so_progress_can_be_shown(self):
         _, cmd, _ = self.run_ask()
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "stream-json")
