@@ -59,6 +59,12 @@ Name: "autostart"; Description: "Start Dikte when I sign in"
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [InstallDelete]
+; The PyInstaller layout of an older version, replaced whole: a file it
+; named that this one no longer does would otherwise sit beside the new
+; ones for the life of the install, after every update - an old Qt DLL or
+; a stale numpy that nothing runs and nothing removes. CloseApplications
+; has seen to it that nothing of the old version is running by now.
+Type: filesandordirs; Name: "{app}\_internal"
 ; A shortcut in the Startup folder is how a checkout was started at sign-in.
 ; The registry entry this setup writes replaces it, and both left in place
 ; would be two Diktes at every sign-in. Only under the autostart task:

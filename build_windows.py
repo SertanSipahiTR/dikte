@@ -159,6 +159,50 @@ def unpack_ffmpeg(archive, dist):
     return target
 
 
+def write_version_file(path, version):
+    """The version resource both executables carry, written where the spec
+    reads it. Explorer's Details tab, Task Manager and anything
+    inventorying the machine read a build without one as an unattributed
+    binary."""
+    quartet = ", ".join((version.split(".") + ["0"])[:4])
+    text = f"""# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=({quartet}),
+    prodvers=({quartet}),
+    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable('040904B0', [
+        StringStruct('CompanyName', 'Yusuf Ipek'),
+        StringStruct('FileDescription', 'Dikte: press the shortcut, talk, and it types'),
+        StringStruct('FileVersion', '{version}'),
+        StringStruct('InternalName', 'Dikte'),
+        StringStruct('LegalCopyright', 'Yusuf Ipek, GNU General Public License 3'),
+        StringStruct('OriginalFilename', 'Dikte.exe'),
+        StringStruct('ProductName', 'Dikte'),
+        StringStruct('ProductVersion', '{version}'),
+      ])
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def copy_license(dist):
+    """The license beside the executables: the whole is a GPL combined
+    work - PyQt6 and the carried ffmpeg are GPL builds too - and the
+    installed program says so in a file of its own."""
+    target = pathlib.Path(dist) / "LICENSE"
+    shutil.copy2(HERE / "LICENSE", target)
+    return target
+
+
 def find_iscc():
     """Inno Setup's compiler, wherever winget or its own installer put it."""
     found = shutil.which("iscc")
@@ -241,6 +285,7 @@ def main():
 
     print("drawing the icon…")
     draw_icon(ICON)
+    write_version_file(BUILD / "version.txt", hub.VERSION)
 
     if opts.no_build:
         target, arguments = interpreter_shortcut()
@@ -261,6 +306,7 @@ def main():
             f"  {sys.executable} build_windows.py --no-build --shortcut"
         )
     check_executables(DIST)
+    copy_license(DIST)
 
     if opts.no_ffmpeg:
         if not shutil.which("ffmpeg"):

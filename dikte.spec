@@ -24,12 +24,15 @@ HERE = pathlib.Path(SPECPATH)
 # soundcard reaches WASAPI through cffi and is imported inside a function, so
 # nothing static points at it; numpy is imported the same way, where the blocks
 # it converts are. Both are needed only to record a meeting, and both would
-# otherwise be left out of the build and fail there.
+# otherwise be left out of the build and fail there. collect_all brings the
+# package's own PyInstaller hooks and their tests along as data; those are
+# build machinery, not anything a shipped program runs.
 hidden = ["soundcard", "numpy", "cffi", "_cffi_backend"]
 datas, binaries = [], []
 for package in ("soundcard",):
     extra_datas, extra_binaries, extra_hidden = collect_all(package)
-    datas += extra_datas
+    datas += [entry for entry in extra_datas
+              if "__pyinstaller" not in entry[0].replace("\\", "/")]
     binaries += extra_binaries
     hidden += extra_hidden
 
@@ -44,6 +47,9 @@ analysis = Analysis(
         # The tests, and what only they use. PyQt6 brings these along
         # otherwise and they are tens of megabytes of nothing.
         "tests", "pytest", "tkinter",
+        # Build machinery that rides along with the packages above: nothing
+        # of it runs in the application.
+        "setuptools",
         "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets",
         "PyQt6.Qt3DCore", "PyQt6.QtCharts", "PyQt6.QtDataVisualization",
         "PyQt6.QtQuick", "PyQt6.QtQml", "PyQt6.QtMultimedia",
@@ -66,6 +72,9 @@ executable = EXE(
     upx=False,
     console=False,          # the whole point; see the note at the top
     icon=str(HERE / "build" / "dikte.ico"),
+    # Written by build_windows.py from hub.VERSION before this runs, so the
+    # number a build answers to is the one in the changelog and the tag.
+    version=str(HERE / "build" / "version.txt"),
 )
 
 console_executable = EXE(
@@ -79,6 +88,7 @@ console_executable = EXE(
     upx=False,
     console=True,
     icon=str(HERE / "build" / "dikte.ico"),
+    version=str(HERE / "build" / "version.txt"),
 )
 
 COLLECT(

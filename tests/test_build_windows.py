@@ -131,6 +131,38 @@ class BundledFfmpeg(unittest.TestCase):
         self.assertEqual(placed.read_bytes(), b"MZ not really ffmpeg")
 
 
+class TheVersionResource(unittest.TestCase):
+    """Both executables carry a version resource: Explorer's Details tab,
+    Task Manager and anything inventorying the machine read a build without
+    one as an unattributed binary."""
+
+    def test_the_spec_hands_both_executables_the_same_file(self):
+        spec = (SOURCE_DIR / "dikte.spec").read_text(encoding="utf-8")
+        self.assertEqual(spec.count("version=str("), 2)
+        self.assertIn("version.txt", spec)
+
+    def test_the_file_names_the_version(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-ver-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        written = build_windows.write_version_file(root / "version.txt", "1.4.0")
+        text = written.read_text(encoding="utf-8")
+        self.assertIn("filevers=(1, 4, 0, 0)", text)
+        self.assertIn("StringStruct('FileVersion', '1.4.0')", text)
+        self.assertIn("StringStruct('ProductVersion', '1.4.0')", text)
+        self.assertIn("StringStruct('ProductName', 'Dikte')", text)
+
+    def test_the_license_travels_with_the_build(self):
+        """The whole is a GPL combined work - PyQt6 and the carried ffmpeg
+        are GPL builds too - and the installed program says so in a file
+        beside the executables."""
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-lic-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        placed = build_windows.copy_license(root)
+        self.assertEqual(placed, root / "LICENSE")
+        self.assertTrue(placed.exists())
+        self.assertIn("GNU", placed.read_text(encoding="utf-8")[:400])
+
+
 class TheSetupProgram(unittest.TestCase):
     """What the Inno Setup script promises, read rather than compiled."""
 
@@ -152,6 +184,13 @@ class TheSetupProgram(unittest.TestCase):
     def test_an_update_over_a_running_dikte_closes_it_first(self):
         self.assertIn("CloseApplications=yes", self.script)
         self.assertIn("RestartApplications=yes", self.script)
+
+    def test_an_update_replaces_the_old_layout_whole(self):
+        """A file an older version named under _internal that this one no
+        longer does would sit beside the new ones for the life of the
+        install, after every update, with nothing to run it or remove it."""
+        self.assertIn('Type: filesandordirs; Name: "{app}\\_internal"',
+                      self.script)
 
     def test_starting_at_sign_in_is_a_task_the_person_can_untick(self):
         self.assertRegex(self.script, r'Name: "autostart"')

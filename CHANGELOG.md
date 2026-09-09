@@ -105,6 +105,13 @@ one was parted from, so that no two builds of Dikte answer to the same number.
 - The settings window is nine modules, one per tab, each answering for the
   settings it shows; the window itself is what reads them together and
   what a Save merges. The tabs look and save exactly as they did.
+- The Windows build answers to its version where Windows reads it - the
+  Details tab, Task Manager, anything inventorying the machine - carries
+  the license beside the executables, and an update replaces the old
+  program directory whole rather than laying the new one over it.
+  requirements.txt pins what a release was built with, so a fresh build
+  machine installs the same Qt and the same numpy as the one the release
+  came off.
 
 ### Fixed
 - After an independent review of the two days' work: a `dikte record
@@ -218,6 +225,36 @@ one was parted from, so that no two builds of Dikte answer to the same number.
   build for Windows, and asking the release for one found nothing. The x64
   build is taken on every Windows machine, and runs emulated on ARM; llama's
   arm64 CPU build is still its own, with no Vulkan one asked for.
+- A microphone that goes away mid-recording no longer leaves the run standing
+  there with its indicator alight: the stop is pressed for the user, the
+  words captured so far are written out and transcribed, and the tray says
+  why the recording ended early. A start refused for want of a microphone
+  also stops telling the user to install the ffmpeg they already have.
+- What a crash left in the temp directory - a recording that never reached
+  its cleaning up, an hour-long meeting's working directory - is swept at
+  the next start once it has sat for a day; the agent's audit log starts
+  over past a megabyte rather than growing for the life of the install.
+  Smaller notes on the same theme: a failure in the model warm-up leaves a
+  line in the log, a temporary recording that cannot be deleted says so,
+  the mutex a second launch opened to find the first one is closed again
+  on the spot, and the one branch of an HTTP error with no wording of its
+  own now leads in the user's language.
+
+### Security
+- A transcript handed to an agy installed as npm's .cmd shim travels on
+  stdin, where cmd.exe cannot read a quote and an ampersand in the dictated
+  words as a command of the user's own. A native agy still takes it as an
+  argument, as it always did.
+- A meeting's name is held to being a name before the index or the delete
+  verb is followed to the file system: a row edited into the list by hand,
+  or a path typed at a terminal, cannot unlink what is not a meeting's.
+- An engine tar is refused rather than unpacked without the extraction
+  filters on a Python too old to have them; the checksum it was verified
+  against is no reason to let a member write outside the directory.
+- An http base URL for the live transcription socket is refused anywhere
+  but this machine: the key rode the opening request unencrypted, and the
+  dictation with it. A proxy of one's own on the loopback still works, and
+  a refused run transcribes the recording the usual way.
 
 ## [1.1.0] — 2026-09-04
 
