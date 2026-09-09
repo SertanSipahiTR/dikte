@@ -97,8 +97,10 @@ to it.
 | Watch what it is doing | `dikte subscribe`, one JSON line per event |
 
 An indicator in the screen corner shows a red dot, a live waveform and the
-elapsed time, then the stage it is on. It never takes focus. Pressing
-`Ctrl+Space` again while Dikte is still working does nothing; nothing queues up.
+elapsed time, then the stage it is on. It never takes focus. The next dictation
+can be spoken while the last is still being cleaned up: it waits its turn, and
+each is finished, pasted and reported in the order it was spoken. The start is
+refused only for the moment the previous recording is still being finished.
 A dictation and a command to the agent do wait on each other for the microphone,
 which is one device, but for nothing else: each has its own indicator, and the
 second one stacks above the first while both are up.
@@ -218,7 +220,7 @@ vad.py            deciding whether a recording holds speech at all
 filetranscribe.py file transcription: ffmpeg, chunking, timestamps
 overlay.py        the corner indicator
 settings_ui.py    the settings window: the tabs together, one Save
-settings_*.py     one tab each: general, api, rules, agent, meeting, minutes, file, shortcuts, history
+settings_*.py     one tab each: general, api, rules, agent, meeting, minutes, file, shortcuts, history, profiles
 modelbox.py       the box that lists, downloads and deletes a local model
 hotkey.py         shortcut installation (KDE, GNOME, Windows) and the evdev and RegisterHotKey listeners
 paste.py          the clipboard and the paste key: wl-clipboard/ydotool, xclip/xdotool or Win32

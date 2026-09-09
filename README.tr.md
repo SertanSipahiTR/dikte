@@ -98,8 +98,10 @@ yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebili
 | Ne yaptığını izle | `dikte subscribe`, olay başına bir JSON satırı |
 
 Ekranın köşesindeki gösterge kırmızı kayıt noktasını, canlı ses dalgasını ve
-süreyi, ardından hangi aşamada olduğunu gösterir. Odak almaz. Dikte çalışırken
-`Ctrl+Space`'e tekrar basmak bir şey yapmaz, sıraya da girmez. Dikte ile ajana
+süreyi, ardından hangi aşamada olduğunu gösterir. Odak almaz. Bir önceki dikte
+hâlâ temizlenirken yenisi söylenebilir: sırasını bekler ve her biri söylendiği
+sırada bitirilir, yapıştırılır ve bildirilir. Başlatma yalnızca önceki kaydın
+sonu henüz gelmeden o kısacık sürede reddedilir. Dikte ile ajana
 verilen komut yalnızca mikrofon için birbirini bekler, o da tek aygıt olduğu
 için; başka hiçbir şeyde beklemezler. Her birinin kendi göstergesi var, ikisi
 birden ekrandayken ikincisi birincinin üstüne yerleşir.

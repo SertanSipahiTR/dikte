@@ -1,10 +1,12 @@
-"""The settings window: nine tabs, one Save.
+"""The settings window: ten tabs, one Save.
 
 Each tab is a module of its own and answers for the settings it shows -
 load() fills it in, entered() reads it back - and the window is what reads
 them all together: the snapshot taken when the window is filled in, the
 merge a Save writes, and the threads a close calls off.
 """
+
+import sys
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QTabWidget, QVBoxLayout
@@ -161,7 +163,7 @@ class SettingsWindow(QDialog):
         try:
             cfg.trim_history(conf["history_limit"])
         except OSError as exc:
-            print(f"dikte: could not trim the history ({exc})")
+            print(f"dikte: could not trim the history ({exc})", file=sys.stderr)
         self.history.reload()  # the trim may just have dropped rows from the list
         self.applied.emit()
         QMessageBox.information(self, t("Dikte Settings"), t("Saved successfully."))

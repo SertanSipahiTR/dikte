@@ -2,16 +2,25 @@
 # programs it looks for on a PATH. A test reads this file and the imports and
 # refuses to let the two drift apart.
 #
+# Every name is pinned to what the release was built and tested with: a
+# build machine that installs afresh gets the same Qt and the same numpy
+# as the one the release came off, not whatever pip resolves to that day.
+# PyQt6-Qt6 and PyQt6-sip are the runtime behind PyQt6 rather than imports
+# of their own, which is why the test that compares this list against the
+# imports knows them by name.
+#
 # ffmpeg is not here because it is not a Python package: it is a program that
 # has to be on the PATH, and dictation does not start without it. Linux
 # distributions package it; on Windows it comes from winget, chocolatey, or
 # the build on ffmpeg.org.
 
-PyQt6
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.1
+PyQt6-sip==13.12.0
 
 # The two halves of recording a meeting on Windows: soundcard reaches WASAPI
 # for what the speakers are playing, and numpy converts its float32 blocks.
 # Linux records the same thing through ffmpeg and a PulseAudio monitor, so it
 # needs neither.
-soundcard; sys_platform == "win32"
-numpy; sys_platform == "win32"
+soundcard==0.4.6; sys_platform == "win32"
+numpy==2.4.6; sys_platform == "win32"

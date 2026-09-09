@@ -5,7 +5,12 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.4.0] — 2026-09-09
+
+Why 1.4.0: what has landed since 1.1.0 is features — live transcription,
+per-application profiles, Antigravity, queued dictations — which is the minor
+bump; and 1.2.0 and 1.3.0 are left alone, taken by the tags of the line this
+one was parted from, so that no two builds of Dikte answer to the same number.
 
 ### Added
 - Transcribing while you speak, on ElevenLabs (Settings → API and models →

@@ -32,11 +32,12 @@ HF_FILES = "https://huggingface.co"
 
 # The one place the number is written down. This module sits under everything
 # else that talks to a website (ggml imports it, api imports ggml), so anybody
-# who wants to say "dikte 1.1.0" - a flag, a user agent - can do so without a
-# cycle. 1.1.0 rather than 1.0.1: what the user agent has claimed all along is
-# 1.0, and what has landed since is providers and meeting work, which is a
-# minor bump and not a patch.
-VERSION = "1.1.0"
+# who wants to say "dikte 1.4.0" - a flag, a user agent - can do so without a
+# cycle. 1.4.0 rather than 1.2.0: the tags 1.2.0 and 1.3.0 are already taken,
+# by the line this one was parted from, and a number two different builds
+# answer to is a support question nobody can settle. What has landed since
+# 1.1.0 is features, which is the minor bump either way.
+VERSION = "1.4.0"
 USER_AGENT = f"dikte/{VERSION} (+https://github.com/yusufipk/dikte)"
 
 CACHE_DIR = paths.CACHE_DIR

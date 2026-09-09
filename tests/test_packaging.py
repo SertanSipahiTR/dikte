@@ -58,6 +58,13 @@ def declared_packages():
     return names
 
 
+# Pinned in requirements.txt without being imported under their own names:
+# PyQt6-Qt6 is the Qt runtime PyQt6 wraps and PyQt6-sip the bridge it rides
+# on. A release build has to know which Qt it gets, so the two are pinned,
+# and the imports-versus-declarations test knows to let them through.
+RUNTIME_PINS = {"pyqt6-qt6", "pyqt6-sip"}
+
+
 class ContinuousIntegration(unittest.TestCase):
     """Which machines the suite is actually run on.
 
@@ -119,7 +126,7 @@ class Requirements(unittest.TestCase):
     def test_nothing_is_declared_that_is_not_used(self):
         """A name that no longer appears anywhere is one more thing for
         somebody to install and wonder about."""
-        imported = {name.lower() for name in imported_packages()}
+        imported = {name.lower() for name in imported_packages()} | RUNTIME_PINS
         for package in sorted(declared_packages()):
             with self.subTest(package=package):
                 self.assertIn(package, imported)
