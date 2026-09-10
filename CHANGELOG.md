@@ -8,12 +8,21 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- A main window (the home): it opens with the application and shows what
+  it is doing - a mode row (Dictation, File, Meeting, Assistant, and the
+  settings gear), a large microphone button that starts and stops a
+  dictation where the words land in a card beneath it rather than being
+  pasted into whatever was focused, the shortcut, the model and cleanup
+  line, the last command's reply, and the file, minutes and history tabs
+  carried whole from the settings window. Closing it puts it away; the
+  application lives in the tray. Ported from upstream's v2 home onto this
+  line's own contracts (PORTS.md).
 - Themes (Settings → General → Theme): Nord, Classic dark, Classic light
   and Dracula - the palettes upstream's v2 line paints its interface with,
   ported over (PORTS.md says what came and what changed) - beside the
   system's own look, which stays the default. A palette paints the
-  settings window as it opens and the moment it is saved, and the corner
-  indicator's box, waveform and clock follow it while it records; the
+  settings window as it opens and the moment it is saved, paints the home
+  window and the corner indicator's box, waveform and clock, and the
   checkbox marks, the combo arrows and the spin buttons come with it.
 - The local model lists, shaped by the machine (also ported, PORTS.md):
   the whisper models arrive grouped by the model they are a quantisation

@@ -289,6 +289,41 @@ TR = {
     "recommended": "önerilen",
     "Already on this machine": "Bu makinede hazır",
     "Chosen, but not downloaded": "Seçili ama indirilmemiş",
+    "Assistant": "Ajan",
+    "Assistant reply": "Ajanın yanıtı",
+    "Back to dictation": "Diktasyona dön",
+    "Dictation: {sound} / Cleanup: {text}":
+        "Dikte: {sound} / Temizlik: {text}",
+    "Editing off": "Düzenleme kapalı",
+    "Install the selected assistant CLI or configure its connection in Settings.":
+        "Seçili ajan CLI'sını kurun ya da bağlantısını Ayarlar'dan yapın.",
+    "Latest text": "Son metin",
+    "Not assigned": "Atanmadı",
+    "Not used": "Kullanılmıyor",
+    "Open text": "Metni aç",
+    "Paused": "Duraklatıldı",
+    "Ready to speak": "Konuşmaya hazır",
+    "Record a command": "Komut kaydet",
+    "Record your microphone and the other participants. Use headphones.":
+        "Mikrofonunuzu ve diğer katılımcıları kaydeder. Kulaklık kullanın.",
+    "Set up assistant": "Ajanı kur",
+    "Set up transcription": "Transkripsiyonu kur",
+    "Settings": "Ayarlar",
+    "Stop and send command": "Durdur ve komutu gönder",
+    "The assistant's reply will appear here.":
+        "Ajanın yanıtı burada görünecek.",
+    "The local editing model is missing. Set it up in Settings; the "
+    "original transcript is kept if editing fails.":
+        "Yerel düzenleme modeli eksik. Ayarlar'dan kurun; düzenleme "
+        "başarısız olursa ham metin korunur.",
+    "Your first transcript will appear here.":
+        "İlk transkriptiniz burada görünecek.",
+    "{model} (API)": "{model} (API)",
+    "{model} (Local)": "{model} (Yerel)",
+    "{model} ({name})": "{model} ({name})",
+    "{name}\nWorking directory: {directory}\nShortcut: {shortcut}":
+        "{name}\nÇalışma dizini: {directory}\nKısayol: {shortcut}",
+    "{name} default model": "{name} varsayılan modeli",
     "The address {url} speaks plaintext: the API key and the audio "
     "would travel unencrypted. Set an https address in Settings.":
         "{url} adresi şifresiz konuşur: API anahtarı ve ses şifresiz "

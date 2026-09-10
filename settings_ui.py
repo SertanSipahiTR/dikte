@@ -76,6 +76,13 @@ class SettingsWindow(QDialog):
         tabs.addTab(self.file, t("Audio file"))
         tabs.addTab(self.shortcuts, t("Shortcuts"))
         tabs.addTab(self.history, t("History"))
+        # Where a caller that means a tab by name - the home window's gear
+        # and deep links - lands. The add order above is the truth; this
+        # names it.
+        self.tab_index = {"general": 0, "api": self.api_tab_index, "rules": 2,
+                          "profiles": 3, "agent": 4, "meeting": 5,
+                          "minutes": 6, "file": 7, "shortcuts": 8,
+                          "history": 9}
 
         # The minutes follow the cleanup provider, and the one OpenRouter
         # list serves both boxes that offer its models.

@@ -245,6 +245,9 @@ class Dikte:
     def __init__(self, app, conf, parts):
         self.app = app
         self.conf = conf
+        # Set by run_app, which builds the home window after this; the
+        # settings' Save tells it what changed.
+        self.home = None
         self.overlay = parts.overlay
         self.ask_overlay = parts.ask_overlay
         self.recorder = parts.recorder
@@ -1460,11 +1463,14 @@ class Dikte:
 
     # ---- settings ---------------------------------------------------------
 
-    def open_settings(self):
+    def open_settings(self, tab=None):
         if self.settings_window is None:
             self.settings_window = SettingsWindow(self.conf, self.meetings)
             self.settings_window.applied.connect(self._apply_settings)
             self.settings_window.finished.connect(self._settings_closed)
+        if tab is not None:
+            self.settings_window.tabs.setCurrentIndex(
+                self.settings_window.tab_index[tab])
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
@@ -1510,6 +1516,8 @@ class Dikte:
             threading.Thread(target=warm, daemon=True).start()
 
     def _apply_settings(self):
+        if self.home is not None:
+            self.home.on_settings_applied()
         for indicator in (self.overlay, self.ask_overlay):
             # A theme chosen under General paints what is on screen, not
             # only the next window.
@@ -1763,6 +1771,14 @@ def run_app(args):
     # killed outright is still holding a model in memory.
     ggml.sweep()
     dikte = Dikte(app, conf, build_parts(conf))
+
+    # The face of the application: the home window opens at startup, and
+    # lives with the tray after that - closing it puts it away rather than
+    # ending anything.
+    from home_ui import HomeWindow
+    home = HomeWindow(dikte)
+    home.show()
+    dikte.home = home
 
     server = QLocalServer()
     # Qt puts the socket in /tmp, so keep it to this user: commands like
