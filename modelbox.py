@@ -47,6 +47,7 @@ class LocalModelBox(QGroupBox):
         self._pending = False
         self._stop = False
         self._wanted = ""              # the model to select once a list arrives
+        self._chosen_in = ""           # the publisher the selected model is from
 
         form = QFormLayout(self)
 
@@ -133,7 +134,9 @@ class LocalModelBox(QGroupBox):
         if self._repos is not None:
             self.repo.blockSignals(True)
             self.repo.clear()
-            self.repo.addItems(list(ggml.SUGGESTED_LLM))
+            # The ones that fit this machine first (PORTS.md): a machine that
+            # cannot hold the best one is shown the one it can.
+            self.repo.addItems(list(ggml.suggested_llm()))
             self.repo.setCurrentText(repo or ggml.SUGGESTED_LLM[0])
             self.repo.blockSignals(False)
             self._fit_popup(self.repo)
@@ -166,6 +169,137 @@ class LocalModelBox(QGroupBox):
                   version=ggml.installed_version(self.program) or "?"))
 
     # ---- the lists -------------------------------------------------------
+
+    def _sections(self, items, best):
+        """[(heading, [Item])]: the model families, the recommendation on top.
+
+        The list arrives sorted by size and nothing else, which for whisper
+        interleaves the models: `large-v3-turbo-q5_0` lands between the two
+        `medium` quantisations, half a screen away from the turbo model it is
+        a copy of. Grouping puts the choice of model above the choice of
+        quantisation, and the row this machine should take goes on top, where
+        somebody who does not want to make either choice can stop reading.
+        """
+        if not items:
+            return []
+        groups = (ggml.whisper_groups(items) if self.program is ggml.WHISPER
+                  else [("", items)])
+        # A publisher with one file on offer is not a choice, and a row of its
+        # own above the only row there is would be the same model twice.
+        top = [i for i in items if i.name == best] if len(items) > 1 else []
+        if not top:
+            return groups
+        if len(groups) == 1 and not groups[0][0]:
+            groups = [(t("Everything this publisher offers"), groups[0][1])]
+        return [(t("Recommended for this machine"), top)] + groups
+
+    def _suggested(self):
+        """The name to prefer when it is on offer, or "" for whatever fits.
+
+        This line's whisper builds are processor builds (PORTS.md): a Vulkan
+        runtime on the machine is not a card they can reach, so the
+        recommendation never swings on one.
+        """
+        if self.program is not ggml.WHISPER:
+            return ""
+        return ggml.suggested_whisper(graphics="")
+
+    def _add_heading(self, text):
+        """A row that names the group under it and cannot be chosen."""
+        self.model.addItem(text)
+        row = self.model.count() - 1
+        font = self.model.font()
+        font.setBold(True)
+        self.model.setItemData(row, font, Qt.ItemDataRole.FontRole)
+        entry = self.model.model().item(row)
+        if entry is not None:
+            entry.setEnabled(False)
+
+    def _add_model(self, name, item, best):
+        """One row: the file, what it weighs, and whether it is worth taking."""
+        here = ggml.have_model(self._model_path(name))
+        if here:
+            marks = [t("downloaded")]
+        elif item is None:
+            # Chosen but neither here nor on offer: the file was deleted from
+            # underneath, or the settings came from another machine.
+            marks = [t("not downloaded")]
+        else:
+            marks = [ggml.human_size(item.size)]
+        # `q5_1`, `Q4_K_M`, `MXFP4`, `BF16`: four spellings of the same thing
+        # in one list, and the number is the whole of what any of them says. A
+        # whisper file with no mark at all is the full 16-bit model, which is
+        # the one convention here that a name does not carry.
+        bits = ggml.bit_depth(name) or (16 if self.program is ggml.WHISPER
+                                        else 0)
+        if bits:
+            marks.append(t("{bits}-bit", bits=bits))
+        if ggml.ENGLISH_ONLY in name:
+            marks.append(t("English only"))
+        # The verdicts last, after everything the row is: what to do about the
+        # row rather than what it holds. The size mark is a rule of thumb, not
+        # a measurement - a model that fits the number can still crowd a
+        # desktop doing something else with its memory.
+        if item is not None and not here and not ggml.fits(item.size):
+            marks.append(t("too big for this machine"))
+        if name == best:
+            marks.append(t("recommended"))
+        self.model.addItem(f"{name}  ({', '.join(marks)})", name)
+        self.model.setItemData(self.model.count() - 1, item,
+                               Qt.ItemDataRole.UserRole + 1)
+
+    def _first_model(self):
+        """The first row that is a model rather than a heading."""
+        for row in range(self.model.count()):
+            if self.model.itemData(row):
+                return row
+        return -1
+
+    def _fill_models(self, items):
+        """One row per model, grouped, saying what it weighs and where it is."""
+        # The selection is only worth carrying over within the publisher it was
+        # made in. Carried across one, a model this repository does not publish
+        # would be added back as "not downloaded" and selected again, and
+        # changing the publisher would leave the model box looking untouched.
+        same = self._repos is None or self.repository() == self._chosen_in
+        wanted = self._wanted or (self.selected() if same else "")
+        best = ggml.recommended(items, self._suggested()) if items else ""
+        self.model.blockSignals(True)
+        self.model.clear()
+        listed = set()
+        for heading, group in self._sections(items, best):
+            if heading:
+                self._add_heading(heading)
+            for item in group:
+                name = self._model_path(item.name).name
+                self._add_model(name, item, best)
+                listed.add(name)
+        # A model that was downloaded and then dropped from the list upstream is
+        # still on this disk and still works, so it stays on offer. So does one
+        # that is chosen but not here: Save reads this box, and a row missing
+        # here would quietly empty the setting rather than showing that the
+        # model needs downloading again.
+        extras = [(t("Already on this machine"),
+                   [name for name in self._on_disk() if name not in listed])]
+        if wanted and wanted not in listed \
+                and not ggml.have_model(self._model_path(wanted)):
+            extras.append((t("Chosen, but not downloaded"), [wanted]))
+        for heading, names in extras:
+            if names and listed:
+                self._add_heading(heading)
+            for name in names:
+                self._add_model(name, None, best)
+        index = self.model.findData(wanted)
+        if index < 0:
+            index = self._first_model()
+        if index >= 0:
+            self.model.setCurrentIndex(index)
+        self.model.blockSignals(False)
+        self._fit_popup(self.model)
+        if self.selected():
+            self._chosen_in = self.repository()
+        self._wanted = ""
+        self._model_changed()
 
     def _fill_repos(self, current):
         def work():
@@ -205,35 +339,6 @@ class LocalModelBox(QGroupBox):
             self._fit_popup(self.repo)
             return
         self._fill_models(found)
-
-    def _fill_models(self, items):
-        """One row per model, saying what it weighs and whether it is here."""
-        wanted = self._wanted or self.selected()
-        here = [name for name in (self._model_path(i.name).name for i in items)]
-        self.model.blockSignals(True)
-        self.model.clear()
-        for item, name in zip(items, here):
-            mark = (t("downloaded") if ggml.have_model(self._model_path(item.name))
-                    else ggml.human_size(item.size))
-            self.model.addItem(f"{name}  ({mark})", name)
-            self.model.setItemData(self.model.count() - 1, item, Qt.ItemDataRole.UserRole + 1)
-        # A model that was downloaded and then dropped from the list upstream is
-        # still on this disk and still works, so it stays on offer.
-        for name in self._on_disk():
-            if self.model.findData(name) < 0:
-                self.model.addItem(f"{name}  ({t('downloaded')})", name)
-        # And one that is chosen but not here, because the file was deleted from
-        # underneath or the settings came from another machine, stays chosen:
-        # Save reads this box, and a row missing here would quietly empty the
-        # setting rather than showing that the model needs downloading again.
-        if wanted and self.model.findData(wanted) < 0:
-            self.model.addItem(f"{wanted}  ({t('not downloaded')})", wanted)
-        index = self.model.findData(wanted)
-        self.model.setCurrentIndex(max(index, 0))
-        self.model.blockSignals(False)
-        self._fit_popup(self.model)
-        self._wanted = ""
-        self._model_changed()
 
     def _on_disk(self):
         return (ggml.installed_whisper_models() if self.program is ggml.WHISPER

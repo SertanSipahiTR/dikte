@@ -14,6 +14,14 @@ follows [Semantic Versioning](https://semver.org/).
   and what changed) - beside the system's own look, which stays the
   default. A palette paints the window as it opens; the checkbox marks,
   the combo arrows and the spin buttons come with it.
+- The local model lists, shaped by the machine (also ported, PORTS.md):
+  the whisper models arrive grouped by the model they are a quantisation
+  of rather than interleaved by size, the row this machine should take
+  sits on top saying so, every row says how many bits a weight holds and
+  whether the file is here, and one that would crowd this machine's
+  memory says that too - a rule of thumb to read past, not a lock. The
+  cleanup publishers line up with the ones that fit first, and a choice
+  made in one publisher's list no longer follows the box into another's.
 
 ## [1.4.0] — 2026-09-09
 

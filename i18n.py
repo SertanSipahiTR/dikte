@@ -281,6 +281,14 @@ TR = {
     "Classic light": "Açık klasik",
     "The settings window is painted in it as it opens.":
         "Ayarlar penceresi açılırken bu paletle boyanır.",
+    "Recommended for this machine": "Bu makine için önerilen",
+    "Everything this publisher offers": "Bu yayıncının sunduğu her şey",
+    "{bits}-bit": "{bits}-bit",
+    "English only": "Yalnız İngilizce",
+    "too big for this machine": "bu makine için fazla büyük",
+    "recommended": "önerilen",
+    "Already on this machine": "Bu makinede hazır",
+    "Chosen, but not downloaded": "Seçili ama indirilmemiş",
     "The address {url} speaks plaintext: the API key and the audio "
     "would travel unencrypted. Set an https address in Settings.":
         "{url} adresi şifresiz konuşur: API anahtarı ve ses şifresiz "

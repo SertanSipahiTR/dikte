@@ -35,3 +35,36 @@ is shared and what has grown apart.
   roles all filled, icon files present and named by the stylesheet, apply
   paints a window), the settings round-trip (`ui_theme` in test_ui's
   CHANGED), and `tests/test_build_windows.py` (the spec carries the icons).
+
+## ggml machine-fit + modelbox grouping — the list shaped by the machine
+
+- **Source:** upstream `v2.0.0` (`b6a15fd`), `dikte/ggml.py` (memory reading,
+  `memory_budget`/`fits`, `suggested_whisper`, `suggested_llm`,
+  `recommended`, `bit_depth`, `whisper_family`, `whisper_groups`, the
+  constants behind them) and the model-list half of its `settings_ui.py`
+  (sections, headings, the marks on a row, the publisher-scoped selection).
+- **Why:** the model list arrived sorted by size and nothing else, which
+  interleaves the families and offers a 400 GB frontier file as innocently
+  as a 200 MB one; grouping puts the choice of model above the choice of
+  quantisation, the recommendation on top, and a rule-of-thumb mark on what
+  the machine can hold (comparison 2026-09-10 rev.2, Astra §7.4).
+- **Adapted:**
+  - `vulkan_missing()` and the backend record it reads were **not** ported:
+    they belong to upstream's self-published Vulkan whisper build, which
+    this line does not ship. On this line's processor builds a Vulkan
+    runtime is never a card in play, so `suggested_whisper()`'s `graphics`
+    argument defaults to `""` and the one caller passes it explicitly - the
+    accurate-model branch is reachable only by hand until this line ships a
+    graphics build.
+  - `accelerator()` was not ported for the same reason; nothing on this
+    line asks it.
+  - `suggested_llm()`'s size table covers this line's four suggested
+    repositories, at the quantisation worth taking.
+  - The memory mark is advice, not a lock - the row stays choosable (the
+    tests say so in so many words).
+- **Held here by:** `tests/test_ggml.py::MachineFit` (budget math with the
+  floor, the negative-sysconf floor, bit depths, families, grouping order,
+  the three-machine suggestion, `recommended`'s four cases, repo ordering)
+  and `tests/test_modelbox.py` (the recommendation on top, what a heading
+  is and cannot be, the too-big mark, the marks a row carries, the
+  publisher-scoped selection).

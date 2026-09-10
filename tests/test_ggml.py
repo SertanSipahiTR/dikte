@@ -564,6 +564,120 @@ GGUF_TREE = [
 ]
 
 
+class MachineFit(Local):
+    """What this machine can hold, and the list shaped by it: ported from
+    upstream's v2 (PORTS.md). The marks are rule-of-thumb advice - nothing
+    here knows what else the machine is holding."""
+
+    GB = ggml.GB
+
+    @staticmethod
+    def item(name, size):
+        return hub.Item(name, "", size, "")
+
+    def test_the_budget_is_half_less_overhead_with_a_floor(self):
+        self.assertEqual(ggml.memory_budget(16 * self.GB), 7 * self.GB)
+        # A 2 GB machine: the share less the overhead is nothing, and nothing
+        # is the unknown-machine answer, so the floor keeps it honest.
+        self.assertEqual(ggml.memory_budget(2 * self.GB), ggml.MEMORY_FLOOR)
+        self.assertEqual(ggml.memory_budget(0), 0)
+
+    def test_what_fits(self):
+        self.assertTrue(ggml.fits(6 * self.GB, 16 * self.GB))
+        self.assertFalse(ggml.fits(8 * self.GB, 16 * self.GB))
+        # An unreadable machine is one where everything fits: a wrong "too
+        # big" is worse advice than none.
+        self.assertTrue(ggml.fits(64 * self.GB, 0))
+
+    def test_total_memory_is_read_once_and_a_negative_answer_is_floored(self):
+        """sysconf answers -1 for a limit it calls indeterminate, and the
+        caller must not turn a 64 GB workstation into one where nothing
+        fits."""
+        ggml._MEMORY = None
+        self.addCleanup(setattr, ggml, "_MEMORY", None)
+        self.patch_attr(ggml, "_read_memory", lambda: -1)
+        self.assertEqual(ggml.total_memory(), 0)
+        # Read once and kept: the machine does not grow memory while Dikte
+        # runs, and a thirty-row list asks this seventy times.
+        self.patch_attr(ggml, "_read_memory", lambda: 32 * self.GB)
+        self.assertEqual(ggml.total_memory(), 0)
+        ggml._MEMORY = None
+        self.assertEqual(ggml.total_memory(), 32 * self.GB)
+
+    def test_bit_depth_off_the_name(self):
+        """`q5_1`, `Q4_K_M`, `MXFP4`, `BF16`: the number is the whole of
+        what any of the spellings says."""
+        for name, bits in {"model-Q4_K_M.gguf": 4, "x-q5_1.bin": 5,
+                           "big.BF16.gguf": 16, "new-mxfp4.gguf": 4,
+                           "plain.bin": 0}.items():
+            self.assertEqual(ggml.bit_depth(name), bits, name)
+        # Longest mark first, so bf16 is not read as f16 either way.
+        self.assertEqual(ggml.bit_depth("a-f16.gguf"), 16)
+
+    def test_the_family_a_whisper_file_belongs_to(self):
+        for name, family in {"ggml-small.en-q5_1.bin": "small",
+                             "ggml-large-v3-turbo-q5_0.bin": "large-v3-turbo",
+                             "ggml-large-v3-q5_0.bin": "large-v3",
+                             "ggml-medium.bin": "medium",
+                             "ggml-tiny.en.bin": "tiny"}.items():
+            self.assertEqual(ggml.whisper_family(name), family, name)
+
+    def test_the_list_arrives_grouped_by_model(self):
+        """`large-v3-turbo-q5_0` lands between the two `medium`
+        quantisations when nothing groups them; the family puts the choice
+        of model above the choice of quantisation."""
+        items = [self.item("ggml-medium-q5_0.bin", 500 * 1024 * 1024),
+                 self.item("ggml-tiny.bin", 80 * 1024 * 1024),
+                 self.item("ggml-medium.en-q5_1.bin", 520 * 1024 * 1024),
+                 self.item("ggml-tiny.en.bin", 40 * 1024 * 1024)]
+        groups = ggml.whisper_groups(items)
+        self.assertEqual([family for family, _ in groups], ["tiny", "medium"])
+        # Inside a family: multilingual first, then the small quantisations.
+        self.assertEqual([i.name for i in groups[0][1]],
+                         ["ggml-tiny.bin", "ggml-tiny.en.bin"])
+        self.assertEqual([i.name for i in groups[1][1]],
+                         ["ggml-medium-q5_0.bin", "ggml-medium.en-q5_1.bin"])
+
+    def test_suggested_whisper_by_machine(self):
+        self.assertEqual(ggml.suggested_whisper(3 * self.GB),
+                         ggml.SMALL_MACHINE_WHISPER)
+        self.assertEqual(ggml.suggested_whisper(16 * self.GB),
+                         ggml.SUGGESTED_WHISPER)
+        # This line's builds are processor builds: a graphics runtime named
+        # by hand is the only way the accurate model is ever pointed at.
+        self.assertEqual(ggml.suggested_whisper(32 * self.GB, graphics="Vulkan"),
+                         ggml.ACCURATE_WHISPER)
+        self.assertEqual(ggml.suggested_whisper(32 * self.GB),
+                         ggml.SUGGESTED_WHISPER)
+        self.assertEqual(ggml.suggested_whisper(0), ggml.SUGGESTED_WHISPER)
+
+    def test_the_one_row_worth_pointing_at(self):
+        items = [self.item("m-f16.gguf", 8000 * 1024 * 1024),
+                 self.item("m-q4.gguf", 400 * 1024 * 1024),
+                 self.item("m-q8.gguf", 700 * 1024 * 1024)]
+        # The smallest that fits; the 16-bit weights are left out, twice
+        # over, of a list that does not need them.
+        self.assertEqual(ggml.recommended(items, memory=32 * self.GB),
+                         "m-q4.gguf")
+        # What is asked for wins when it is on offer and fits.
+        self.assertEqual(ggml.recommended(items, "m-q8.gguf",
+                                          memory=32 * self.GB), "m-q8.gguf")
+        # Asked for but too big for the machine: back to the smallest.
+        self.assertEqual(ggml.recommended(items, "m-f16.gguf",
+                                          memory=2 * self.GB), "m-q4.gguf")
+        # Nothing fits: no recommendation rather than a wrong one.
+        self.assertEqual(ggml.recommended(
+            [self.item("m-f16.gguf", 8000 * 1024 * 1024)],
+            memory=self.GB), "")
+
+    def test_suggested_repositories_fit_first_and_none_is_dropped(self):
+        order = ggml.suggested_llm(6 * self.GB)
+        # The budget of a 6 GB machine takes SmolLM3 and nothing else on the
+        # list, so it floats to the top; the rest keep their written order.
+        self.assertEqual(order[0], "ggml-org/SmolLM3-3B-GGUF")
+        self.assertEqual(set(order), set(ggml.SUGGESTED_LLM))
+
+
 class Catalogue(Local):
     def test_only_models_are_offered_and_the_small_ones_first(self):
         with fake_urlopen(WHISPER_TREE):
