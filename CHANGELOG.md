@@ -8,12 +8,13 @@ follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- Themes for the settings window (Settings → General → Theme): Nord,
-  Classic dark, Classic light and Dracula - the palettes upstream's v2
-  line paints its interface with, ported over (PORTS.md says what came
-  and what changed) - beside the system's own look, which stays the
-  default. A palette paints the window as it opens; the checkbox marks,
-  the combo arrows and the spin buttons come with it.
+- Themes (Settings → General → Theme): Nord, Classic dark, Classic light
+  and Dracula - the palettes upstream's v2 line paints its interface with,
+  ported over (PORTS.md says what came and what changed) - beside the
+  system's own look, which stays the default. A palette paints the
+  settings window as it opens and the moment it is saved, and the corner
+  indicator's box, waveform and clock follow it while it records; the
+  checkbox marks, the combo arrows and the spin buttons come with it.
 - The local model lists, shaped by the machine (also ported, PORTS.md):
   the whisper models arrive grouped by the model they are a quantisation
   of rather than interleaved by size, the row this machine should take

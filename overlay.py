@@ -6,6 +6,8 @@ from PyQt6.QtCore import Qt, QTimer, QRectF, QPointF
 from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QFontMetrics
 from PyQt6.QtWidgets import QWidget, QApplication
 
+import theme
+
 BARS = 22
 HEIGHT = 56
 MIN_WIDTH = 210
@@ -31,6 +33,33 @@ STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC, "busy": BUSY,
                 "done": OK, "warning": WARN, "error": ERR}
 LIVE = ("recording", "asking", "meeting")
 
+# The module's own colours as one dictionary, so a themed indicator and a
+# system one paint through the same names.
+OWN_COLORS = {"base": BG, "border": BORDER, "text": TEXT, "muted": MUTED,
+              "accent": BUSY, "rec": REC, "ok": OK, "err": ERR, "warn": WARN,
+              "them": THEM, "ask": ASK}
+
+
+def _themed_colors(name):
+    """One of the ported palettes (PORTS.md), as this indicator's colour
+    names: the box in the palette's base with this module's translucency,
+    the border its own subtle veil over it, and the verdict colours the
+    way upstream spells them, lighter on the light palette so they still
+    read against white."""
+    colors = theme.palette(name)
+    base = QColor(colors["base"])
+    base.setAlpha(238)
+    border = QColor(colors["border"])
+    border.setAlpha(60)
+    out = {"base": base, "border": border, "text": QColor(colors["text"]),
+           "muted": QColor(colors["muted"]), "accent": QColor(colors["accent"])}
+    states = (dict(rec="#D52E3F", ok="#187B4B", err="#BD2735", warn="#946000",
+                   them="#2460A0", ask="#7048B4") if name == "light" else
+              dict(rec="#F04E52", ok="#50CD8C", err="#F0645A", warn="#F0B450",
+                   them="#6EBEFF", ask="#968CFF"))
+    out.update({key: QColor(value) for key, value in states.items()})
+    return out
+
 
 class Overlay(QWidget):
     """One indicator. Give it `below` and it stacks on top of that one instead
@@ -38,12 +67,16 @@ class Overlay(QWidget):
     under way at the same time and still both be visible."""
 
     def __init__(self, corner="bottom-left", below=None, dismissable=False,
-                 screen_name=""):
+                 screen_name="", theme_name=theme.SYSTEM):
         super().__init__(None)
         self.corner = corner
         # A screen by name, or "" for wherever the mouse is.
         self.screen_name = screen_name
         self.below = below
+        # The palette this indicator paints in, or None for this module's
+        # own colours, which are the system look.
+        self.colors = None
+        self.set_theme(theme_name)
         # A job that can run for ten minutes should not have to be watched for
         # ten minutes. Clicking such an indicator puts the progress away; the
         # work carries on and its result still shows up.
@@ -91,6 +124,23 @@ class Overlay(QWidget):
         self._hide_timer.timeout.connect(self._conceal)
 
     # ---- public API --------------------------------------------------
+
+    def set_theme(self, name):
+        """Paint in one of the ported palettes, or in this module's own
+        colours when the name is the system look."""
+        self.colors = _themed_colors(name) if name != theme.SYSTEM else None
+        self.update()
+
+    def _paint_colors(self):
+        return self.colors or OWN_COLORS
+
+    def _accent(self):
+        """The colour the current state paints in."""
+        colors = self._paint_colors()
+        return {"recording": colors["rec"], "asking": colors["ask"],
+                "meeting": colors["rec"], "busy": colors["accent"],
+                "done": colors["ok"], "warning": colors["warn"],
+                "error": colors["err"]}.get(self.state, colors["muted"])
 
     def show_recording(self, asking=False):
         """The same ribbon either way, in a different colour when what is being
@@ -302,14 +352,15 @@ class Overlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        colors = self._paint_colors()
 
         path = QPainterPath()
         path.addRoundedRect(rect, 15, 15)
-        painter.fillPath(path, BG)
-        painter.setPen(QPen(BORDER, 1))
+        painter.fillPath(path, colors["base"])
+        painter.setPen(QPen(colors["border"], 1))
         painter.drawPath(path)
 
-        accent = STATE_COLORS.get(self.state, MUTED)
+        accent = self._accent()
         self._draw_indicator(painter, accent)
 
         if self.state in LIVE:
@@ -384,9 +435,8 @@ class Overlay(QWidget):
         gap = (right - left - BARS * bar_w) / max(1, BARS - 1)
         return left, bar_w, bar_w + gap
 
-    @staticmethod
-    def _bar_colour(shaped, accent):
-        color = QColor(accent if shaped > 0.04 else MUTED)
+    def _bar_colour(self, shaped, accent):
+        color = QColor(accent if shaped > 0.04 else self._paint_colors()["muted"])
         color.setAlphaF(0.35 + 0.65 * min(1.0, shaped * 2.2))
         return color
 
@@ -413,10 +463,12 @@ class Overlay(QWidget):
         """
         left, bar_w, step = self._bars()
         mid = self.middle()
+        colors = self._paint_colors()
         painter.setPen(Qt.PenStyle.NoPen)
         for i, (mine, theirs) in enumerate(zip(self.levels, self.levels2)):
             x = left + i * step
-            for level, accent, up in ((mine, REC, True), (theirs, THEM, False)):
+            for level, accent, up in ((mine, colors["rec"], True),
+                                      (theirs, colors["them"], False)):
                 shaped = min(1.0, level ** 0.55)
                 h = 2.0 + shaped * 12.0
                 y = mid - 1.5 - h if up else mid + 1.5
@@ -427,7 +479,7 @@ class Overlay(QWidget):
         font = QFont(self.font())
         font.setPointSizeF(9.0)
         painter.setFont(font)
-        painter.setPen(MUTED)
+        painter.setPen(self._paint_colors()["muted"])
         box = QRectF(14, self.height() - PARTIAL_HEIGHT - 2, self.width() - 28,
                      PARTIAL_HEIGHT)
         metrics = QFontMetrics(font)
@@ -443,7 +495,7 @@ class Overlay(QWidget):
         font.setPointSizeF(10.0)
         font.setFamilies(["monospace"])
         painter.setFont(font)
-        painter.setPen(MUTED)
+        painter.setPen(self._paint_colors()["muted"])
         mins, secs = divmod(int(self.seconds), 60)
         hours, mins = divmod(mins, 60)
         text = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
@@ -462,7 +514,7 @@ class Overlay(QWidget):
         """A faint cross on the right: without it there is nothing to say the
         box can be clicked away, and a feature nobody can see is not one."""
         cx, cy = self.width() - 18.0, self.height() / 2
-        pen = QPen(QColor(MUTED), 1.6)
+        pen = QPen(QColor(self._paint_colors()["muted"]), 1.6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -471,7 +523,9 @@ class Overlay(QWidget):
 
     def _draw_message(self, painter):
         painter.setFont(self._label_font())
-        painter.setPen({"error": ERR, "warning": WARN}.get(self.state, TEXT))
+        colors = self._paint_colors()
+        painter.setPen({"error": colors["err"], "warning": colors["warn"]}
+                       .get(self.state, colors["text"]))
         # Leave the cross its corner rather than running the text under it.
         box = QRectF(46, 0, self.width() - 60 - (18 if self._can_dismiss else 0),
                      self.height())

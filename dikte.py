@@ -212,13 +212,15 @@ Parts = collections.namedtuple(
 def build_parts(conf):
     """The real ones: the two indicators, the recorders, the pipelines, the
     shortcut listener and the tray icon."""
-    overlay = Overlay(conf["overlay_corner"], screen_name=conf["overlay_screen"])
+    overlay = Overlay(conf["overlay_corner"], screen_name=conf["overlay_screen"],
+                      theme_name=conf["ui_theme"])
     return Parts(
         overlay=overlay,
         # The agent's indicator sits on top of the dictation one when both
         # are up, and drops into the corner when it is alone there.
         ask_overlay=Overlay(conf["overlay_corner"], below=overlay,
-                            dismissable=True, screen_name=conf["overlay_screen"]),
+                            dismissable=True, screen_name=conf["overlay_screen"],
+                            theme_name=conf["ui_theme"]),
         recorder=audio.Recorder(),
         pipeline=Pipeline(conf),
         ask_pipeline=Pipeline(conf),
@@ -1509,6 +1511,9 @@ class Dikte:
 
     def _apply_settings(self):
         for indicator in (self.overlay, self.ask_overlay):
+            # A theme chosen under General paints what is on screen, not
+            # only the next window.
+            indicator.set_theme(self.conf["ui_theme"])
             indicator.corner = self.conf["overlay_corner"]
             indicator.screen_name = self.conf["overlay_screen"]
         self._apply_local()

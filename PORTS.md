@@ -19,10 +19,13 @@ is shared and what has grown apart.
     as choices. Upstream defaults to Nord; this line has no Nord
     installations to stay consistent with, and an upgrade that repaints
     the settings window unasked is not this line's way.
-  - Applied to the settings window only, on open, per window the way
-    upstream applies it (`theme.apply(widget, name)`); the indicator and
-    the tray keep their own drawing for now - theming those is the next
-    wave, not this port.
+  - Applied to the settings window **and the recording indicator**: the
+    window on open and on Save (a palette that only landed after a close
+    and a reopen read as a setting that did nothing - reported exactly so
+    from this window), the indicator through upstream's `set_theme` shape,
+    base colour at this module's translucency and the verdict colours as
+    upstream spells them, lighter on the light palette. The tray menu
+    keeps the platform's own look.
   - The QSS template is carried as upstream wrote it, home-window
     selectors included: a selector with no widget to match is a no-op, and
     staying close to the original keeps the next port a diff rather than a
@@ -33,8 +36,14 @@ is shared and what has grown apart.
     too.
 - **Held here by:** `tests/test_theme.py` (palette fallback, stylesheet
   roles all filled, icon files present and named by the stylesheet, apply
-  paints a window), the settings round-trip (`ui_theme` in test_ui's
-  CHANGED), and `tests/test_build_windows.py` (the spec carries the icons).
+  paints a window, config's allowed names are the palettes' names),
+  `tests/test_overlay.py::TheTheme` (the system look is the module's own
+  colours, a palette paints the ribbon, the light verdicts, the accent of
+  a state), the settings round-trip and the Save-repaints-the-open-window
+  test (`ui_theme` in test_ui), and `tests/test_build_windows.py` (the
+  spec carries the icons). Rendered before/after shots of the window and
+  the indicator were verified pixel-exact against the palette by a vision
+  pass (2026-09-10).
 
 ## ggml machine-fit + modelbox grouping — the list shaped by the machine
 

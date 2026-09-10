@@ -118,3 +118,37 @@ class TheWordsSoFar(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TheTheme(unittest.TestCase):
+    """The ported palettes paint the ribbon too (PORTS.md): the box in the
+    palette's base, the verdict colours as upstream spells them, and the
+    system look exactly as this module always painted it."""
+
+    def test_the_system_look_is_the_module_s_own_colours(self):
+        ribbon = Overlay()
+        self.assertIsNone(ribbon.colors)
+        self.assertIs(ribbon._paint_colors(), overlay_module.OWN_COLORS)
+
+    def test_a_named_palette_paints_the_ribbon(self):
+        ribbon = Overlay(theme_name="nord")
+        base = overlay_module.QColor("#172434")
+        base.setAlpha(238)
+        self.assertEqual(ribbon.colors["base"].rgba(), base.rgba())
+        self.assertEqual(ribbon._paint_colors()["text"].name(), "#f1f5fa")
+        # The verdict colours are the dark spellings on a dark palette.
+        self.assertEqual(ribbon._paint_colors()["rec"].name(), "#f04e52")
+
+    def test_the_light_palette_takes_the_lighter_verdicts(self):
+        ribbon = Overlay(theme_name="light")
+        self.assertEqual(ribbon._paint_colors()["ok"].name(), "#187b4b")
+
+    def test_the_accent_of_a_state_follows_the_theme(self):
+        ribbon = Overlay(theme_name="dracula")
+        ribbon.show_busy("Cleaning up…")
+        self.assertEqual(ribbon._accent().name(), "#bd93f9")   # dracula accent
+        ribbon.set_theme("system")
+        ribbon.show_busy("Cleaning up…")
+        self.assertEqual(ribbon._accent().rgba(),
+                         overlay_module.BUSY.rgba())
+        self.assertIsNone(ribbon.colors)

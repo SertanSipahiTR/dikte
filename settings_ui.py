@@ -34,11 +34,12 @@ class SettingsWindow(QDialog):
         super().__init__(parent)
         self.conf = conf
         self.setWindowTitle(t("Dikte Settings"))
-        # A palette chosen under General paints this window as it opens;
-        # "system" - the default - is the platform's own look, applied by
-        # not applying anything.
-        if conf["ui_theme"] != theme.SYSTEM:
-            theme.apply(self, conf["ui_theme"])
+        # A palette chosen under General paints this window; "system" - the
+        # default - is the platform's own look, applied by not applying
+        # anything. The platform palette is kept so a Save that goes back to
+        # it can put it back.
+        self._native_palette = self.palette()
+        self._paint()
         # On the window itself rather than only on the application, so it is
         # right whoever opened it. Nothing set either, so the title bar and
         # the taskbar button both showed the stock icon Windows gives a
@@ -111,6 +112,16 @@ class SettingsWindow(QDialog):
         # disk. Taken last, so nothing after this populates a widget.
         self._snapshot = self._entered()
 
+    def _paint(self):
+        """This window in the chosen palette, or back in the platform's own
+        when the choice is the system look."""
+        name = self.conf["ui_theme"]
+        if name == theme.SYSTEM:
+            self.setPalette(self._native_palette)
+            self.setStyleSheet("")
+        else:
+            theme.apply(self, name)
+
     def _entered(self):
         """Every setting the window has a widget for, as Save stores it.
 
@@ -165,6 +176,10 @@ class SettingsWindow(QDialog):
         # against them, and a Save that touches nothing further leaves a
         # change made outside the window in between alone.
         self._snapshot = entered
+        # The theme a Save chose paints the window it was chosen in, not the
+        # next one: a setting that only lands after a close and a reopen
+        # reads as a setting that does nothing.
+        self._paint()
         # A lowered limit should bite now, not on the next dictation.
         try:
             cfg.trim_history(conf["history_limit"])

@@ -20,6 +20,7 @@ import assistant
 import audio
 import cleanup
 import config as cfg
+import theme
 import ggml
 import hotkey
 import overlay as overlay_module
@@ -251,6 +252,22 @@ class Settings(DikteTest):
         warned.assert_called_once()
         self.assertIn("disk full", warned.call_args.args[2])
         saved.assert_not_called()
+
+    def test_the_theme_a_save_chooses_paints_the_open_window(self):
+        """A palette that only landed after a close and a reopen read as a
+        setting that did nothing - which is exactly how it was first
+        reported, from this window."""
+        conf = cfg.Config()
+        window = self.window(conf)
+        self.assertEqual(window.styleSheet(), "")
+        window.general.ui_theme.setCurrentIndex(
+            window.general.ui_theme.findData("nord"))
+        window._save()
+        self.assertIn(theme.palette("nord")["base"], window.styleSheet())
+        window.general.ui_theme.setCurrentIndex(
+            window.general.ui_theme.findData("system"))
+        window._save()
+        self.assertEqual(window.styleSheet(), "")
 
     def test_remembering_the_file_choices_keeps_a_change_made_outside(self):
         """The Audio file tab saves its two switches without the Save button,
