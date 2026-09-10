@@ -45,6 +45,21 @@ CACHE_DIR = paths.CACHE_DIR
 # anything, short enough that a model published this morning is offered today.
 CACHE_TTL = 6 * 3600
 
+
+def plaintext_off_machine(url):
+    """Whether a URL speaks plaintext - http or ws - to anywhere but this
+    machine. A key riding such a request travels unencrypted, and whatever
+    is sent with it; the loopback never leaves the machine, which is the
+    one plaintext a proxy of one's own is allowed to stand on. One policy,
+    in the module that sits under every request Dikte makes, so the live
+    socket and the ordinary request refuse the same address and a refusal
+    cannot be fallen back around."""
+    text = str(url).strip().lower()
+    if not text.startswith(("http://", "ws://")):
+        return False
+    host = (urllib.parse.urlsplit(text).hostname or "").strip("[]").lower()
+    return host not in ("127.0.0.1", "localhost", "::1")
+
 # `sha256` is empty for the few files neither side stores in LFS; those are the
 # small ones, and a checksum is only worth having where there is something to
 # check.

@@ -137,6 +137,13 @@ class Live(unittest.TestCase):
         self.assertIn("https", self.failures[0])
         self.assertEqual(self.scribe.sockets, [])
 
+    def test_a_ws_base_off_this_machine_is_refused_like_an_http_one(self):
+        """The scheme can arrive already the socket's own; the policy is
+        about plaintext, not about which spelling of it was configured."""
+        self.live.start("sk_x", "tr", "ws://api.example.com/v1")
+        self.assertTrue(spin(lambda: self.failures), "the refusal never arrived")
+        self.assertEqual(self.scribe.sockets, [])
+
     def test_an_http_base_on_this_machine_is_still_spoken_to(self):
         """A proxy of one's own on the loopback is plaintext that never
         leaves the machine; refusing it would take the feature away from

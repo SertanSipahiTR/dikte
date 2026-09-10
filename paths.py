@@ -152,6 +152,11 @@ def sweep_temp(older_than=24 * 3600, root=None):
     except OSError:
         return
     for path in entries:
+        # A recording that could move nowhere better is renamed under this
+        # prefix by the worker and named to the user: it is the only copy of
+        # what was said, and no age makes it the sweep's to take.
+        if path.name.startswith("dikte-kept-"):
+            continue
         try:
             if now - path.stat().st_mtime <= older_than:
                 continue

@@ -11,6 +11,7 @@ import io
 import os
 import pathlib
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +19,7 @@ import api
 import assistant
 import config as cfg
 import paste
+import paths
 import worker
 from tests.support import (
     DikteTest,
@@ -206,8 +208,28 @@ class Chain(DikteTest):
                 mock.patch.object(cfg, "make_private_dir",
                                   side_effect=PermissionError("denied")):
             pipeline._work(self.wav, 2.0, self.rms, False, None)
-        self.assertTrue(os.path.exists(self.wav))
-        self.assertIn(str(self.wav), failures[0])
+        left = pathlib.Path(self.wav).with_name("dikte-kept-clip.wav")
+        self.assertTrue(left.exists())
+        self.assertIn(str(left), failures[0])
+
+    def test_the_recording_left_behind_is_not_the_sweep_s_to_take(self):
+        """What a failure left behind is the only copy of what was said,
+        and the user was told where it lies; the startup sweep of the temp
+        directory must never take it, however old it sits."""
+        pipeline = worker.Pipeline(self.conf)
+        failures = []
+        pipeline.failed.connect(failures.append)
+        with mock.patch.object(api, "transcribe",
+                               side_effect=api.ApiError("offline")), \
+                mock.patch.object(cfg, "make_private_dir",
+                                  side_effect=PermissionError("denied")):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        left = pathlib.Path(self.wav).with_name("dikte-kept-clip.wav")
+        old = time.time() - 3 * 24 * 3600
+        os.utime(left, (old, old))
+        paths.sweep_temp(older_than=24 * 3600,
+                         root=pathlib.Path(self.wav).parent)
+        self.assertTrue(left.exists())
 
     def test_keep_audio_that_cannot_move_leaves_the_recording(self):
         """The same deletion on the keeping path: kept means kept, not
@@ -220,7 +242,8 @@ class Chain(DikteTest):
                 mock.patch.object(cfg, "make_private_dir",
                                   side_effect=PermissionError("denied")):
             pipeline._work(self.wav, 2.0, self.rms, False, None)
-        self.assertTrue(os.path.exists(self.wav))
+        left = pathlib.Path(self.wav).with_name("dikte-kept-clip.wav")
+        self.assertTrue(left.exists())
 
     def test_a_claim_left_by_a_crash_is_swept_before_the_next_name(self):
         """Power lost between claiming a name and moving the recording

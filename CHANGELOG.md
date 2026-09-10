@@ -239,6 +239,10 @@ one was parted from, so that no two builds of Dikte answer to the same number.
   the mutex a second launch opened to find the first one is closed again
   on the spot, and the one branch of an HTTP error with no wording of its
   own now leads in the user's language.
+- A recording the recovery could not move anywhere is renamed under the
+  kept- name and advertised at that path: the new startup sweep of the
+  temp directory would otherwise have taken the only copy of what was
+  said, once it had sat there for a day.
 
 ### Security
 - A transcript handed to an agy installed as npm's .cmd shim travels on
@@ -255,6 +259,11 @@ one was parted from, so that no two builds of Dikte answer to the same number.
   but this machine: the key rode the opening request unencrypted, and the
   dictation with it. A proxy of one's own on the loopback still works, and
   a refused run transcribes the recording the usual way.
+- The same refusal stands at the request itself now, not only at the live
+  socket: an ordinary transcription no longer sends the key and the audio
+  to the very address the socket refused, a base URL that arrives already
+  in ws form meets the same policy, and one rule in hub holds every
+  request Dikte makes.
 
 ## [1.1.0] — 2026-09-04
 

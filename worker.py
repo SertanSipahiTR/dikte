@@ -8,6 +8,7 @@ done.
 
 import collections
 import os
+import pathlib
 import shutil
 import sys
 import threading
@@ -45,6 +46,28 @@ _keep_lock = threading.Lock()
 # exists until its recording has been moved into it, so that a sweep can
 # tell a leftover apart from a keeper still at work.
 _active_claims = set()
+
+# What a recording that could not be moved anywhere is renamed under, so the
+# startup sweep of the temp directory - which takes dikte-* by age - can tell
+# the only copy of what was said from the leftover of a crash. See
+# paths.sweep_temp, which lets this name stand however old it is.
+KEPT_PREFIX = "dikte-kept-"
+
+
+def _protect_last_copy(wav_path):
+    """Rename a recording left in the temp directory because nowhere better
+    would take it, under the name the sweep never touches. Its new path, or
+    the one it came with when even this much failed."""
+    path = pathlib.Path(wav_path)
+    name = path.name
+    if name.startswith("dikte-"):
+        name = name[len("dikte-"):]
+    kept = path.with_name(KEPT_PREFIX + name)
+    try:
+        os.replace(path, kept)
+    except OSError:
+        return str(path)
+    return str(kept)
 
 
 def _sweep_empty_claims():
@@ -308,9 +331,13 @@ class Pipeline(QObject):
             return message + "\n" + t("The recording is kept: {path}", path=kept)
         if os.path.exists(wav_path):
             # Nowhere it could be moved to: it stays where it lies, named,
-            # rather than deleted by the general cleanup once this returns.
-            self._unmovable = wav_path
-            return message + "\n" + t("The recording is at {path}", path=wav_path)
+            # rather than deleted by the general cleanup once this returns -
+            # and under the kept- name, which the startup sweep of the temp
+            # directory never takes, because this is the only copy of what
+            # was said and the user was told where it is.
+            protected = _protect_last_copy(wav_path)
+            self._unmovable = protected
+            return message + "\n" + t("The recording is at {path}", path=protected)
         return message
 
     def _keep(self, wav_path):
@@ -397,8 +424,11 @@ class Pipeline(QObject):
         if self.conf["keep_audio"]:
             if self._keep(wav_path):
                 return
+            # Left behind as the only copy of it: renamed under the kept-
+            # name, so no sweep of the temp directory takes it.
+            protected = _protect_last_copy(wav_path)
             print(f"dikte: could not move the recording anywhere; it is left "
-                  f"at {wav_path}", file=sys.stderr)
+                  f"at {protected}", file=sys.stderr)
             return
         try:
             os.unlink(wav_path)

@@ -16,8 +16,9 @@ way. What is lost is the head start, never the dictation.
 
 import base64
 import json
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
+import hub
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkRequest
 from PyQt6.QtWebSockets import QWebSocket, QWebSocketProtocol
@@ -49,18 +50,6 @@ def realtime_url(base_url):
             base = ws + base[len(http):]
             break
     return base + "/speech-to-text/realtime"
-
-
-def _speaks_plaintext_off_this_machine(base_url):
-    """Whether the base URL is http:// to anywhere but the loopback. The
-    key rides the opening request, so such a base would put it on the wire
-    unencrypted - and the dictation with it. A proxy on this machine never
-    leaves it, which is the one http that is allowed to stand."""
-    base = base_url.strip()
-    if not base.lower().startswith("http://"):
-        return False
-    host = (urlsplit(base).hostname or "").strip("[]").lower()
-    return host not in ("127.0.0.1", "localhost", "::1")
 
 
 class LiveTranscriber(QObject):
@@ -102,10 +91,12 @@ class LiveTranscriber(QObject):
 
     def start(self, api_key, language, base_url):
         self.cancel()
-        if _speaks_plaintext_off_this_machine(base_url):
-            # Said as a failure rather than an error: the recording is kept
-            # and transcribed the usual way, which is what a failure of the
-            # socket has always meant.
+        if hub.plaintext_off_machine(base_url):
+            # http or ws, to anywhere but this machine: the key would ride
+            # the opening request unencrypted. Said as a failure rather
+            # than an error - the recording is kept, and the ordinary
+            # transcribe holds the same policy in hub and refuses the same
+            # address, so this is not fallen back around.
             self._fail(t("Live transcription needs an https address: over "
                          "http the API key would travel unencrypted."))
             return

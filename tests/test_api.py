@@ -311,6 +311,40 @@ class Transcribe(DikteTest):
         with fake_urlopen({"text": "  hello there \n"}):
             self.assertEqual(api.transcribe(OPENAI, self.wav), "hello there")
 
+    def test_transcribing_over_plaintext_is_refused(self):
+        """A base URL set to http puts the API key and the audio on the
+        wire unencrypted. The refusal is the request's own, so the run says
+        so instead of sending - and the live socket's refusal of the same
+        address cannot be fallen back around into this request."""
+        target = api.Target("elevenlabs", "ElevenLabs", "sk-x",
+                            "http://api.example.invalid/v1", "scribe_v2")
+        with self.assertRaises(api.ApiError) as caught:
+            api.transcribe(target, self.wav)
+        self.assertIn("https", str(caught.exception))
+
+    def test_a_ws_address_is_refused_like_an_http_one(self):
+        """The scheme can arrive already the socket's own; the policy is
+        about plaintext, not about which spelling of it was configured."""
+        target = api.Target("elevenlabs", "ElevenLabs", "sk-x",
+                            "ws://api.example.invalid/v1", "scribe_v2")
+        with self.assertRaises(api.ApiError):
+            api.transcribe(target, self.wav)
+
+    def test_the_loopback_is_the_one_plaintext_allowed(self):
+        """A proxy of one's own on this machine never leaves it."""
+        target = api.Target("openai", "OpenAI", "sk-x",
+                            "http://127.0.0.1:9/v1", "gpt-4o-transcribe")
+        with fake_urlopen({"text": "hi"}) as calls:
+            self.assertEqual(api.transcribe(target, self.wav), "hi")
+        self.assertTrue(calls[0].full_url.startswith("http://127.0.0.1:9/"))
+
+    def test_a_model_list_over_plaintext_is_refused(self):
+        """The same policy at the other door: a key check or a model list
+        carries the key too."""
+        with self.assertRaises(api.ApiError) as caught:
+            api.openai_models("sk-x", base_url="http://api.example.invalid/v1")
+        self.assertIn("https", str(caught.exception))
+
     def test_it_goes_to_the_transcriptions_endpoint(self):
         with fake_urlopen({"text": "hi"}) as calls:
             api.transcribe(OPENAI, self.wav)

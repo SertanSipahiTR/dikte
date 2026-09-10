@@ -300,7 +300,22 @@ def explain(exc, service):
                       service=service, error=exc), exc.status)
 
 
+def _guard_transport(url):
+    """The one policy every outbound request passes before anything is put
+    on the wire: a provider addressed over plaintext to anywhere but this
+    machine is refused, because the key - and the audio with it - would
+    travel unencrypted. The live socket holds the same policy (it lives in
+    hub, under both), so one path's refusal of an address cannot be fallen
+    back around into the other path sending to it."""
+    if hub.plaintext_off_machine(url):
+        raise ApiError(t(
+            "The address {url} speaks plaintext: the API key and the audio "
+            "would travel unencrypted. Set an https address in Settings.",
+            url=url))
+
+
 def _request(url, data, headers, timeout=120, aborter=None):
+    _guard_transport(url)
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with _opened(req, timeout, aborter) as resp:
@@ -911,6 +926,7 @@ def chat(messages, api_key, model, system_prompt, reasoning="",
 
 
 def _get_json(url, headers, timeout=20):
+    _guard_transport(url)
     req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

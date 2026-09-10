@@ -97,6 +97,14 @@ class SweepingTemp(unittest.TestCase):
         self.assertFalse(wav.exists())
         self.assertFalse(working.exists())
 
+    def test_a_recording_kept_as_the_last_copy_is_never_taken(self):
+        """A run that could move its recording nowhere renames it under the
+        kept- name and tells the user where it lies: it is the only copy of
+        what was said, and no age makes it the sweep's to take."""
+        kept = self.stale("dikte-kept-abcd.wav")
+        paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertTrue(kept.exists())
+
     def test_what_is_still_fresh_stays(self):
         """The sweep runs at startup; the youngest thing it can rightly meet
         is one boot old. A file from this boot is somebody's, not its own."""
