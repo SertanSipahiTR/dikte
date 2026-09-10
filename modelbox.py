@@ -257,6 +257,16 @@ class LocalModelBox(QGroupBox):
 
     def _fill_models(self, items):
         """One row per model, grouped, saying what it weighs and where it is."""
+        # The recommendation repeats its row inside the group it belongs to,
+        # and a refill after a download or a delete feeds the rows back in:
+        # without this, every refill doubles the duplicates.
+        seen, unique = set(), []
+        for entry in items:
+            name = self._model_path(entry.name).name
+            if name not in seen:
+                seen.add(name)
+                unique.append(entry)
+        items = unique
         # The selection is only worth carrying over within the publisher it was
         # made in. Carried across one, a model this repository does not publish
         # would be added back as "not downloaded" and selected again, and

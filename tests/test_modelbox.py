@@ -113,6 +113,22 @@ class TheGroupedList(DikteTest):
                         "the other publisher's list carries the old choice")
         self.assertTrue(box.selected())
 
+    def test_a_refill_does_not_grow_the_list(self):
+        """The recommendation repeats its row inside its group, and the
+        refill after a download or a delete feeds the rows back in: without
+        a dedupe every refill doubled the duplicates, and the list grew
+        without bound inside one window session (found in review)."""
+        items = [item("ggml-tiny.bin", 80 * MB),
+                 item("ggml-large-v3-turbo-q5_0.bin", 600 * MB),
+                 item("ggml-medium-q5_0.bin", 500 * MB)]
+        self.patch_attr(ggml, "total_memory", lambda: 32 * ggml.GB)
+        box = self.whisper_box(items)
+        box._fill_models(items)
+        rows = box.model.count()
+        box._fill_models_from_current()
+        box._fill_models_from_current()
+        self.assertEqual(box.model.count(), rows)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -425,9 +425,15 @@ da senin soracağın soruya verilecek bir yanıt yok.
 - İstek cevabı değiştirecek biçimde belirsizse, daha olası okumaya göre cevapla
   ve varsayımını bir yan cümlede söyle"""
 
+# The themes the settings window may be painted in. The palettes themselves
+# live in theme.py beside the Qt they need; the names are repeated here so
+# that a config read never has to import Qt, and test_theme holds the two
+# lists together.
+UI_THEMES = ("system", "nord", "dark", "light", "dracula")
+
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
-    "ui_theme": "system",           # system | nord | dark | light | dracula
+    "ui_theme": "system",           # UI_THEMES
     "openai_api_key": "",
     "openai_base_url": "https://api.openai.com/v1",
     "groq_api_key": "",
@@ -680,13 +686,19 @@ class Config:
 
     def _normalize(self):
         """The touches a value read off disk gets, wherever it was read from:
-        a corner stored under its old Turkish name, and a prompt an old
+        a corner stored under its old Turkish name, a prompt an old
         version copied in wholesale, which would shadow every later
-        improvement to the default. One copy of them because the merge in
+        improvement to the default, and a theme a fork or a future version
+        spelled differently. One copy of them because the merge in
         Config.merge reads the disk a second way."""
         self.data["overlay_corner"] = _CORNER_MIGRATION.get(
             self.data["overlay_corner"], self.data["overlay_corner"]
         )
+        # An unknown theme is not a palette, and painting the window in the
+        # fallback while the box says "System default" would be the unasked
+        # repaint this line does not do to anybody.
+        if self.data["ui_theme"] not in UI_THEMES:
+            self.data["ui_theme"] = "system"
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:
             self.data["cleanup_prompt"] = ""
@@ -1214,11 +1226,26 @@ def read_recoveries():
     """The paths the user was told their recording is at, resolved."""
     try:
         rows = json.loads(RECOVERIES_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError:
+        return set()
+    except ValueError:
+        _keep_the_broken_ledger()
         return set()
     if not isinstance(rows, list):
+        _keep_the_broken_ledger()
         return set()
     return {row for row in rows if isinstance(row, str)}
+
+
+def _keep_the_broken_ledger():
+    """Move a ledger that cannot be read aside, the way a broken config is
+    kept: unparseable is not empty - an empty ledger protects nothing, and
+    one left standing would stand until some later write replaced it."""
+    try:
+        os.replace(RECOVERIES_FILE, RECOVERIES_FILE.with_suffix(".json.corrupt"))
+    except OSError as exc:
+        print(f"dikte: could not keep the broken recovery ledger ({exc})",
+              file=sys.stderr)
 
 
 def _write_recoveries(known):

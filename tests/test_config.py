@@ -946,6 +946,22 @@ class Recoveries(DikteTest):
         cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
         cfg.RECOVERIES_FILE.write_text("not json", encoding="utf-8")
         self.assertEqual(cfg.read_recoveries(), set())
+        # Unparseable is not empty: a ledger that cannot be read is moved
+        # aside rather than left standing with nothing behind it, so the
+        # next write starts clean (found in review).
+        self.assertFalse(cfg.RECOVERIES_FILE.exists())
+        self.assertTrue(cfg.RECOVERIES_FILE.with_suffix(".json.corrupt").exists())
+        cfg.add_recovery(str(self.path("after.wav")))
+        self.assertEqual(cfg.read_recoveries(),
+                         {str(pathlib.Path(self.path("after.wav")).resolve())})
+
+    def test_an_unknown_theme_reads_as_the_system_look(self):
+        """A theme a fork or a future version spelled differently is not a
+        palette: painting the window in the fallback while the box says
+        "System default" would be the unasked repaint this line does not do
+        to anybody (found in review)."""
+        self.write_config({"ui_theme": "midnight"})
+        self.assertEqual(cfg.Config().data["ui_theme"], "system")
 
     def test_pruning_takes_only_what_is_gone(self):
         gone = self.path("gone.wav")

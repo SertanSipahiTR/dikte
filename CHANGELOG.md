@@ -260,7 +260,11 @@ one was parted from, so that no two builds of Dikte answer to the same number.
 - A recording the recovery could not move anywhere is renamed under the
   kept- name and advertised at that path: the new startup sweep of the
   temp directory would otherwise have taken the only copy of what was
-  said, once it had sat there for a day.
+  said, once it had sat there for a day. When even the rename fails - a
+  scanner holding the file - the path is recorded in a ledger of its own,
+  written so that a recovery directory refusing writes cannot stop it,
+  and the sweep spares whatever the ledger holds however it is named; a
+  recording kept on the way out at quit stands on the same ledger.
 
 ### Security
 - A transcript handed to an agy installed as npm's .cmd shim travels on

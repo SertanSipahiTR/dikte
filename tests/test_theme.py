@@ -36,6 +36,12 @@ class Palettes(unittest.TestCase):
         self.assertEqual([name for name, _ in theme.CHOICES],
                          [theme.SYSTEM, "nord", "dark", "light", "dracula"])
 
+    def test_the_names_config_allows_are_the_names_the_palettes_paint(self):
+        """config repeats the names so a settings read never imports Qt;
+        this is the pin that keeps the two lists one list."""
+        import config as cfg
+        self.assertEqual(tuple(name for name, _ in theme.CHOICES), cfg.UI_THEMES)
+
 
 class Stylesheet(unittest.TestCase):
 
