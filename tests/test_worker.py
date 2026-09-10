@@ -214,8 +214,8 @@ class Chain(DikteTest):
 
     def test_the_recording_left_behind_is_not_the_sweep_s_to_take(self):
         """What a failure left behind is the only copy of what was said,
-        and the user was told where it lies; the startup sweep of the temp
-        directory must never take it, however old it sits."""
+        and the user was told where it lies; the startup sweep must never
+        take it, however old it sits."""
         pipeline = worker.Pipeline(self.conf)
         failures = []
         pipeline.failed.connect(failures.append)
@@ -225,6 +225,57 @@ class Chain(DikteTest):
                                   side_effect=PermissionError("denied")):
             pipeline._work(self.wav, 2.0, self.rms, False, None)
         left = pathlib.Path(self.wav).with_name("dikte-kept-clip.wav")
+        old = time.time() - 3 * 24 * 3600
+        os.utime(left, (old, old))
+        paths.sweep_temp(older_than=24 * 3600,
+                         root=pathlib.Path(self.wav).parent)
+        self.assertTrue(left.exists())
+
+    def test_a_last_copy_the_rename_could_not_take_is_spared_anyway(self):
+        """The protective rename can fail - a scanner holding the file
+        open, a directory gone strange - and the recording is then
+        advertised at its scratch name. The path is recorded in the
+        recovery ledger, and the sweep spares what the ledger holds:
+        what was named to the user is not the sweep's to take, whatever
+        its name."""
+        pipeline = worker.Pipeline(self.conf)
+        failures = []
+        pipeline.failed.connect(failures.append)
+        real_replace = os.replace
+
+        def refusing(source, destination):
+            if pathlib.Path(source) == pathlib.Path(self.wav):
+                raise PermissionError("held open by a reader")
+            return real_replace(source, destination)
+
+        with mock.patch.object(api, "transcribe",
+                               side_effect=api.ApiError("offline")), \
+                mock.patch.object(cfg, "make_private_dir",
+                                  side_effect=PermissionError("denied")), \
+                mock.patch.object(worker.os, "replace", side_effect=refusing):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        self.assertTrue(pathlib.Path(self.wav).exists())
+        self.assertIn(str(self.wav), failures[0])
+        self.assertIn(str(pathlib.Path(self.wav).resolve()),
+                      cfg.read_recoveries())
+        old = time.time() - 3 * 24 * 3600
+        os.utime(self.wav, (old, old))
+        paths.sweep_temp(older_than=24 * 3600,
+                         root=pathlib.Path(self.wav).parent)
+        self.assertTrue(pathlib.Path(self.wav).exists())
+
+    def test_a_recording_kept_on_quit_is_spared_the_same_way(self):
+        """The quit path's keep: when the move fails, the recording is
+        renamed under the kept- name and recorded, and the path the quit
+        note names survives the next start."""
+        pipeline = worker.Pipeline(self.conf)
+        with mock.patch.object(cfg, "make_private_dir",
+                               side_effect=PermissionError("denied")):
+            kept = pipeline.keep_recording(str(self.wav))
+        left = pathlib.Path(self.wav).with_name("dikte-kept-clip.wav")
+        self.assertEqual(pathlib.Path(kept), left)
+        self.assertTrue(left.exists())
+        self.assertIn(str(left.resolve()), cfg.read_recoveries())
         old = time.time() - 3 * 24 * 3600
         os.utime(left, (old, old))
         paths.sweep_temp(older_than=24 * 3600,

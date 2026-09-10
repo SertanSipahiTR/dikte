@@ -334,9 +334,13 @@ class Pipeline(QObject):
             # rather than deleted by the general cleanup once this returns -
             # and under the kept- name, which the startup sweep of the temp
             # directory never takes, because this is the only copy of what
-            # was said and the user was told where it is.
+            # was said and the user was told where it is. The rename can
+            # fail - a scanner holding the file - and then the path is
+            # recorded against the sweep instead: what was advertised is
+            # not the sweep's to take, whatever its name.
             protected = _protect_last_copy(wav_path)
             self._unmovable = protected
+            cfg.add_recovery(protected)
             return message + "\n" + t("The recording is at {path}", path=protected)
         return message
 
@@ -405,8 +409,16 @@ class Pipeline(QObject):
             return ""
 
     def keep_recording(self, wav_path):
-        """Keep a recording whose run will not happen: its new path, or ""."""
-        return self._keep(wav_path)
+        """Keep a recording whose run will not happen: its new path among
+        the kept ones, or - when nowhere better would take it - the kept-
+        name under its old roof, recorded against the sweep either way, so
+        that the path the quit note names survives the next start."""
+        kept = self._keep(wav_path)
+        if kept:
+            return kept
+        protected = _protect_last_copy(wav_path)
+        cfg.add_recovery(protected)
+        return protected
 
     def discard_recording(self, wav_path):
         """Apply the keep-or-delete policy to a recording whose run was
@@ -425,8 +437,9 @@ class Pipeline(QObject):
             if self._keep(wav_path):
                 return
             # Left behind as the only copy of it: renamed under the kept-
-            # name, so no sweep of the temp directory takes it.
+            # name and recorded, so no sweep of the temp directory takes it.
             protected = _protect_last_copy(wav_path)
+            cfg.add_recovery(protected)
             print(f"dikte: could not move the recording anywhere; it is left "
                   f"at {protected}", file=sys.stderr)
             return

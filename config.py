@@ -82,6 +82,10 @@ HISTORY_FILE = DATA_DIR / "history.jsonl"
 RECORDINGS_DIR = DATA_DIR / "recordings"
 MEETINGS_DIR = DATA_DIR / "meetings"
 MEETINGS_FILE = DATA_DIR / "meetings.jsonl"
+# The paths a user was told their recording is at. The startup sweep of the
+# temp directory spares exactly these, however the file is named and however
+# old: what was advertised is not the sweep's to take.
+RECOVERIES_FILE = DATA_DIR / "recoveries.json"
 
 CLEANUP_PROMPT_EN = """You clean up dictation transcripts. You are given the raw
 text of something spoken out loud. Make it readable with MINIMAL interference.
@@ -1194,3 +1198,60 @@ def delete_meetings(bases):
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+# --- recoveries -----------------------------------------------------------
+#
+# The last-copy contract in one place: a path named to the user as where
+# their words are sitting is recorded here, and the sweep of the temp
+# directory spares whatever the ledger holds - a rename that worked, a
+# rename that could not (a scanner holding the file), or a keep on the way
+# out at quit - so that no age and no name makes the sweep's decision for it.
+
+@_locked
+def read_recoveries():
+    """The paths the user was told their recording is at, resolved."""
+    try:
+        rows = json.loads(RECOVERIES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(rows, list):
+        return set()
+    return {row for row in rows if isinstance(row, str)}
+
+
+def _write_recoveries(known):
+    """The ledger, written on its own and not through the settings
+    machinery: this can be the one thing standing between a failure and
+    the sweep, so it makes its own directory and answers for its own
+    failure with a line on stderr rather than letting the recording go
+    unrecorded in silence."""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        tmp = RECOVERIES_FILE.with_suffix(".json.tmp")
+        tmp.touch()
+        restrict_to_owner(tmp)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(sorted(known), ensure_ascii=False))
+        os.replace(tmp, RECOVERIES_FILE)
+    except OSError as exc:
+        print(f"dikte: could not record where a kept recording is ({exc})",
+              file=sys.stderr)
+
+
+def add_recovery(path):
+    """Record a path the user was told their recording is at."""
+    recorded = str(pathlib.Path(path).resolve())
+    with _FILES_LOCK:
+        _write_recoveries(read_recoveries() | {recorded})
+
+
+@_locked
+def prune_recoveries():
+    """Take the entries whose files are gone: a recovery picked up, or
+    deleted by hand, is no longer the sweep's business."""
+    known = read_recoveries()
+    living = {path for path in known if os.path.exists(path)}
+    if living != known:
+        with _FILES_LOCK:
+            _write_recoveries(living)

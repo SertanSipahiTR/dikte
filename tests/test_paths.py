@@ -18,6 +18,7 @@ import dikte
 import ggml
 import hub
 import paths
+from tests.support import DikteTest
 
 
 class Directories(unittest.TestCase):
@@ -68,7 +69,7 @@ class Directories(unittest.TestCase):
         self.assertEqual(paths.CACHE_DIR, paths.cache_dir())
 
 
-class SweepingTemp(unittest.TestCase):
+class SweepingTemp(DikteTest):
     """What a crash left in the temp directory: a recording that never
     reached its cleaning up, a meeting's working directory. Every temp file
     this program makes carries the one prefix, and only what has sat for a
@@ -104,6 +105,15 @@ class SweepingTemp(unittest.TestCase):
         kept = self.stale("dikte-kept-abcd.wav")
         paths.sweep_temp(older_than=self.day, root=self.root)
         self.assertTrue(kept.exists())
+
+    def test_a_path_the_user_was_told_about_is_spared(self):
+        """The ledger, not the name, is what protects an advertised
+        recording whose rename could not happen: the scratch name stands,
+        and the sweep lets it stand."""
+        spared = self.stale("dikte-advertised.wav")
+        cfg.add_recovery(str(spared))
+        paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertTrue(spared.exists())
 
     def test_what_is_still_fresh_stays(self):
         """The sweep runs at startup; the youngest thing it can rightly meet

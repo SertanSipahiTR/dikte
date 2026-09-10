@@ -1610,8 +1610,11 @@ def main():
     spawn.add_bundled_tools()
     # Before anything is read: what an earlier Dikte left in the old places
     # on Windows is moved to where this one reads, once, and what a crash
-    # left in the temp directory goes.
+    # left in the temp directory goes - anything the ledger says a user was
+    # told their recording is at staying put, and the ledger's own dead
+    # entries going with the sweep.
     paths.migrate()
+    cfg.prune_recoveries()
     paths.sweep_temp()
     argv = sys.argv[1:]
     # Anything typed at a terminal is the command line's business, including

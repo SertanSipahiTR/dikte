@@ -91,6 +91,7 @@ class DikteTest(unittest.TestCase):
             RECORDINGS_DIR=data_dir / "recordings",
             MEETINGS_DIR=data_dir / "meetings",
             MEETINGS_FILE=data_dir / "meetings.jsonl",
+            RECOVERIES_FILE=data_dir / "recoveries.json",
         )
         # Resolved from cfg.DATA_DIR when assistant was imported, so they need
         # moving on their own.

@@ -144,7 +144,20 @@ def sweep_temp(older_than=24 * 3600, root=None):
     so that is all the sweep touches, and only what has sat for a day: the
     sweep runs at startup beside migrate(), and the youngest thing it can
     rightly meet is one boot old - nothing a running hand still holds is
-    taken, here or in another account sharing the temp directory."""
+    taken, here or in another account sharing the temp directory.
+
+    Two things are spared however old they are: the kept- name, which the
+    worker gives a recording it had nowhere better to put, and any path in
+    the recovery ledger - the paths a user was told their words are
+    sitting at, kept by config. A rename that failed leaves the scratch
+    name on an advertised recording, so the name alone cannot be trusted
+    to say what is leftover."""
+    # config reads this module for its directories, so it can only be
+    # imported once both are loaded - which, at the moment a sweep runs,
+    # they are.
+    import config as cfg
+
+    spared = cfg.read_recoveries()
     root = pathlib.Path(root) if root is not None else pathlib.Path(tempfile.gettempdir())
     now = time.time()
     try:
@@ -158,6 +171,8 @@ def sweep_temp(older_than=24 * 3600, root=None):
         if path.name.startswith("dikte-kept-"):
             continue
         try:
+            if str(path.resolve()) in spared:
+                continue
             if now - path.stat().st_mtime <= older_than:
                 continue
             _remove(path)

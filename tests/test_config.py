@@ -9,6 +9,7 @@ config and now shadows the default.
 import getpass
 import json
 import os
+import pathlib
 import subprocess
 import threading
 import unittest
@@ -919,6 +920,42 @@ class Meetings(DikteTest):
         cfg.save_meeting(self.entry("a"))
         cfg.delete_meetings([])
         self.assertEqual(len(cfg.read_meetings()), 1)
+
+
+class Recoveries(DikteTest):
+    """The paths a user was told their recording is at. The startup sweep
+    of the temp directory spares exactly these, however the file is named
+    and however old: what was advertised is not the sweep's to take."""
+
+    def test_a_named_path_is_remembered_and_read_back(self):
+        one = self.path("one.wav")
+        two = self.path("two.wav")
+        cfg.add_recovery(str(one))
+        cfg.add_recovery(str(two))
+        self.assertEqual(cfg.read_recoveries(),
+                         {str(pathlib.Path(one).resolve()),
+                          str(pathlib.Path(two).resolve())})
+
+    def test_naming_a_path_twice_keeps_one_of_it(self):
+        cfg.add_recovery(str(self.path("again.wav")))
+        cfg.add_recovery(str(self.path("again.wav")))
+        self.assertEqual(len(cfg.read_recoveries()), 1)
+
+    def test_an_unreadable_or_absent_ledger_is_no_entries(self):
+        self.assertEqual(cfg.read_recoveries(), set())
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.RECOVERIES_FILE.write_text("not json", encoding="utf-8")
+        self.assertEqual(cfg.read_recoveries(), set())
+
+    def test_pruning_takes_only_what_is_gone(self):
+        gone = self.path("gone.wav")
+        here = self.path("here.wav")
+        pathlib.Path(here).write_bytes(b"RIFF")
+        cfg.add_recovery(str(gone))
+        cfg.add_recovery(str(here))
+        cfg.prune_recoveries()
+        self.assertEqual(cfg.read_recoveries(),
+                         {str(pathlib.Path(here).resolve())})
 
 
 class Defaults(unittest.TestCase):
