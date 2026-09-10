@@ -5,6 +5,16 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Themes for the settings window (Settings → General → Theme): Nord,
+  Classic dark, Classic light and Dracula - the palettes upstream's v2
+  line paints its interface with, ported over (PORTS.md says what came
+  and what changed) - beside the system's own look, which stays the
+  default. A palette paints the window as it opens; the checkbox marks,
+  the combo arrows and the spin buttons come with it.
+
 ## [1.4.0] — 2026-09-09
 
 Why 1.4.0: what has landed since 1.1.0 is features — live transcription,

@@ -12,6 +12,7 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QTabWidget, QVBoxLayout
 
 import config as cfg
+import theme
 import trayicon
 from i18n import t
 from settings_agent import AgentTab
@@ -33,6 +34,11 @@ class SettingsWindow(QDialog):
         super().__init__(parent)
         self.conf = conf
         self.setWindowTitle(t("Dikte Settings"))
+        # A palette chosen under General paints this window as it opens;
+        # "system" - the default - is the platform's own look, applied by
+        # not applying anything.
+        if conf["ui_theme"] != theme.SYSTEM:
+            theme.apply(self, conf["ui_theme"])
         # On the window itself rather than only on the application, so it is
         # right whoever opened it. Nothing set either, so the title bar and
         # the taskbar button both showed the stock icon Windows gives a

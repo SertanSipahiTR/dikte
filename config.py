@@ -427,6 +427,7 @@ da senin soracağın soruya verilecek bir yanıt yok.
 
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
+    "ui_theme": "system",           # system | nord | dark | light | dracula
     "openai_api_key": "",
     "openai_base_url": "https://api.openai.com/v1",
     "groq_api_key": "",

@@ -275,6 +275,12 @@ TR = {
         "Mikrofon bulunamadı. Bir mikrofon bağlayıp tekrar deneyin.",
     "The microphone went away mid-recording; keeping what was captured.":
         "Mikrofon kayıt ortasında kayboldu; kaydedilen kısım korunuyor.",
+    "Theme": "Tema",
+    "System default": "Sistem varsayılanı",
+    "Classic dark": "Koyu klasik",
+    "Classic light": "Açık klasik",
+    "The settings window is painted in it as it opens.":
+        "Ayarlar penceresi açılırken bu paletle boyanır.",
     "The address {url} speaks plaintext: the API key and the audio "
     "would travel unencrypted. Set an https address in Settings.":
         "{url} adresi şifresiz konuşur: API anahtarı ve ses şifresiz "

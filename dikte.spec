@@ -32,6 +32,10 @@ HERE = pathlib.Path(SPECPATH)
 # from both lists.
 hidden = ["soundcard", "numpy", "cffi", "_cffi_backend"]
 datas, binaries = [], []
+# The SVG icons the theme stylesheet names: beside the modules in a
+# checkout, in the bundle root of a frozen build (where theme.icons_dir()
+# looks for them).
+datas += [(str(HERE / "icons" / "*.svg"), "icons")]
 for package in ("soundcard",):
     extra_datas, extra_binaries, extra_hidden = collect_all(package)
     datas += [entry for entry in extra_datas

@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
 
 import audio
 import config as cfg
+import theme
 from i18n import t
 from settings_widgets import LANGUAGES, Tab, select_data, select_device
 
@@ -28,6 +29,16 @@ class GeneralTab(Tab):
             t("Restart Dikte for the language change to reach every window.")
         )
         form.addRow(t("Interface language"), self.ui_language)
+
+        # The palettes ported from upstream (PORTS.md); "system" is this
+        # line's own default, the platform look nothing paints over.
+        self.ui_theme = QComboBox()
+        for name, label in theme.CHOICES:
+            self.ui_theme.addItem(t(label), name)
+        self.ui_theme.setToolTip(
+            t("The settings window is painted in it as it opens.")
+        )
+        form.addRow(t("Theme"), self.ui_theme)
 
         self.mic = QComboBox()
         self.mic.addItem(t("Default microphone"), "")
@@ -115,6 +126,7 @@ class GeneralTab(Tab):
     def load(self):
         conf = self.conf
         select_data(self.ui_language, conf["ui_language"])
+        select_data(self.ui_theme, conf["ui_theme"])
         select_device(self.mic, conf["mic_target"])
         select_data(self.language, conf["language"])
         self.auto_paste.setChecked(conf["auto_paste"])
@@ -139,6 +151,7 @@ class GeneralTab(Tab):
     def entered(self):
         return {
             "ui_language": self.ui_language.currentData() or "auto",
+            "ui_theme": self.ui_theme.currentData() or "system",
             "mic_target": self.mic.currentData() or "",
             "language": self.language.currentData() or "auto",
             "auto_paste": self.auto_paste.isChecked(),

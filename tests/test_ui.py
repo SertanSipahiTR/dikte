@@ -46,6 +46,7 @@ _app = QApplication.instance() or QApplication([])
 # reads.
 CHANGED = {
     "ui_language": "tr",
+    "ui_theme": "dracula",
     "language": "tr",
     "auto_paste": False,
     "paste_shortcut": "ctrl+shift+v",

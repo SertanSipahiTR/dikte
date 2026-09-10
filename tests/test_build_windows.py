@@ -162,6 +162,14 @@ class TheVersionResource(unittest.TestCase):
         self.assertTrue(placed.exists())
         self.assertIn("GNU", placed.read_text(encoding="utf-8")[:400])
 
+    def test_the_theme_icons_travel_with_the_build(self):
+        """The theme stylesheet names the icons by path; a build without
+        them paints checkboxes and combos without their marks."""
+        spec = (SOURCE_DIR / "dikte.spec").read_text(encoding="utf-8")
+        self.assertIn('icons" / "*.svg"', spec)
+        icons = list((SOURCE_DIR / "icons").glob("*.svg"))
+        self.assertTrue(icons, "no icons beside the modules")
+
 
 class TheSetupProgram(unittest.TestCase):
     """What the Inno Setup script promises, read rather than compiled."""
