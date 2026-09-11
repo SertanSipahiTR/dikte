@@ -159,10 +159,19 @@ class Pipeline(QObject):
                 self._current = job[0]
             try:
                 self._work(*job)
-            except Exception:    # noqa: BLE001 - one job's failure, not the queue's
+            except Exception as exc:    # noqa: BLE001 - one job's failure, not the queue's
                 # The thread going down with a job left the queue marked busy,
-                # and every run after it waited for good without a word.
+                # and every run after it waited for good without a word. The
+                # job is answered like any failed run - unanswered, it kept
+                # the machine busy and handed the next run's text to its
+                # waiter - and its recording kept, being the only copy.
                 traceback.print_exc()
+                message = t("Unexpected error: {error}", error=exc)
+                try:
+                    message = self._failure(message, job[0], False)
+                except Exception:    # noqa: BLE001
+                    traceback.print_exc()
+                self.failed.emit(message)
             finally:
                 self._current = None
 

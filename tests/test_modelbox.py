@@ -211,6 +211,40 @@ class ThePublisherLists(DikteTest):
         self.assertNotIn("A-q4.gguf", names)
         self.assertIn("404", box.status.text())
 
+    def test_a_failed_list_does_not_choose_for_its_publisher(self):
+        """The refill after a failed list picks a row from what is on this
+        disk: no choice made in that publisher. When its list comes after
+        all, its own recommendation is what is chosen."""
+        lists = {"a/repo": [item("A-q4.gguf", 400 * MB), item("A-q8.gguf", 800 * MB)],
+                 "b/repo": [item("B-q4.gguf", 300 * MB)]}
+        self.patch_attr(ggml, "total_memory", lambda: 32 * ggml.GB)
+        on_disk = ggml.llm_model_path("A-q8.gguf")
+        on_disk.parent.mkdir(parents=True, exist_ok=True)
+        on_disk.write_bytes(b"x" * 64)
+        box = self.llm_box(lambda repo: lists[repo], list(lists))
+        box.load("A-q8.gguf", "a/repo")
+        box._fill_models(lists["a/repo"])
+        box.repo.blockSignals(True)
+        box.repo.setCurrentText("b/repo")
+        box.repo.blockSignals(False)
+        box._on_listed([("models", [], "b/repo")], "HTTP 503")
+        box._on_listed([("models", lists["b/repo"], "b/repo")], "")
+        self.assertEqual(box.selected(), "B-q4.gguf")
+
+    def test_a_model_set_by_hand_reads_as_ready(self):
+        """A path of one's own in the configuration is ready where the
+        path says, as the servers read it: not "not downloaded", with a
+        Download that does nothing."""
+        own = self.path("shared", "gemma-own.gguf")
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_bytes(b"x" * 64)
+        box = self.llm_box(lambda repo: [], ["a/repo"])
+        box.load(str(own), "a/repo")
+        self.assertEqual(box.selected(), str(own))
+        self.assertFalse(box.download_button.isEnabled())
+        self.assertFalse(box.delete_button.isEnabled())
+        self.assertIn(t("Ready: {name}.", name=str(own)), box.status.text())
+
     def test_a_list_that_could_not_be_fetched_says_why(self):
         """The reason a list failed was written and overwritten in the same
         breath by the line about the model: nobody saw the 404."""

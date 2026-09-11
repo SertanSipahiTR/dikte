@@ -788,6 +788,45 @@ class HistoryNotUtf8(DikteTest):
         cfg.trim_history(1)
         self.assertEqual([row["ts"] for row in cfg.read_history()], ["t-2"])
 
+    def test_a_trim_keeps_the_bytes_of_the_rows_it_keeps(self):
+        """A history saved back in ANSI keeps its letters through a trim: the
+        rows kept are written as they were read, not through a decoding
+        that put a replacement character over every one of them."""
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        rows = [b'{"text": "old", "ts": "t-0", "duration": 1.0}\n',
+                b'{"text": "g\xfczel", "ts": "t-1", "duration": 1.0}\n',
+                b'{"text": "\xe7ok", "ts": "t-2", "duration": 1.0}\n']
+        cfg.HISTORY_FILE.write_bytes(b"".join(rows))
+        cfg.trim_history(2)
+        self.assertEqual(cfg.HISTORY_FILE.read_bytes(), rows[1] + rows[2])
+
+    def test_a_delete_keeps_the_bytes_of_the_rows_it_keeps(self):
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        rows = [b'{"text": "go", "ts": "t-0", "duration": 1.0}\n',
+                b'{"text": "g\xfczel", "ts": "t-1", "duration": 1.0}\n']
+        cfg.HISTORY_FILE.write_bytes(b"".join(rows))
+        cfg.delete_history([{"text": "go", "ts": "t-0", "duration": 1.0}])
+        self.assertEqual(cfg.HISTORY_FILE.read_bytes(), rows[1])
+
+    def test_a_row_with_a_bad_byte_can_still_be_deleted(self):
+        self.write_bytes()
+        cfg.delete_history([cfg.read_history()[0]])
+        self.assertEqual([row["ts"] for row in cfg.read_history()], ["t-2"])
+
+
+class MeetingsNotUtf8(DikteTest):
+    """The meetings index saved back in another encoding: read with the
+    character replaced, rather than the read raising - the main window
+    reads it as the application starts."""
+
+    def test_it_is_read(self):
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.MEETINGS_FILE.write_bytes(
+            b'{"base": "20260911-120000", "title": "Toplant\xfd", '
+            b'"ts": "t", "duration": 1.0, "status": "done"}\n')
+        self.assertEqual([row["base"] for row in cfg.read_meetings()],
+                         ["20260911-120000"])
+
 
 class Meetings(DikteTest):
     def entry(self, base, **changes):

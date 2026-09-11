@@ -60,17 +60,18 @@ follows [Semantic Versioning](https://semver.org/).
 - A model's file name can no longer lead its download, or its deletion,
   out of the models directory - whatever slashes or drive letter it
   carries. A model path set in the configuration by hand is still read
-  as that path.
+  as that path, and the model box shows it as ready.
 - The startup sweep leaves every recording alone when the recovery ledger
   cannot be read, rather than taking it for empty - also for a month after
   a broken one was set aside (`recoveries.json.corrupt`); a ledger that is
   not valid UTF-8 counts as broken rather than stopping Dikte from
   starting, and a ledger whose lock-down is refused is still written.
-- A history file with a byte that is not valid UTF-8 - a torn letter, a
-  file saved back in another encoding - is read with that character
-  replaced, rather than keeping the main window, and with it Dikte, from
-  opening; a trim that fails no longer stops the dictations queued behind
-  it.
+- A history or meetings index with a byte that is not valid UTF-8 - a
+  torn letter, a file saved back in another encoding - is read with that
+  character replaced, rather than keeping the main window, and with it
+  Dikte, from opening; a trim or a delete writes the rows it keeps back
+  byte for byte. A run the pipeline could not finish is answered as a
+  failure, its recording kept, and the runs queued behind it go on.
 - The history is trimmed after the paste rather than before it: once it
   was full, every dictation waited for the rewrite before its words
   appeared.
@@ -95,6 +96,8 @@ follows [Semantic Versioning](https://semver.org/).
   program for a moment.
 - A start that waits for another one moving the old directories says so,
   rather than looking hung.
+- `dikte record --seconds N` refused because a dictation by key is going
+  no longer stops that dictation N seconds later.
 - The main window's history page no longer offers a "Keep at most" box it
   could not save; a write-up started from a minutes page is stopped at a
   quit with its transcript kept; the File mode reads "Dosya" in Turkish.

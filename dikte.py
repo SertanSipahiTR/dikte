@@ -702,7 +702,9 @@ class Dikte:
         else:
             self.start()
             seconds = float(request.get("seconds") or 0)
-            if seconds > 0 and runs.state == RECORDING:
+            # Only a recording this request started is timed: one already
+            # going by key refused the start, and is the user's to stop.
+            if seconds > 0 and before != RECORDING and runs.state == RECORDING:
                 run = runs.run_id
                 QTimer.singleShot(int(seconds * 1000), lambda: self._auto_stop(run))
         if "paste" in request and runs.state == before:

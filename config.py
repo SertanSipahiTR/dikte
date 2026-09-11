@@ -1063,7 +1063,9 @@ def read_history(limit=None):
 
 
 def _write_history(lines):
-    """Replace the file in one go, so a crash cannot leave it half written."""
+    """Replace the file in one go, so a crash cannot leave it half written.
+    `lines` are bytes, written as they are: a row nobody asked to change is
+    not put through a decoding on its way back."""
     make_private_dir(DATA_DIR)
     tmp = HISTORY_FILE.with_suffix(".jsonl.tmp")
     # The replacement carries its own permissions across, so the file that
@@ -1071,7 +1073,7 @@ def _write_history(lines):
     # stands in for - and while it is still empty, as with the config.
     tmp.touch()
     restrict_to_owner(tmp)
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(tmp, "wb") as fh:
         fh.writelines(lines)
     tmp.replace(HISTORY_FILE)
 
@@ -1081,8 +1083,11 @@ def trim_history(limit):
     """Drop the oldest entries once the file passes `limit` rows. 0 means keep all."""
     if not limit or limit < 0:
         return
+    # In bytes: the rows kept go back as they were, whatever encoding a hand
+    # saved them in, rather than with a replacement character over every
+    # letter a decoding could not read.
     try:
-        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as fh:
+        with open(HISTORY_FILE, "rb") as fh:
             lines = fh.readlines()
     except OSError:
         return
@@ -1102,8 +1107,23 @@ def delete_history(rows):
     doomed = {_row_key(row) for row in rows}
     if not doomed:
         return
-    kept = [json.dumps(row, ensure_ascii=False) + "\n"
-            for row in read_history() if _row_key(row) not in doomed]
+    try:
+        with open(HISTORY_FILE, "rb") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return
+    # Matched the way the list read them, kept the way they are: a row not
+    # asked to go goes back byte for byte, and a line that is not a row is
+    # not the delete's to take.
+    kept = []
+    for line in lines:
+        try:
+            row = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            kept.append(line)
+            continue
+        if _row_key(row) not in doomed:
+            kept.append(line)
     _write_history(kept)
 
 
@@ -1142,7 +1162,9 @@ def _base_is_a_name(base):
 def read_meetings():
     """Newest last."""
     try:
-        with open(MEETINGS_FILE, encoding="utf-8") as fh:
+        # The home reads this as the application starts: a title saved back
+        # in another encoding costs its letter, not the start.
+        with open(MEETINGS_FILE, encoding="utf-8", errors="replace") as fh:
             lines = fh.readlines()
     except OSError:
         return []

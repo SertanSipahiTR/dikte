@@ -286,6 +286,15 @@ class TheHome(DikteTest):
         window.refresh()
         self.assertTrue(window.latest_text.toPlainText())
 
+    def test_the_home_opens_on_a_meetings_index_that_is_not_utf8(self):
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.MEETINGS_FILE.write_bytes(
+            b'{"base": "20260911-120000", "title": "Toplant\xfd", '
+            b'"ts": "t", "duration": 1.0, "status": "done"}\n')
+        app, window = self.home()
+        window.show_mode("meeting")
+        self.assertEqual(window.minutes_tab.minutes_list.count(), 1)
+
     def test_the_tick_does_not_search_the_path_every_time(self):
         app, window = self.home()
         window.refresh()

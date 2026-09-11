@@ -5,6 +5,8 @@ twice: say whether the program is here, offer the models somebody publishes,
 fetch the chosen one, and stay usable while a gigabyte arrives.
 """
 
+import os
+import pathlib
 import threading
 
 from PyQt6.QtCore import Qt, pyqtSignal
@@ -219,9 +221,19 @@ class LocalModelBox(QGroupBox):
         if entry is not None:
             entry.setEnabled(False)
 
+    def _here(self, name):
+        """Whether the model is on this disk: among the downloaded ones by
+        its name, or - a path set in the configuration by hand - where the
+        path says, which is where the servers read it."""
+        if not name:
+            return False
+        if os.path.isabs(name):
+            return ggml.have_model(pathlib.Path(name))
+        return ggml.have_model(self._model_path(name))
+
     def _add_model(self, name, item, best):
         """One row: the file, what it weighs, and whether it is worth taking."""
-        here = ggml.have_model(self._model_path(name))
+        here = self._here(name)
         if here:
             marks = [t("downloaded")]
         elif item is None:
@@ -294,10 +306,14 @@ class LocalModelBox(QGroupBox):
         # that is chosen but not here: Save reads this box, and a row missing
         # here would quietly empty the setting rather than showing that the
         # model needs downloading again.
-        extras = [(t("Already on this machine"),
-                   [name for name in self._on_disk() if name not in listed])]
-        if wanted and wanted not in listed \
-                and not ggml.have_model(self._model_path(wanted)):
+        on_disk = [name for name in self._on_disk() if name not in listed]
+        if wanted and os.path.isabs(wanted) and wanted not in listed \
+                and self._here(wanted):
+            # A path set in the configuration by hand, on offer as it is:
+            # Save reads this box.
+            on_disk.append(wanted)
+        extras = [(t("Already on this machine"), on_disk)]
+        if wanted and wanted not in listed and not self._here(wanted):
             extras.append((t("Chosen, but not downloaded"), [wanted]))
         for heading, names in extras:
             if names and listed:
@@ -369,8 +385,17 @@ class LocalModelBox(QGroupBox):
             # What the publisher before offered is not this one's: the box
             # keeps what is on this disk and the choice made, the way
             # upstream empties it, and then says why the list could not be
-            # had - after the buttons, which write their own line.
+            # had - after the buttons, which write their own line. The row
+            # the refill lands on is picked from the disk, no choice made in
+            # this publisher: what the box remembers is put back as it was.
+            repo = self.repository()
+            chosen_in, remembered = self._chosen_in, self._chosen_for.get(repo)
             self._fill_models([])
+            self._chosen_in = chosen_in
+            if remembered is None:
+                self._chosen_for.pop(repo, None)
+            else:
+                self._chosen_for[repo] = remembered
             self.status.setText(error)
             return
         if kind == "repos":
@@ -490,8 +515,10 @@ class LocalModelBox(QGroupBox):
 
     def _refresh_buttons(self):
         name = self.selected()
-        here = bool(name) and ggml.have_model(self._model_path(name))
-        self.delete_button.setEnabled(here and not self._downloading)
+        here = self._here(name)
+        # A file set by hand elsewhere is the user's, not this box's to delete.
+        ours = here and not os.path.isabs(name)
+        self.delete_button.setEnabled(ours and not self._downloading)
         self.download_button.setText(t("Stop") if self._downloading else t("Download"))
         self.download_button.setEnabled(self._downloading or (bool(name) and not here))
         if self._downloading:

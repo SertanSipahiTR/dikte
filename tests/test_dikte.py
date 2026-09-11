@@ -2518,6 +2518,16 @@ class ARequestThatDoesNothing(DikteTest):
         app._ask_request({"paste": False}, lambda payload: None)
         self.assertNotIn(dikte.ASK, app.runs.paste_override)
 
+    def test_a_timed_start_that_was_refused_times_nothing(self):
+        """`record --seconds N` while a dictation by key is going: the start
+        is refused, and its timer used to stop the user's own recording N
+        seconds later."""
+        app = built(self.config())
+        app.start()                                    # by key
+        with mock.patch.object(dikte.QTimer, "singleShot") as timer:
+            app._dictation_request("start", {"seconds": 5}, lambda payload: None)
+        timer.assert_not_called()
+
     def test_a_request_that_stops_a_run_keeps_its_choice(self):
         app = built(self.config())
         app.start()

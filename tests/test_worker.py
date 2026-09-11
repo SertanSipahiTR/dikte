@@ -15,6 +15,8 @@ import time
 import unittest
 from unittest import mock
 
+from PyQt6.QtCore import Qt
+
 import api
 import assistant
 import config as cfg
@@ -943,6 +945,23 @@ class Queue(DikteTest):
             pipeline._thread.join(timeout=5)
         self.assertEqual(worked, ["one.wav", "two.wav"])
         self.assertFalse(pipeline._draining)
+
+    def test_a_job_that_raises_is_answered_as_a_failure(self):
+        """Unanswered, the run left the machine busy, and the next run's
+        text went to the waiter of the one that raised: every job the
+        queue takes ends in finished, failed or cancelled."""
+        pipeline = worker.Pipeline(self.config())
+        failures = []
+        # Heard on the worker's thread itself: the test runs no event loop
+        # for a queued signal to arrive through.
+        pipeline.failed.connect(failures.append, Qt.ConnectionType.DirectConnection)
+        with mock.patch.object(pipeline, "_work",
+                               side_effect=TypeError("a setting of the wrong type")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            pipeline.run("one.wav", 1.0)
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("a setting of the wrong type", failures[0])
 
     def test_a_cancel_does_not_reach_the_command_after_it(self):
         """The cancelled command's own thread can still be at its tail - its
