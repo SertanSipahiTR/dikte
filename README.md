@@ -28,7 +28,7 @@ sudo pacman -S --needed pipewire-audio wl-clipboard ydotool ffmpeg python-pyqt6
 systemctl --user enable --now ydotool     # needed for auto-paste
 
 ./install.sh                 # or:  ./install.sh "Meta+Space" "Meta+Shift+Space"
-dikte                        # the settings window opens on first run
+dikte                        # the main window opens; settings too, on first run
 ```
 
 On Ubuntu/GNOME X11, recording uses PulseAudio and clipboard/paste use the X11
@@ -86,15 +86,22 @@ to it.
 
 | What | How |
 | --- | --- |
-| Start / stop recording | `Ctrl+Space` (`Ctrl+J` on Windows), or click the tray icon |
+| Start / stop recording | `Ctrl+Space` (`Ctrl+J` on Windows), the window's microphone, or click the tray icon |
 | Discard the recording | `Ctrl+Alt+Space` (`Ctrl+Alt+J` on Windows), tray menu, or `dikte cancel` |
 | Pause and resume | a shortcut of your choosing under Settings → Shortcuts, tray menu, or `dikte pause` |
-| Speak a command to an agent | Tray menu → *Ask Claude*, or `dikte ask` |
-| Start / end a meeting | Tray menu → *Record a meeting*, or `dikte meeting` |
+| Speak a command to an agent | Tray menu → *Ask Claude*, the window's Assistant tab, or `dikte ask` |
+| Start / end a meeting | Tray menu → *Record a meeting*, the window's Meeting tab, or `dikte meeting` |
+| Read what was dictated | the window's *Latest text* card, or the History tab |
+| Pick a theme | Settings → General → Theme (the window and the indicator follow it) |
 | Settings | Tray menu → *Settings*, or `dikte settings` |
 | Reload after an update | Tray menu → *Restart*, or `dikte restart` |
 | Quit | Tray menu → *Quit*, or `dikte quit` |
-| Watch what it is doing | `dikte subscribe`, one JSON line per event |
+| Watch what it is doing | the window shows it; `dikte subscribe`, one JSON line per event |
+
+The main window opens with the application and is the face of it: the modes
+across the top (Dictation, File, Meeting, Assistant), a large microphone, and
+the last thing dictated in a card of its own. Closing it leaves Dikte in the
+tray; the tray's *Home window* entry brings it back.
 
 An indicator in the screen corner shows a red dot, a live waveform and the
 elapsed time, then the stage it is on. It never takes focus. The next dictation
@@ -184,8 +191,11 @@ running.
   file, optionally with `[mm:ss]` timestamps, chunked through ffmpeg when long,
   and saved as `.txt` or as `.srt` subtitles; their cleanup follows its own rules,
   written for subtitles, so the lines keep their place and nothing is shortened.
-- **History** of every dictation under Settings → History, with a size limit and
-  right-click to delete.
+- **History** of every dictation under Settings → History and in the main
+  window's card, with a size limit and right-click to delete.
+- **A theme of your own** for the windows and the indicator - Nord, Classic
+  dark, Classic light, Dracula, or the system's own look - and model lists
+  grouped by the model, with the one this machine can hold marked.
 - **Turkish and English interface**, following the system locale by default.
 
 ## The global shortcuts need one logout
@@ -201,6 +211,7 @@ needs your user in the `input` group: `sudo usermod -aG input $USER`.
 
 ```
 dikte.py          entry point, tray icon, the wiring around the runs
+home_ui.py        the main window: modes, the microphone, the latest text
 runstate.py       the three runs' states, the microphone's owner, who waits on what
 focus.py          the program behind the focused window, and the profile written for it
 cli.py            the command line: every verb, and what it answers with
@@ -219,6 +230,7 @@ worker.py         transcribe → clean up → clipboard → paste
 vad.py            deciding whether a recording holds speech at all
 filetranscribe.py file transcription: ffmpeg, chunking, timestamps
 overlay.py        the corner indicator
+theme.py          the palettes the windows and the indicator are painted in
 settings_ui.py    the settings window: the tabs together, one Save
 settings_*.py     one tab each: general, api, rules, agent, meeting, minutes, file, shortcuts, history, profiles
 modelbox.py       the box that lists, downloads and deletes a local model

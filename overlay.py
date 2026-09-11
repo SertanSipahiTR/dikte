@@ -29,7 +29,9 @@ THEM = QColor(110, 190, 255)   # the other side of a meeting
 
 ASK = QColor(150, 140, 255)    # recording a command rather than a dictation
 
-LIVE = ("recording", "asking", "meeting")# The module's own colours as one dictionary, so a themed indicator and a
+LIVE = ("recording", "asking", "meeting")
+
+# The module's own colours as one dictionary, so a themed indicator and a
 # system one paint through the same names.
 OWN_COLORS = {"base": BG, "border": BORDER, "text": TEXT, "muted": MUTED,
               "accent": BUSY, "rec": REC, "ok": OK, "err": ERR, "warn": WARN,

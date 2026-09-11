@@ -14,16 +14,18 @@ follows [Semantic Versioning](https://semver.org/).
   dictation where the words land in a card beneath it rather than being
   pasted into whatever was focused, the shortcut, the model and cleanup
   line, the last command's reply, and the file, minutes and history tabs
-  carried whole from the settings window. Closing it puts it away; the
-  application lives in the tray. Ported from upstream's v2 home onto this
-  line's own contracts (PORTS.md).
+  carried whole from the settings window. The card carries History, Copy
+  and Open text. Closing it puts it away, and the tray's *Home window*
+  entry brings it back; the application lives in the tray. Ported from
+  upstream's v2 home onto this line's own contracts (PORTS.md).
 - Themes (Settings → General → Theme): Nord, Classic dark, Classic light
   and Dracula - the palettes upstream's v2 line paints its interface with,
   ported over (PORTS.md says what came and what changed) - beside the
   system's own look, which stays the default. A palette paints the
   settings window as it opens and the moment it is saved, paints the home
   window and the corner indicator's box, waveform and clock, and the
-  checkbox marks, the combo arrows and the spin buttons come with it.
+  checkbox marks, the combo arrows and the spin buttons come with it;
+  going back to the system look puts the platform's own palette back.
 - The local model lists, shaped by the machine (also ported, PORTS.md):
   the whisper models arrive grouped by the model they are a quantisation
   of rather than interleaved by size, the row this machine should take
@@ -32,6 +34,11 @@ follows [Semantic Versioning](https://semver.org/).
   memory says that too - a rule of thumb to read past, not a lock. The
   cleanup publishers line up with the ones that fit first, and a choice
   made in one publisher's list no longer follows the box into another's.
+
+### Fixed
+- A model list fetched in the background no longer reports into a model
+  box the settings window has left behind; the fetch is given up quietly
+  instead of raising inside a thread nobody is reading.
 
 ## [1.4.0] — 2026-09-09
 

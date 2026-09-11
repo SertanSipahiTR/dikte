@@ -448,12 +448,13 @@ class HomeWindow(QWidget):
         if self._theme_name != self.conf["ui_theme"]:
             self._theme_name = self.conf["ui_theme"]
             if self._theme_name == theme.SYSTEM:
-                # The system look: the platform paints the window, so both
-                # the stylesheet and the palette a palette left behind are
-                # put back - labels in near-white on the native light grey
-                # is what forgetting the palette looked like.
-                self.setPalette(self._native_palette)
+                # The system look: the platform paints the window. The
+                # stylesheet goes back first - a setPalette answered by a
+                # stylesheet re-polish would be clobbered by it, and the
+                # window would keep the theme the user just left - and then
+                # the platform's own palette is put back over it.
                 self.setStyleSheet(_SYSTEM_SHEET)
+                self.setPalette(self._native_palette)
             else:
                 theme.apply(self, self._theme_name)
             self._retune_icons()
@@ -499,6 +500,11 @@ class HomeWindow(QWidget):
     def refresh(self, *_):
         app, conf = self.controller, self.conf
         self._apply_theme()
+        # The card is the window's promise - the words are here when the
+        # run lands - and runs end out of band: from a shortcut, a tray
+        # click, the hands-free stop. The tick reads the history, and a
+        # card whose row has not changed costs one dict-compare.
+        self.refresh_results()
         ready = conf.transcribe_ready()
         recording = app.runs.state == RECORDING
         busy = app.runs.state == BUSY

@@ -30,6 +30,11 @@ from settings_shortcuts import ShortcutsTab
 class SettingsWindow(QDialog):
     applied = pyqtSignal()
 
+    # The tabs by name, in the order they are added: what a caller that
+    # means a tab by name is held to, here and in the home window.
+    TAB_NAMES = ("general", "api", "rules", "profiles", "agent", "meeting",
+                 "minutes", "file", "shortcuts", "history")
+
     def __init__(self, conf, meetings=None, parent=None):
         super().__init__(parent)
         self.conf = conf
@@ -78,11 +83,8 @@ class SettingsWindow(QDialog):
         tabs.addTab(self.history, t("History"))
         # Where a caller that means a tab by name - the home window's gear
         # and deep links - lands. The add order above is the truth; this
-        # names it.
-        self.tab_index = {"general": 0, "api": self.api_tab_index, "rules": 2,
-                          "profiles": 3, "agent": 4, "meeting": 5,
-                          "minutes": 6, "file": 7, "shortcuts": 8,
-                          "history": 9}
+        # names it, against TAB_NAMES which holds the order.
+        self.tab_index = dict(zip(self.TAB_NAMES, range(self.tabs.count())))
 
         # The minutes follow the cleanup provider, and the one OpenRouter
         # list serves both boxes that offer its models.

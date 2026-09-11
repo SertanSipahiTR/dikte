@@ -104,6 +104,7 @@ TR = {
     "Resume the recording": "Kayda devam et",
     "Dikte: paused": "Dikte: duraklatıldı",
     "Settings…": "Ayarlar…",
+    "Home window": "Ana pencere",
     "Restart": "Yeniden başlat",
     "Quit": "Çık",
     "Dikte: ready": "Dikte: hazır",

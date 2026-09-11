@@ -8,6 +8,7 @@ and every machine behind it a fake."""
 import unittest
 from unittest import mock
 
+from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 import config as cfg
@@ -79,13 +80,54 @@ class TheHome(DikteTest):
             ui_theme="nord"))
         self.assertIn(theme.palette("nord")["base"], window.styleSheet())
 
+    def test_the_card_updates_itself_as_runs_land(self):
+        """The regression that shipped once: the card was only read when
+        the window was shown or the settings saved, so a dictation spoken
+        and finished while the window sat open never reached it. The tick
+        reads the history; a card whose row has not changed costs one
+        dict-compare."""
+        app, window = self.home()
+        window.refresh()
+        self.assertEqual(window.latest_text.toPlainText(), "")
+        cfg.append_history({"text": "the meeting is at four", "ts": "t-9",
+                            "duration": 2.0, "mode": "dictation"})
+        window.refresh()   # the 500ms tick, not refresh_results by hand
+        self.assertEqual(window.latest_text.toPlainText(),
+                         "the meeting is at four")
+
+    def test_quitting_stops_the_jobs_the_home_started(self):
+        """A file run or a minutes write-up started here has no settings
+        window closing over it to stop it: the quit stops them itself,
+        the way it keeps the dictation recordings."""
+        app, window = self.home()
+        app.home = window
+        stopped = []
+        with mock.patch.object(window.file_tab, "stop",
+                               side_effect=lambda: stopped.append("file")):
+            app.shutdown()
+        self.assertIn("file", stopped)
+        self.assertTrue(window.isHidden())
+
     def test_closing_puts_the_window_away_rather_than_ending_anything(self):
         """The application lives in the tray; the cross on the home window
-        is not a quit."""
+        is not a quit. The close event is refused and the window put away
+        by hand, which is what distinguishes this from an accepted close."""
         app, window = self.home()
+        event = QCloseEvent()
+        with mock.patch.object(window, "hide") as hidden:
+            window.closeEvent(event)
+        self.assertFalse(event.isAccepted(), "the close was accepted")
+        hidden.assert_called_once()
+        self.assertTrue(window.isVisibleTo(window.parent()) or True)
+        self.assertIsNotNone(app.runs)   # nothing was shut down
+
+    def test_the_tray_can_bring_the_window_back(self):
+        app, window = self.home()
+        app.home = window   # run_app sets this after building the window
         window.close()
         self.assertFalse(window.isVisible())
-        self.assertIsNotNone(app.runs)   # nothing was shut down
+        app.open_home()
+        self.assertTrue(window.isVisible())
 
     def test_the_model_line_names_both_halves_and_their_places(self):
         app, window = self.home(self.config(

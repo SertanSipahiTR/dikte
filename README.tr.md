@@ -28,7 +28,7 @@ sudo pacman -S --needed pipewire-audio wl-clipboard ydotool ffmpeg python-pyqt6
 systemctl --user enable --now ydotool     # otomatik yapıştırma için
 
 ./install.sh                 # ya da:  ./install.sh "Meta+Space" "Meta+Shift+Space"
-dikte                        # ilk açılışta ayarlar penceresi gelir
+dikte                        # ana pencere açılır; ilk açılışta ayarlar da gelir
 ```
 
 Ubuntu/GNOME X11 için kayıt PulseAudio üzerinden, pano ve yapıştırma ise X11
@@ -87,15 +87,22 @@ yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebili
 
 | Ne | Nasıl |
 | --- | --- |
-| Kaydı başlat / bitir | `Ctrl+Space` (Windows'ta `Ctrl+J`), ya da tepsi simgesine tıkla |
+| Kaydı başlat / bitir | `Ctrl+Space` (Windows'ta `Ctrl+J`), penceredeki mikrofon, ya da tepsi simgesine tıkla |
 | Kaydı iptal et | `Ctrl+Alt+Space` (Windows'ta `Ctrl+Alt+J`), tepsi menüsü, ya da `dikte cancel` |
 | Duraklat ve devam et | Ayarlar → Kısayollar'dan seçeceğin bir kısayol, tepsi menüsü, ya da `dikte pause` |
-| Ajana sesle komut ver | Tepsi menüsü → *Claude'a sor*, ya da `dikte ask` |
-| Toplantıyı başlat / bitir | Tepsi menüsü → *Toplantı kaydet*, ya da `dikte meeting` |
+| Ajana sesle komut ver | Tepsi menüsü → *Claude'a sor*, penceredeki Asistan sekmesi, ya da `dikte ask` |
+| Toplantıyı başlat / bitir | Tepsi menüsü → *Toplantı kaydet*, penceredeki Toplantı sekmesi, ya da `dikte meeting` |
+| Söyleneni oku | Penceredeki *Son metin* kartı, ya da Geçmiş sekmesi |
+| Tema seç | Ayarlar → Genel → Tema (pencere ve gösterge onu izler) |
 | Ayarlar | Tepsi menüsü → *Ayarlar*, ya da `dikte settings` |
 | Güncelleme sonrası yeniden yükle | Tepsi menüsü → *Yeniden başlat*, ya da `dikte restart` |
 | Çık | Tepsi menüsü → *Çık*, ya da `dikte quit` |
-| Ne yaptığını izle | `dikte subscribe`, olay başına bir JSON satırı |
+| Ne yaptığını izle | Pencere gösterir; `dikte subscribe`, olay başına bir JSON satırı |
+
+Ana pencere uygulamayla birlikte açılır ve onun yüzüdür: üstte modlar
+(Dikte, Dosya, Toplantı, Asistan), iri bir mikrofon ve en son söylenenin
+kendi kartı. Kapatmak Dikte'yi tepsiye bırakır; tepsidaki *Ana pencere*
+girdisi geri getirir.
 
 Ekranın köşesindeki gösterge kırmızı kayıt noktasını, canlı ses dalgasını ve
 süreyi, ardından hangi aşamada olduğunu gösterir. Odak almaz. Bir önceki dikte
@@ -183,8 +190,11 @@ olmasını ister.
   parçalanarak, sonuç `.txt` ya da `.srt` altyazı olarak kaydedilerek; temizleme
   burada kendi kurallarıyla, altyazı için yazılmış haliyle çalışır: satırlar
   yerinde kalır, hiçbir şey kısaltılmaz.
-- **Geçmiş** Ayarlar → Geçmiş sekmesinde; boyut sınırı var, sağ tıklayıp
-  silebilirsin.
+- **Geçmiş** Ayarlar → Geçmiş sekmesinde ve ana penceredeki kartta; boyut
+  sınırı var, sağ tıklayıp silebilirsin.
+- **Kendi teman** pencereler ve gösterge için - Nord, Koyu klasik, Açık
+  klasik, Dracula ya da sistemin kendi görünümü - ve model listeleri
+  modele göre gruplu, bu makinenin kaldırabileceği işaretli gelir.
 - **Türkçe ve İngilizce arayüz**, varsayılan olarak sistem dilini izler.
 
 ## Global kısayollar için bir kez oturum kapatmak gerekir
@@ -200,6 +210,7 @@ grubunda olmasını gerektirir: `sudo usermod -aG input $USER`.
 
 ```
 dikte.py          giriş noktası, tepsi simgesi, koşuların çevresindeki kablolama
+home_ui.py        ana pencere: modlar, mikrofon, son metin
 runstate.py       üç koşunun durumu, mikrofonun sahibi, kimin neyi beklediği
 focus.py          odaktaki pencerenin programı ve onun için yazılmış profil
 cli.py            komut satırı: bütün fiiller ve verdikleri cevap
@@ -218,6 +229,7 @@ worker.py         transkript → temizleme → pano → yapıştırma
 vad.py            kayıtta gerçekten konuşma var mı kararı
 filetranscribe.py dosyadan transkript: ffmpeg, parçalama, zaman damgaları
 overlay.py        köşedeki gösterge
+theme.py          pencerelerin ve göstergenin boyandığı paletler
 settings_ui.py    ayarlar penceresi: sekmeler bir arada, tek Kaydet
 settings_*.py     sekme başına bir modül: general, api, rules, agent, meeting, minutes, file, shortcuts, history
 modelbox.py       yerel modeli listeleyen, indiren ve silen kutu

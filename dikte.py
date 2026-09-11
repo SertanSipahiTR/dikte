@@ -402,6 +402,10 @@ class Dikte:
         self.unload_action.triggered.connect(self.unload_models)
         self.menu.addAction(self.unload_action)
 
+        self.home_action = QAction(t("Home window"), self.menu)
+        self.home_action.triggered.connect(self.open_home)
+        self.menu.addAction(self.home_action)
+
         self.settings_action = QAction(t("Settings…"), self.menu)
         self.settings_action.triggered.connect(self.open_settings)
         self.menu.addAction(self.settings_action)
@@ -1463,13 +1467,24 @@ class Dikte:
 
     # ---- settings ---------------------------------------------------------
 
+    def open_home(self):
+        """Bring the main window back after its cross put it away. The tray
+        is where it lives on from: without this, closing it was the last
+        anyone saw of it until a restart."""
+        if self.home is not None:
+            self.home.show()
+            self.home.raise_()
+            self.home.activateWindow()
+
     def open_settings(self, tab=None):
         # Signals hand their checked bool to this method - a menu action's
         # triggered, a button's clicked - and a False tab is not a tab. The
         # regression this guards was the settings never opening from the
         # tray or the home window's gear, with a KeyError nobody saw but
-        # the log.
-        if not isinstance(tab, str):
+        # the log. The membership check is the same guard completed: a
+        # string that names no tab would die the same death.
+        if not (isinstance(tab, str)
+                and tab in SettingsWindow.TAB_NAMES):
             tab = None
         if self.settings_window is None:
             self.settings_window = SettingsWindow(self.conf, self.meetings)
@@ -1810,11 +1825,9 @@ def run_app(args):
     serve(server, dikte.handle, dikte.bus)
     app.aboutToQuit.connect(dikte.shutdown)
 
-    # No key for the chosen transcription provider means nothing can work yet,
-    # so the settings window is the only useful thing to open.
-    # A transcription provider that cannot run yet, whether that is a missing
-    # API key or a model nobody has downloaded, means nothing can work, so the
-    # settings window is the only useful thing to open.
+    # A transcription provider that cannot run yet - a missing API key, a
+    # model nobody has downloaded - means nothing can work, so the settings
+    # window is the only useful thing to open.
     if command == "settings" or not dikte.conf.transcribe_ready():
         dikte.open_settings()
     elif command == "toggle":
