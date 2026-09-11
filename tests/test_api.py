@@ -18,6 +18,7 @@ import re
 import threading
 import time
 import unittest
+import urllib.request
 from unittest import mock
 
 import api
@@ -821,6 +822,85 @@ class ModelLists(DikteTest):
         with self.assertRaises(api.ApiError) as caught:
             api.openai_models("", api.GROQ_URL, "Groq")
         self.assertIn("Groq", str(caught.exception))
+
+
+# The real one, taken before any test puts the network out of reach.
+_REAL_URLOPEN = urllib.request.urlopen
+
+
+class RedirectsKeepThePolicy(DikteTest):
+    """An address the plaintext policy admits - a proxy of one's own on the
+    loopback, a provider that has always answered - can answer with a
+    redirect to one it would refuse, and urllib follows it with every
+    header it was given, the key among them. The policy is put to the
+    address a redirect names before it is followed."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch_attr(urllib.request, "urlopen", _REAL_URLOPEN)
+        self.caught = []
+        caught = self.caught
+
+        class Catcher(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                caught.append((self.command, dict(self.headers)))
+                body = b'{"data": [], "choices": []}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+
+        # Anywhere but the loopback's own address is off this machine to the
+        # policy, and this one can be served from inside a test.
+        self.catcher = http.server.ThreadingHTTPServer(("127.0.0.2", 0), Catcher)
+        target = f"http://127.0.0.2:{self.catcher.server_address[1]}"
+
+        class Bouncer(http.server.BaseHTTPRequestHandler):
+            def answer(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                self.send_response(302)
+                self.send_header("Location", target + self.path)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+
+        self.bouncer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bouncer)
+        for server in (self.catcher, self.bouncer):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{self.bouncer.server_address[1]}"
+
+    def test_a_list_request_is_not_followed_to_plaintext_elsewhere(self):
+        with self.assertRaises(api.ApiError):
+            api._get_json(self.base + "/v1/models",
+                          {"Authorization": "Bearer sk-secret"})
+        self.assertEqual(self.caught, [])
+
+    def test_a_post_is_not_followed_either(self):
+        with self.assertRaises(api.ApiError):
+            api._request(self.base + "/v1/chat/completions", b"{}",
+                         {"Authorization": "Bearer sk-secret"})
+        self.assertEqual(self.caught, [])
+
+    def test_nor_one_that_can_be_stopped(self):
+        with self.assertRaises(api.ApiError):
+            api._request(self.base + "/v1/chat/completions", b"{}",
+                         {"Authorization": "Bearer sk-secret"},
+                         aborter=api.Aborter())
+        self.assertEqual(self.caught, [])
 
 
 if __name__ == "__main__":

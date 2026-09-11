@@ -34,6 +34,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -830,9 +831,13 @@ def llm_repos(refresh=False):
         # are still worth showing, and whatever is wrong with the network will
         # say so where it matters, when a download is asked for.
         found = []
+    # The suggestions in the order this machine is shown them, the ones that
+    # fit first: the list fetched as the box opens used to put them back in
+    # the order they are written in.
+    order = suggested_llm()
     if not found:
-        return list(SUGGESTED_LLM)
-    first = [r for r in SUGGESTED_LLM if r in found]
+        return list(order)
+    first = [r for r in order if r in found]
     return first + [r for r in found if r not in first]
 
 
@@ -855,12 +860,22 @@ def llm_quants(repo, refresh=False):
     return sorted(out, key=lambda f: f.size)
 
 
+def _file_name(name):
+    """A model's name as the file it is kept under here: its last part,
+    whichever slash divides it. The name is its publisher's to choose, and
+    the list can be one a user typed in; a folder or a ".." in it would put
+    the download, and a later delete, somewhere else. A name that is
+    nothing but a climb names no file."""
+    last = re.split(r"[\\/]", str(name))[-1]
+    return "" if last in (".", "..") else last
+
+
 def whisper_model_path(name):
-    return MODELS_DIR / "whisper" / name
+    return MODELS_DIR / "whisper" / _file_name(name)
 
 
 def llm_model_path(name):
-    return MODELS_DIR / "llm" / name.rsplit("/", 1)[-1]
+    return MODELS_DIR / "llm" / _file_name(name)
 
 
 def have_model(path):

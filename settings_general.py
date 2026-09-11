@@ -35,9 +35,11 @@ class GeneralTab(Tab):
         self.ui_theme = QComboBox()
         for name, label in theme.CHOICES:
             self.ui_theme.addItem(t(label), name)
-        self.ui_theme.setToolTip(
-            t("The settings window is painted in it as it opens.")
-        )
+        self.ui_theme.setToolTip(t(
+            "The settings window, the main window and the recording "
+            "indicator are painted in it; the system look is the "
+            "platform's own."
+        ))
         form.addRow(t("Theme"), self.ui_theme)
 
         self.mic = QComboBox()

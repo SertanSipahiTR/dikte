@@ -89,6 +89,52 @@ class Chain(DikteTest):
 
     # ---- the ordinary run -------------------------------------------------
 
+    def test_the_history_is_trimmed_after_the_paste_not_before(self):
+        """A trim rewrites the history file and locks it down anew - a
+        fraction of a second on Windows - and once the history is full it
+        is paid on every dictation. Before the paste, it was a wait between
+        the stop and the words appearing."""
+        self.conf["cleanup_enabled"] = False
+        order = []
+        pipeline = worker.Pipeline(self.conf)
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", return_value="book it"), \
+                mock.patch.object(paste, "copy"), \
+                mock.patch.object(paste, "copy_bytes"), \
+                mock.patch.object(paste, "read_clipboard", return_value=None), \
+                mock.patch.object(paste, "press",
+                                  side_effect=lambda *a, **k: order.append("paste")), \
+                mock.patch.object(cfg, "trim_history",
+                                  side_effect=lambda *a, **k: order.append("trim")), \
+                mock.patch.object(worker.time, "sleep", lambda seconds: None):
+            pipeline._work(self.wav, 2.0, self.rms, False)
+        self.assertEqual(order, ["paste", "trim"])
+
+    def test_a_run_whose_words_are_in_the_history_is_not_handed_back(self):
+        """Once the text is in the history the recording is no longer the
+        only copy of it: a quit in the middle of the paste has nothing of
+        this run to keep."""
+        self.conf["cleanup_enabled"] = False
+        pipeline = worker.Pipeline(self.conf)
+        pressing, go_on = threading.Event(), threading.Event()
+
+        def press(*args, **kwargs):
+            pressing.set()
+            go_on.wait(5)
+
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", return_value="book it"), \
+                mock.patch.object(paste, "copy"), \
+                mock.patch.object(paste, "copy_bytes"), \
+                mock.patch.object(paste, "read_clipboard", return_value=None), \
+                mock.patch.object(paste, "press", side_effect=press), \
+                mock.patch.object(worker.time, "sleep", lambda seconds: None):
+            pipeline.run(self.wav, 2.0, self.rms)
+            self.assertTrue(pressing.wait(5))
+            self.assertEqual(pipeline.unfinished(), [])
+            go_on.set()
+            pipeline._thread.join(timeout=5)
+
     def test_a_dictation_is_transcribed_cleaned_copied_and_pasted(self):
         run = self.run_chain()
         self.assertEqual(run["failures"], [])
@@ -790,6 +836,51 @@ class Queue(DikteTest):
             pipeline.run("second.wav", 1.0)
             pipeline._thread.join(timeout=5)
         self.assertEqual(worked, ["first.wav", "second.wav"])
+
+
+    def test_what_is_left_unfinished_is_handed_back_and_not_started(self):
+        """A quit takes the recordings the pipeline will not finish now: the
+        one being worked on and every one waiting its turn, out of the
+        queue, so none is started after they have been kept."""
+        pipeline = worker.Pipeline(self.config())
+        gate, started, worked = threading.Event(), threading.Event(), []
+
+        def work(wav_path, *args, **kwargs):
+            worked.append(wav_path)
+            started.set()
+            gate.wait(5)
+
+        with mock.patch.object(pipeline, "_work", side_effect=work):
+            pipeline.run("one.wav", 1.0)
+            self.assertTrue(started.wait(5))
+            pipeline.run("two.wav", 1.0)
+            self.assertEqual(pipeline.unfinished(), ["one.wav", "two.wav"])
+            gate.set()
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(worked, ["one.wav"])
+
+    def test_a_cancel_does_not_reach_the_command_after_it(self):
+        """The cancelled command's own thread can still be at its tail - its
+        recording being kept, a slow lock-down - when the next command is
+        delivered: that one runs under a flag of its own, not the last
+        one's."""
+        pipeline = worker.Pipeline(self.config())
+        gate, started, seen = threading.Event(), threading.Event(), []
+
+        def work(wav_path, *args, **kwargs):
+            if wav_path == "one.wav":
+                started.set()
+                gate.wait(5)
+            seen.append((wav_path, pipeline._stop.is_set()))
+
+        with mock.patch.object(pipeline, "_work", side_effect=work):
+            pipeline.run("one.wav", 1.0, ask=True)
+            self.assertTrue(started.wait(5))
+            pipeline.cancel()
+            pipeline.run("two.wav", 1.0, ask=True)
+            gate.set()
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(seen, [("one.wav", True), ("two.wav", False)])
 
 
 class Busy(DikteTest):

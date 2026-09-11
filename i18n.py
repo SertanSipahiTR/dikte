@@ -280,8 +280,10 @@ TR = {
     "System default": "Sistem varsayılanı",
     "Classic dark": "Koyu klasik",
     "Classic light": "Açık klasik",
-    "The settings window is painted in it as it opens.":
-        "Ayarlar penceresi açılırken bu paletle boyanır.",
+    "The settings window, the main window and the recording indicator are "
+    "painted in it; the system look is the platform's own.":
+        "Ayarlar penceresi, ana pencere ve kayıt göstergesi bu paletle "
+        "boyanır; sistem görünümü platformun kendisidir.",
     "Recommended for this machine": "Bu makine için önerilen",
     "Everything this publisher offers": "Bu yayıncının sunduğu her şey",
     "{bits}-bit": "{bits}-bit",
@@ -546,6 +548,7 @@ TR = {
         "Temizleme modeline verilen sistem talimatı. Ne kadar müdahale edeceğini "
         "burada belirlersin.",
     "Dictation": "Dikte",
+    "File": "Dosya",
     "Used instead when an audio or video file is cleaned up. It is written for "
     "subtitles: lines stay where they are, nothing is shortened, and misheard "
     "words are repaired from the context.":

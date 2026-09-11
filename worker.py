@@ -106,7 +106,14 @@ class Pipeline(QObject):
         super().__init__(parent)
         self.conf = conf
         self._thread = None
+        # The running job's own flag - every job gets one as it is
+        # delivered, so the cancel of one command cannot reach the next -
+        # and the flag of the job delivered last, which is what a cancel is
+        # for whether or not its turn has come.
         self._stop = threading.Event()
+        self._latest_stop = self._stop
+        # The recording being worked on, until its words are in the history.
+        self._current = None
         # Recordings waiting their turn, and whether a thread is working them
         # off. The flag rather than the thread's own liveness, because a
         # thread stays alive for a moment after deciding it is done, and a
@@ -130,13 +137,15 @@ class Pipeline(QObject):
         dropped: the next dictation can be spoken while the last one is
         still being cleaned up, and each one is finished, pasted and
         reported in the order it was spoken."""
+        stop = threading.Event()
         with self._jobs_lock:
+            # Its own cancel flag rides at the end of the job.
             self._jobs.append((wav_path, duration, list(rms_values), ask, paste,
-                               profile, text))
+                               profile, text, stop))
+            self._latest_stop = stop
             if self._draining:
                 return
             self._draining = True
-        self._stop.clear()
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
 
@@ -146,8 +155,12 @@ class Pipeline(QObject):
                 if not self._jobs:
                     self._draining = False
                     return
-                job = self._jobs.popleft()
-            self._work(*job)
+                *job, self._stop = self._jobs.popleft()
+                self._current = job[0]
+            try:
+                self._work(*job)
+            finally:
+                self._current = None
 
     def cancel(self):
         """Give up on a job already under way.
@@ -155,8 +168,26 @@ class Pipeline(QObject):
         Only the Claude call can honour this, and it is the only one long enough
         to be worth interrupting: a transcription is over in seconds, a command
         that went looking through the web is not.
+
+        The job under way and the one delivered last, which are one and the
+        same unless the last was delivered while the one before it was
+        still finishing: the command a user sees working is the one called
+        off.
         """
-        self._stop.set()
+        with self._jobs_lock:
+            self._stop.set()
+            self._latest_stop.set()
+
+    def unfinished(self):
+        """The recordings this pipeline holds and will not finish now that
+        the application is going: the one being worked on, until its words
+        reached the history, and every one waiting its turn - taken out of
+        the queue, so none of them is started after it has been kept."""
+        with self._jobs_lock:
+            waiting = [job[0] for job in self._jobs]
+            self._jobs.clear()
+            current = self._current
+        return ([current] if current else []) + waiting
 
     def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
               profile=None, text=None):
@@ -289,11 +320,10 @@ class Pipeline(QObject):
                 "raw": raw,
                 "text": text,
             })
-            try:
-                cfg.trim_history(conf["history_limit"])
-            except OSError as exc:
-                print(f"dikte: could not trim the history: {exc}", file=sys.stderr)
             recorded = True
+            # The words are in the history: the recording is no longer the
+            # only copy of them, and a quit has nothing of this run to keep.
+            self._current = None
 
             with _paste_lock:
                 previous = paste.read_clipboard() if conf["restore_clipboard"] else None
@@ -318,7 +348,18 @@ class Pipeline(QObject):
             self.failed.emit(self._failure(
                 t("Unexpected error: {error}", error=exc), wav_path, recorded))
         finally:
+            if recorded:
+                # After the paste rather than before it: a trim rewrites the
+                # history and locks it down anew, a fraction of a second on
+                # Windows paid on every dictation once the history is full.
+                self._trim()
             self._discard(wav_path)
+
+    def _trim(self):
+        try:
+            cfg.trim_history(self.conf["history_limit"])
+        except OSError as exc:
+            print(f"dikte: could not trim the history: {exc}", file=sys.stderr)
 
     def _failure(self, message, wav_path, recorded):
         """The failure, and where the recording went when it is the only

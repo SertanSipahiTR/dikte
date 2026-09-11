@@ -15,6 +15,7 @@ can stand on the other one. migrate() moves what an earlier Dikte left in the
 old places, once, before anything is read.
 """
 
+import contextlib
 import os
 import pathlib
 import shutil
@@ -80,6 +81,63 @@ def _remove(path):
             pass
 
 
+# How long a start waits for another one moving into the same directory
+# before it leaves the move to that one this time. The first start after an
+# upgrade can be copying gigabytes with no window yet to show for it; a
+# second click in that time waits the copy out rather than touching it.
+MOVE_WAIT = 600
+
+
+def _lock(handle):
+    """Take the lock on an open file without waiting: whether it was taken."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(handle):
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+@contextlib.contextmanager
+def _one_mover(new):
+    """Hold the lock every start takes before moving into `new`: True once
+    held, False when another start held it past MOVE_WAIT. The system lets
+    go of it for a holder that dies. The file stays: taken away under a
+    waiter, a third start would lock a new one beside it."""
+    handle = open(new / ".moving.lock", "a+b")
+    try:
+        deadline = time.monotonic() + MOVE_WAIT
+        held = _lock(handle)
+        while not held and time.monotonic() < deadline:
+            time.sleep(0.1)
+            held = _lock(handle)
+        try:
+            yield held
+        finally:
+            if held:
+                _unlock(handle)
+    finally:
+        handle.close()
+
+
 def _move_into(old, new):
     """Everything in `old` into `new`, entry by entry. Whether all of it went.
 
@@ -103,6 +161,22 @@ def _move_into(old, new):
         # same answer as one that never had anything to move.
         return True
     new.mkdir(parents=True, exist_ok=True)
+    # One mover at a time: a second start sweeping the ".moving" of a first
+    # one still copying took it for a leftover, and the first then adopted
+    # what was left of it and deleted the originals.
+    with _one_mover(new) as held:
+        if not held:
+            print(f"dikte: another start is moving {old} to {new}; left to it",
+                  file=sys.stderr)
+            return False
+        # The other one may have finished the move while this one waited.
+        if not old.is_dir():
+            return True
+        return _move_entries(old, new)
+
+
+def _move_entries(old, new):
+    """The body of _move_into, under its lock."""
     # A copy cut short leaves a ".moving" behind; adopting it would run on
     # half a file, so the leftovers of the last attempt go before anything
     # is copied again.
@@ -157,7 +231,7 @@ def sweep_temp(older_than=24 * 3600, root=None):
     # they are.
     import config as cfg
 
-    spared = cfg.read_recoveries()
+    spared = cfg.sweep_spares()
     root = pathlib.Path(root) if root is not None else pathlib.Path(tempfile.gettempdir())
     now = time.time()
     try:
@@ -170,8 +244,13 @@ def sweep_temp(older_than=24 * 3600, root=None):
         # what was said, and no age makes it the sweep's to take.
         if path.name.startswith("dikte-kept-"):
             continue
+        # A ledger that cannot be read says nothing about which recordings
+        # a user was told about: every one of them stays this time, and
+        # only the rest of the leftovers go.
+        if spared is None and path.suffix.lower() == ".wav":
+            continue
         try:
-            if str(path.resolve()) in spared:
+            if spared and str(path.resolve()) in spared:
                 continue
             if now - path.stat().st_mtime <= older_than:
                 continue

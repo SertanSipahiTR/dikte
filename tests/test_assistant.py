@@ -14,10 +14,12 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
 
+import api
 import assistant
 import cleanup
 import config as cfg
@@ -1018,6 +1020,38 @@ class AskOpenRouter(DikteTest):
             assistant.ask("move it to Friday", conf)
         sent = json.loads(calls[0].data.decode("utf-8"))["messages"]
         self.assertEqual(len(sent), 4)   # system, the two stored, the new one
+
+    def test_a_stop_asked_for_while_the_answer_came_answers_nothing(self):
+        """A cancel pressed while OpenRouter was answering: the answer that
+        comes back anyway is not the user's any more - not pasted, and not
+        kept as the conversation's next turn."""
+        conf = self.config(assistant_provider="openrouter",
+                           openrouter_api_key="sk-or-test")
+        with fake_urlopen({"choices": [{"message": {"content": "Sent."}}]}):
+            with self.assertRaises(assistant.Cancelled):
+                assistant.ask("email finance", conf, should_stop=lambda: True)
+        self.assertEqual(assistant.read_messages("openrouter", 1800), [])
+
+    def test_a_stop_is_answered_at_once_not_when_the_request_is(self):
+        conf = self.config(assistant_provider="openrouter",
+                           openrouter_api_key="sk-or-test")
+        stop = threading.Event()
+
+        def chat(*args, aborter=None, **kwargs):
+            deadline = time.monotonic() + 2
+            while (aborter is None or not aborter.aborted) \
+                    and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if aborter is not None and aborter.aborted:
+                raise api.Aborted
+            return "Sent."
+
+        threading.Timer(0.1, stop.set).start()
+        started = time.monotonic()
+        with mock.patch.object(api, "chat", side_effect=chat):
+            with self.assertRaises(assistant.Cancelled):
+                assistant.ask("email finance", conf, should_stop=stop.is_set)
+        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_an_api_failure_reads_as_an_assistant_failure(self):
         conf = self.config(assistant_provider="openrouter")

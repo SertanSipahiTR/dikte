@@ -124,8 +124,9 @@ running.
 - **Speech to text runs on this machine by default.** On whisper.cpp, nothing
   installed beforehand: the settings window fetches the program and the model,
   verifies the sha256 and refuses a download published without one, then keeps
-  a server alive while you dictate. The graphics card is reached through CUDA,
-  ROCm or Vulkan where the build allows. Cleanup, though, defaults to
+  a server alive while you dictate. The build it downloads runs on the
+  processor; a whisper.cpp of your own built for CUDA, ROCm or Vulkan
+  reaches the graphics card. Cleanup, though, defaults to
   OpenRouter: the transcript text leaves the machine when its key is set. On
   llama.cpp here, fetched and verified the same way, there is no key, no
   account and nothing leaving the machine.

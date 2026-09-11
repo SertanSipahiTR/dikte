@@ -14,6 +14,7 @@ from unittest import mock
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPalette
 from PyQt6.QtWidgets import QApplication, QMessageBox, QTabWidget
 
 import assistant
@@ -268,6 +269,26 @@ class Settings(DikteTest):
             window.general.ui_theme.findData("system"))
         window._save()
         self.assertEqual(window.styleSheet(), "")
+
+    def test_going_back_to_the_system_look_puts_the_platform_palette_back(self):
+        """Stylesheet and palette are put back in that order, or the
+        stylesheet's re-polish clobbers the palette just restored: the
+        window kept the navy of the theme the user had just left, its
+        labels black on it. The home was mended for this; this window was
+        not."""
+        conf = cfg.Config()
+        window = self.window(conf)
+        before = window.palette().color(QPalette.ColorRole.Window).name()
+        window.general.ui_theme.setCurrentIndex(
+            window.general.ui_theme.findData("nord"))
+        window._save()
+        self.assertNotEqual(
+            window.palette().color(QPalette.ColorRole.Window).name(), before)
+        window.general.ui_theme.setCurrentIndex(
+            window.general.ui_theme.findData("system"))
+        window._save()
+        self.assertEqual(
+            window.palette().color(QPalette.ColorRole.Window).name(), before)
 
     def test_remembering_the_file_choices_keeps_a_change_made_outside(self):
         """The Audio file tab saves its two switches without the Save button,

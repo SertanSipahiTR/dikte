@@ -126,8 +126,12 @@ class SettingsWindow(QDialog):
         when the choice is the system look."""
         name = self.conf["ui_theme"]
         if name == theme.SYSTEM:
-            self.setPalette(self._native_palette)
+            # The stylesheet goes first and the platform's palette over it:
+            # a stylesheet removed re-polishes the window, and removed after
+            # the palette came back it clobbered it - the window kept the
+            # theme the user had just left, its labels black on it.
             self.setStyleSheet("")
+            self.setPalette(self._native_palette)
         else:
             theme.apply(self, name)
 

@@ -38,7 +38,8 @@ result to Inno Setup with `dikte.iss`. Without `--setup` it stops at
 
 ## First run
 
-1. The tray icon appears and the Settings window opens.
+1. The tray icon appears and the main window opens; on a first run, with
+   nothing able to transcribe yet, the Settings window opens beside it.
 2. Under **API and models**, download a local whisper model (the whisper.cpp
    Windows build is fetched for you) or enter a key for one of the hosted
    providers.

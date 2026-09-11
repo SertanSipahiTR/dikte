@@ -4,6 +4,7 @@ what an earlier Dikte left in the old places on Windows gets to the new ones.
 
 import contextlib
 import io
+import threading
 import os
 import pathlib
 import shutil
@@ -69,6 +70,20 @@ class Directories(unittest.TestCase):
         self.assertEqual(paths.CACHE_DIR, paths.cache_dir())
 
 
+class TheTestSandbox(unittest.TestCase):
+    """Every directory the application resolves at import is the test
+    package's throwaway one. On Windows those come from APPDATA and
+    LOCALAPPDATA rather than the XDG variables, and a test that skipped
+    its own sandbox wrote the recovery ledger of the machine it ran on."""
+
+    def test_the_directories_read_at_import_are_the_sandboxes(self):
+        import tests
+        for path in (paths.CONFIG_DIR, paths.DATA_DIR, paths.CACHE_DIR,
+                     cfg.RECOVERIES_FILE, cfg.HISTORY_FILE):
+            with self.subTest(path=str(path)):
+                self.assertTrue(str(path).startswith(tests._SANDBOX), path)
+
+
 class SweepingTemp(DikteTest):
     """What a crash left in the temp directory: a recording that never
     reached its cleaning up, a meeting's working directory. Every temp file
@@ -76,6 +91,9 @@ class SweepingTemp(DikteTest):
     day goes, so a running hand's own files are never taken."""
 
     def setUp(self):
+        # The sandbox first: the sweep reads the recovery ledger, and these
+        # tests write it.
+        super().setUp()
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-paths-"))
         self.addCleanup(shutil.rmtree, self.root, True)
         self.day = 24 * 3600
@@ -123,6 +141,32 @@ class SweepingTemp(DikteTest):
         paths.sweep_temp(older_than=self.day, root=self.root)
         self.assertTrue(fresh.exists())
 
+    def test_a_ledger_that_cannot_be_read_spares_the_recordings(self):
+        """Held by a scanner, or not a file at all: a ledger that cannot be
+        read says nothing about which recordings a user was told about, and
+        taking that for "none" deleted them. The recordings stay; the rest
+        of the leftovers still go."""
+        wav = self.stale("dikte-advertised.wav")
+        working = self.stale("dikte-meeting-abcd", directory=True)
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.RECOVERIES_FILE.mkdir()
+        paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertTrue(wav.exists())
+        self.assertFalse(working.exists())
+
+    def test_a_ledger_that_could_not_be_parsed_spares_the_recordings(self):
+        """Unparseable is not empty: the broken ledger is set aside, and
+        while it is, the recordings it may have named are not guessed at -
+        on this start or the next."""
+        wav = self.stale("dikte-advertised.wav")
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.RECOVERIES_FILE.write_bytes(bytes(64))
+        with contextlib.redirect_stderr(io.StringIO()):
+            paths.sweep_temp(older_than=self.day, root=self.root)
+            self.assertTrue(wav.exists())
+            paths.sweep_temp(older_than=self.day, root=self.root)
+        self.assertTrue(wav.exists())
+
     def test_another_program_s_files_are_not_touched(self):
         """The prefix is what makes a file Dikte's to take: without it, the
         temp directory is not Dikte's to clean."""
@@ -155,6 +199,49 @@ class Migrating(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x", encoding="utf-8")
         return path
+
+    def test_a_second_mover_leaves_the_first_ones_copy_alone(self):
+        """Two launches of the first start after an upgrade - a second click
+        while the first is still copying gigabytes with no window to show
+        for it: the second swept the first one's half-made copy as a
+        leftover, and the first then adopted what was left of it and
+        deleted the originals. One mover at a time; the other waits, and
+        gives up rather than touching anything."""
+        old, new = self.root / "old", self.root / "new"
+        (old / "meetings").mkdir(parents=True)
+        for number in (1, 2, 3):
+            (old / "meetings" / f"0{number}.wav").write_bytes(b"x" * 64)
+        inside, go_on, first, results = (threading.Event(), threading.Event(),
+                                         {}, {})
+        real = paths._copy_into
+
+        def copy_then_hold(source, staged):
+            real(source, staged)
+            if threading.current_thread() is first.get("thread"):
+                inside.set()
+                go_on.wait(10)
+
+        def launch_a():
+            first["thread"] = threading.current_thread()
+            results["a"] = paths._move_into(old, new)
+
+        staged = new / "meetings.moving"
+        with mock.patch.object(paths, "_copy_into", copy_then_hold), \
+                mock.patch.object(paths, "MOVE_WAIT", 0.3, create=True), \
+                contextlib.redirect_stderr(io.StringIO()):
+            launch = threading.Thread(target=launch_a)
+            launch.start()
+            self.assertTrue(inside.wait(10))
+            self.assertTrue(staged.is_dir())
+            results["b"] = paths._move_into(old, new)
+            still_there = staged.is_dir()
+            go_on.set()
+            launch.join(10)
+        self.assertTrue(still_there, "the second launch swept the first one's copy")
+        self.assertFalse(results["b"])
+        self.assertTrue(results["a"])
+        self.assertEqual(sorted(p.name for p in (new / "meetings").iterdir()),
+                         ["01.wav", "02.wav", "03.wav"])
 
     def test_what_an_earlier_dikte_left_is_moved_once(self):
         self.old(".config", "dikte", "config.json")

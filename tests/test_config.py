@@ -6,7 +6,9 @@ setting stored under its Turkish name, a prompt that used to be copied into the
 config and now shadows the default.
 """
 
+import contextlib
 import getpass
+import io
 import json
 import os
 import pathlib
@@ -962,6 +964,17 @@ class Recoveries(DikteTest):
         to anybody (found in review)."""
         self.write_config({"ui_theme": "midnight"})
         self.assertEqual(cfg.Config().data["ui_theme"], "system")
+
+    def test_a_refused_lock_down_still_records_the_path(self):
+        """The ledger can be the one thing between a failure and the sweep:
+        a lock-down that is refused is said, and the path is recorded
+        anyway, rather than the whole entry going unwritten."""
+        with mock.patch.object(cfg, "restrict_to_owner",
+                               side_effect=OSError("icacls refused")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            cfg.add_recovery(str(self.path("told.wav")))
+        self.assertEqual(cfg.read_recoveries(),
+                         {str(pathlib.Path(self.path("told.wav")).resolve())})
 
     def test_pruning_takes_only_what_is_gone(self):
         gone = self.path("gone.wav")

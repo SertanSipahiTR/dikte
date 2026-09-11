@@ -132,6 +132,13 @@ class RunState:
         taken = (self.ask_state != IDLE if owner == ASK
                  else self.state == RECORDING)
         if taken or self.recording or self.recorder_owner:
+            # A choice not to paste belongs to a run, and a refused start
+            # has none: left standing, it rode on the next start that took,
+            # and that run's words stayed off the window they were meant
+            # for. The owner's own recording in progress keeps its choice:
+            # it may be that recording's, made at its start or its stop.
+            if self.state_of(owner) != RECORDING:
+                self.paste_override.pop(owner, None)
             return False
         self.recorder_owner = owner
         self.run_id += 1

@@ -47,8 +47,15 @@ def fake_parts(**real):
     """The machines a Dikte is wired to, each a Mock unless a real one is
     given. A Mock recorder takes every start; a test that wants a refusal
     says so on its start()."""
-    return dikte.Parts(**{name: real.get(name, mock.Mock())
-                          for name in dikte.Parts._fields})
+    parts = {name: real.get(name, mock.Mock()) for name in dikte.Parts._fields}
+    # What quit asks of them: a fake pipeline holds no unfinished runs and a
+    # fake recorder no recording it wrote unheard.
+    for name in ("pipeline", "ask_pipeline"):
+        if name not in real:
+            parts[name].unfinished.return_value = []
+    if "recorder" not in real:
+        parts["recorder"].take_landed.return_value = None
+    return dikte.Parts(**parts)
 
 
 def built(conf, **real):
@@ -1214,6 +1221,9 @@ class RunningWithoutAConsole(DikteTest):
         with mock.patch.object(dikte.sys, "stderr", None), \
                 mock.patch.object(dikte.sys, "stdout", None):
             dikte.log_when_windowed()
+            # Closed at the end, or the open log keeps the sandbox from
+            # being removed on Windows.
+            self.addCleanup(dikte.sys.stderr.close)
             print("dikte: something went wrong", file=dikte.sys.stderr)
             dikte.sys.stderr.flush()
         log = cfg.DATA_DIR / "dikte.log"
@@ -2047,6 +2057,110 @@ class QuittingWhileTheStopFinishes(DikteTest):
         self.addCleanup(os.unlink, results[0][0])
         self.assertTrue(os.path.exists(results[0][0]))
         self.assertTrue(app.runs.quitting)
+
+    def test_the_wav_that_landed_unheard_is_kept_and_named(self):
+        """Nobody takes the file off the recorder's hands once the loop its
+        announcement was queued for is gone: waiting it out put it on disk
+        under a scratch name, and the startup sweep took it a day later.
+        The quit keeps it, the way it keeps a live run's."""
+        app, proc, results = self.mid_stop()
+        app.runs.recorder_owner = dikte.DICTATION
+        threading.Timer(0.2, proc.released.set).start()
+        with mock.patch.object(dikte.ggml, "stop_all"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            app.shutdown()
+        app.pipeline.keep_recording.assert_called_once()
+        landed = app.pipeline.keep_recording.call_args.args[0]
+        self.addCleanup(lambda: os.path.exists(landed) and os.unlink(landed))
+        self.assertTrue(os.path.exists(landed))
+
+    def test_a_recording_in_progress_is_stopped_and_kept(self):
+        """Quit, a restart or the end of the session in the middle of a
+        dictation: what was said so far is a recording like any other, and
+        it is kept and named rather than thrown away."""
+        from tests.test_audio import SlowToLeaveProcess
+        proc = SlowToLeaveProcess(tone(1.0))
+        recorder = audio.Recorder()
+        self.patch_attr(audio, "recording_command",
+                        lambda target="": ["a-recorder"])
+        with mock.patch.object(subprocess, "Popen", return_value=proc):
+            recorder.start()
+        recorder._thread.join(timeout=5)
+        app = built(self.config(), recorder=recorder)
+        self.assertTrue(app.runs.try_start(dikte.DICTATION, lambda: True))
+        threading.Timer(0.2, proc.released.set).start()
+        with mock.patch.object(dikte.ggml, "stop_all"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            app.shutdown()
+        app.pipeline.keep_recording.assert_called_once()
+        landed = app.pipeline.keep_recording.call_args.args[0]
+        self.addCleanup(lambda: os.path.exists(landed) and os.unlink(landed))
+        self.assertTrue(os.path.exists(landed))
+
+
+class AStopHeardAfterTheQuit(DikteTest):
+    """A stop's announcement can still arrive once the quit has run - a
+    restart keeps the loop turning a moment longer. Nothing is started past
+    the quit; a recording the quit did not keep is kept, and one it already
+    moved is not named twice."""
+
+    def test_it_starts_nothing_and_is_kept(self):
+        app = built(self.config())
+        app.start()
+        app.stop()
+        app.runs.quitting = True
+        wav = self.path("late.wav")
+        wav.write_bytes(b"late")
+        with contextlib.redirect_stderr(io.StringIO()):
+            app._on_recorded(str(wav), 1.0, [0.1])
+        app.pipeline.run.assert_not_called()
+        app.pipeline.keep_recording.assert_called_once_with(str(wav))
+
+    def test_one_the_quit_already_moved_is_not_kept_again(self):
+        app = built(self.config())
+        app.start()
+        app.stop()
+        app.runs.quitting = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            app._on_recorded(str(self.path("moved-already.wav")), 1.0, [0.1])
+        app.pipeline.run.assert_not_called()
+        app.pipeline.keep_recording.assert_not_called()
+
+
+class QuittingWithDictationsInThePipeline(DikteTest):
+    """A dictation handed to the pipeline is the pipeline's until its words
+    reach the history. A quit in that time - seconds after speaking, or with
+    dictations queued behind a slow cleanup - used to leave its recording
+    in the temp directory, named to nobody, for the sweep to take a day
+    later."""
+
+    def test_what_the_pipeline_had_not_finished_is_kept_and_named(self):
+        conf = self.config()
+        pipeline = worker.Pipeline(conf)
+        gate, started = threading.Event(), threading.Event()
+
+        def work(*args, **kwargs):
+            started.set()
+            gate.wait(5)
+
+        pipeline._work = work
+        first = self.path("first.wav")
+        second = self.path("second.wav")
+        first.write_bytes(b"one")
+        second.write_bytes(b"two")
+        pipeline.run(str(first), 1.0)
+        self.assertTrue(started.wait(5))
+        pipeline.run(str(second), 1.0)
+        app = built(conf, pipeline=pipeline)
+        heard = io.StringIO()
+        with mock.patch.object(dikte.ggml, "stop_all"), \
+                contextlib.redirect_stderr(heard):
+            app.shutdown()
+        gate.set()
+        pipeline._thread.join(timeout=5)
+        kept = sorted(p.read_bytes() for p in cfg.RECORDINGS_DIR.glob("*.wav"))
+        self.assertEqual(kept, [b"one", b"two"])
+        self.assertEqual(heard.getvalue().count("the recording is kept"), 2)
 
 
 class ReadingTheSocket(unittest.TestCase):

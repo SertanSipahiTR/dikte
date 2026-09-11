@@ -39,6 +39,48 @@ follows [Semantic Versioning](https://semver.org/).
 - A model list fetched in the background no longer reports into a model
   box the settings window has left behind; the fetch is given up quietly
   instead of raising inside a thread nobody is reading.
+- Dikte starts again when cleanup runs on Claude Code, Codex or
+  Antigravity: the main window's model line formatted a name it was never
+  handed, and took the start down with it.
+- A quit, a restart or the end of the session keeps every recording it
+  cannot finish, and says where each one is: the dictation being worked
+  on and every one queued behind it, one whose file had only just landed,
+  and the one being recorded. They used to be left in the temp directory
+  for the startup sweep to delete a day later, or thrown away.
+- Two starts at once during the first start after an upgrade no longer
+  lose meeting recordings: one moves the old directories while the other
+  waits for it.
+- Stopping an OpenRouter command stops it at once, and an answer arriving
+  afterwards is neither pasted nor kept as the conversation's next turn. A
+  cancelled command no longer reaches the next one, delivered while its
+  thread was still finishing.
+- A redirect is held to the rule a configured address is: a key never
+  follows one to a plaintext address off this machine.
+- A model's file name can no longer lead its download, or its deletion,
+  out of the models directory.
+- The startup sweep leaves every recording alone when the recovery ledger
+  cannot be read, rather than taking it for empty - also while a broken
+  one set aside (`recoveries.json.corrupt`) stands in the data directory;
+  and a ledger whose lock-down is refused is still written.
+- The history is trimmed after the paste rather than before it: once it
+  was full, every dictation waited for the rewrite before its words
+  appeared.
+- The main window reads the history only when it has changed, and looks
+  for the agent's CLI on PATH twice a minute rather than twice a second.
+- Going back to the system look restores the settings window's own
+  palette too, not only the main window's.
+- A start that is refused - the command button clicked while the
+  microphone is still finishing the last stop, or a terminal's
+  `--no-paste` - no longer leaves the next run unpasted.
+- The model lists: a list that lands late for a publisher no longer
+  chosen is dropped; browsing to another publisher and back keeps the
+  model chosen there; a list that could not be fetched says why; the
+  publishers that fit this machine stay first once the list is fetched.
+- The main window's history page no longer offers a "Keep at most" box it
+  could not save; a write-up started from a minutes page is stopped at a
+  quit with its transcript kept; the File mode reads "Dosya" in Turkish.
+- The tests no longer write the data directories of the Windows machine
+  they run on: the temp-sweep tests had been writing its recovery ledger.
 
 ## [1.4.0] — 2026-09-09
 
@@ -137,7 +179,7 @@ one was parted from, so that no two builds of Dikte answer to the same number.
   agent's audit line records the model name without surrounding spaces;
   and a Save refused for an unparseable shortcut, with more than one box
   unparseable, names the first in the Shortcuts tab's order.
-- The settings window is nine modules, one per tab, each answering for the
+- The settings window is ten modules, one per tab, each answering for the
   settings it shows; the window itself is what reads them together and
   what a Save merges. The tabs look and save exactly as they did.
 - The Windows build answers to its version where Windows reads it - the

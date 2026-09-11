@@ -670,15 +670,39 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
         on_stage(t("Thinking…"))
     history = read_messages("openrouter", conf["assistant_session_minutes"] * 60)
     messages = history + [{"role": "user", "content": prompt}]
-    try:
-        answer = api.chat(
-            messages, conf.openrouter_key(), conf["assistant_openrouter_model"],
-            conf.assistant_prompt(), reasoning=conf["assistant_reasoning"],
-            base_url=conf["openrouter_base_url"],
-            timeout=conf["assistant_timeout"],
-        )
-    except api.ApiError as exc:
-        raise AssistantError(str(exc)) from exc
+    # The request runs on a thread of its own so that a Stop is answered at
+    # once rather than when OpenRouter is: cut loose, the request runs out
+    # on that thread, and what it brings back is nobody's - not pasted, not
+    # kept as the conversation's next turn.
+    result = {}
+    finished = threading.Event()
+
+    def request():
+        try:
+            result["answer"] = api.chat(
+                messages, conf.openrouter_key(), conf["assistant_openrouter_model"],
+                conf.assistant_prompt(), reasoning=conf["assistant_reasoning"],
+                base_url=conf["openrouter_base_url"],
+                timeout=conf["assistant_timeout"],
+            )
+        except Exception as exc:     # noqa: BLE001 - carried back below
+            result["error"] = exc
+        finally:
+            finished.set()
+
+    threading.Thread(target=request, daemon=True).start()
+    stopped = should_stop if should_stop is not None else (lambda: False)
+    while not finished.wait(0.1):
+        if stopped():
+            raise Cancelled()
+    if stopped():
+        raise Cancelled()
+    if "error" in result:
+        error = result["error"]
+        if isinstance(error, api.ApiError):
+            raise AssistantError(str(error)) from error
+        raise error
+    answer = result["answer"]
     write_session("openrouter",
                   messages=messages + [{"role": "assistant", "content": answer}])
     return answer, ""

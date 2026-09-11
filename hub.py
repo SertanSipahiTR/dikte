@@ -60,6 +60,33 @@ def plaintext_off_machine(url):
     host = (urllib.parse.urlsplit(text).hostname or "").strip("[]").lower()
     return host not in ("127.0.0.1", "localhost", "::1")
 
+
+class PolicedRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib's redirects, with the plaintext policy put to the address a
+    redirect names before it is followed. urllib sends a redirected request
+    on with every header it was given, the key among them: an address the
+    policy admits - a proxy of one's own on the loopback, a provider that
+    has always answered - could otherwise hand the key on to one it
+    refuses."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if plaintext_off_machine(newurl):
+            try:
+                fp.close()
+            except (AttributeError, OSError):
+                pass
+            raise urllib.error.URLError(t(
+                "The address {url} speaks plaintext: the API key and the audio "
+                "would travel unencrypted. Set an https address in Settings.",
+                url=newurl))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# Every request this program makes goes through urlopen, whose opener this
+# is, or through an opener api builds with the handler above: the policy
+# holds for a redirect wherever one arrives.
+urllib.request.install_opener(urllib.request.build_opener(PolicedRedirects))
+
 # `sha256` is empty for the few files neither side stores in LFS; those are the
 # small ones, and a checksum is only worth having where there is something to
 # check.

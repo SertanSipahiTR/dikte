@@ -90,7 +90,7 @@ yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebili
 | Kaydı başlat / bitir | `Ctrl+Space` (Windows'ta `Ctrl+J`), penceredeki mikrofon, ya da tepsi simgesine tıkla |
 | Kaydı iptal et | `Ctrl+Alt+Space` (Windows'ta `Ctrl+Alt+J`), tepsi menüsü, ya da `dikte cancel` |
 | Duraklat ve devam et | Ayarlar → Kısayollar'dan seçeceğin bir kısayol, tepsi menüsü, ya da `dikte pause` |
-| Ajana sesle komut ver | Tepsi menüsü → *Claude'a sor*, penceredeki Asistan sekmesi, ya da `dikte ask` |
+| Ajana sesle komut ver | Tepsi menüsü → *Claude'a sor*, penceredeki Ajan sekmesi, ya da `dikte ask` |
 | Toplantıyı başlat / bitir | Tepsi menüsü → *Toplantı kaydet*, penceredeki Toplantı sekmesi, ya da `dikte meeting` |
 | Söyleneni oku | Penceredeki *Son metin* kartı, ya da Geçmiş sekmesi |
 | Tema seç | Ayarlar → Genel → Tema (pencere ve gösterge onu izler) |
@@ -100,7 +100,7 @@ yapıştırılır; modelin yanındaki kutudan düşünme seviyesini de seçebili
 | Ne yaptığını izle | Pencere gösterir; `dikte subscribe`, olay başına bir JSON satırı |
 
 Ana pencere uygulamayla birlikte açılır ve onun yüzüdür: üstte modlar
-(Dikte, Dosya, Toplantı, Asistan), iri bir mikrofon ve en son söylenenin
+(Dikte, Dosya, Toplantı, Ajan), iri bir mikrofon ve en son söylenenin
 kendi kartı. Kapatmak Dikte'yi tepsiye bırakır; tepsidaki *Ana pencere*
 girdisi geri getirir.
 
@@ -125,8 +125,9 @@ olmasını ister.
 - **Sesi yazıya çevirme varsayılan olarak bu makinede çalışır.** whisper.cpp
   üzerinde; önceden kurman gerekmez: ayarlar penceresi programı ve modeli
   indirir, sha256'sını doğrular, checksum'suz yayınlanmış bir indirmeyi
-  reddeder, sen dikte ettikçe sunucuyu ayakta tutar. Derleme destekliyorsa
-  ekran kartına CUDA, ROCm ya da Vulkan üzerinden ulaşılır. Temizleme ise
+  reddeder, sen dikte ettikçe sunucuyu ayakta tutar. İndirdiği derleme
+  işlemcide çalışır; CUDA, ROCm ya da Vulkan için derlenmiş kendi
+  whisper.cpp'n ekran kartına ulaşır. Temizleme ise
   varsayılan olarak OpenRouter'dadır: anahtar girilmişse transkript metni
   makineden çıkar. Temizlemeyi llama.cpp üzerinde çalıştırmak, işi makinede
   tutan seçenektir; indirme ve doğrulama aynı şekilde çalışır, anahtar yok,

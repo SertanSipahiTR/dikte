@@ -137,6 +137,27 @@ class StartingARun(unittest.TestCase):
         self.assertNotEqual(runs.run_id, first)
 
 
+    def test_a_refused_start_leaves_no_paste_choice_behind(self):
+        """A choice not to paste belongs to a run, and a refused start has
+        none: left standing, it rode on the next run that did start - the
+        command spoken next from the shortcut stayed off the window it was
+        meant for. The home's button and a terminal's --no-paste both set it
+        before asking."""
+        runs = RunState()
+        runs.try_start(DICTATION, lambda: True)
+        runs.stop(DICTATION)            # its audio still on the way
+        runs.paste_override[ASK] = False
+        self.assertFalse(runs.try_start(ASK, lambda: True))
+        self.assertNotIn(ASK, runs.paste_override)
+
+    def test_a_refused_start_keeps_the_choice_of_the_recording_in_progress(self):
+        runs = RunState()
+        runs.paste_override[DICTATION] = False
+        self.assertTrue(runs.try_start(DICTATION, lambda: True))
+        self.assertFalse(runs.try_start(DICTATION, lambda: True))
+        self.assertIs(runs.paste_override.get(DICTATION), False)
+
+
 class StoppingAndEnding(unittest.TestCase):
 
     def test_a_stop_moves_to_busy_and_keeps_the_owner(self):

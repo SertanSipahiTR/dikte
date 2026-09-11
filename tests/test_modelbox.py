@@ -3,6 +3,8 @@ from upstream's v2 (PORTS.md) - what a heading is and is not, which row
 carries the recommendation, and what the row of a model too big for this
 machine says about itself."""
 
+import threading
+import time
 import unittest
 
 from PyQt6.QtWidgets import QApplication
@@ -20,6 +22,14 @@ MB = 1024 * 1024
 
 def item(name, size):
     return hub.Item(name, "", size, "")
+
+
+def pump(seconds=0.5):
+    """Let the lists fetched on threads land, through the event queue."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        _app.processEvents()
+        time.sleep(0.01)
 
 
 class TheGroupedList(DikteTest):
@@ -128,6 +138,74 @@ class TheGroupedList(DikteTest):
         box._fill_models_from_current()
         box._fill_models_from_current()
         self.assertEqual(box.model.count(), rows)
+
+
+class ThePublisherLists(DikteTest):
+    """What a publisher's list does to the box when it lands."""
+
+    def llm_box(self, quants, repos):
+        self.patch_attr(ggml, "llm_repos", lambda: list(repos))
+        box = modelbox.LocalModelBox(
+            ggml.LLAMA, t("Cleanup model"), quants, ggml.llm_model_path,
+            repos=lambda: list(repos))
+        self.addCleanup(box.hide)
+        return box
+
+    def test_a_late_list_for_a_publisher_left_behind_is_not_shown(self):
+        """Publisher A asked for, B chosen before A answered: A's files
+        appeared under B, the saved B model showed as chosen but missing,
+        and its Download did nothing. A list answers for the publisher it
+        was asked for, and one no longer chosen is dropped."""
+        release_a = threading.Event()
+        lists = {"a/repo": [item("A-q4.gguf", 400 * MB)],
+                 "b/repo": [item("B-q4.gguf", 300 * MB)]}
+
+        def quants(repo):
+            if repo == "a/repo":
+                release_a.wait(5)
+            return lists[repo]
+
+        box = self.llm_box(quants, list(lists))
+        box.load("", "a/repo")
+        box.show()                          # the list for a/repo goes out, held
+        box.repo.setCurrentText("b/repo")   # another publisher is chosen
+        pump()
+        release_a.set()                     # and a/repo answers late
+        pump()
+        self.assertEqual(box.repository(), "b/repo")
+        names = [box.model.itemData(row) for row in range(box.model.count())]
+        self.assertNotIn("A-q4.gguf", names)
+        self.assertEqual(box.selected(), "B-q4.gguf")
+
+    def test_coming_back_to_a_publisher_brings_back_its_choice(self):
+        """Browsing to another publisher and back replaced a downloaded,
+        saved model with the recommended one that was not downloaded -
+        and a Save then broke the cleanup that had worked."""
+        lists = {"a/repo": [item("A-q4.gguf", 400 * MB), item("A-q8.gguf", 800 * MB)],
+                 "b/repo": [item("B-q4.gguf", 300 * MB)]}
+        self.patch_attr(ggml, "total_memory", lambda: 32 * ggml.GB)
+        box = self.llm_box(lambda repo: lists[repo], list(lists))
+        box.load("A-q8.gguf", "a/repo")
+        box._fill_models(lists["a/repo"])
+        self.assertEqual(box.selected(), "A-q8.gguf")
+        for repo in ("b/repo", "a/repo"):
+            box.repo.blockSignals(True)
+            box.repo.setCurrentText(repo)
+            box.repo.blockSignals(False)
+            box._fill_models(lists[repo])
+        self.assertEqual(box.selected(), "A-q8.gguf")
+
+    def test_a_list_that_could_not_be_fetched_says_why(self):
+        """The reason a list failed was written and overwritten in the same
+        breath by the line about the model: nobody saw the 404."""
+        def quants(repo):
+            raise ggml.LocalError("Hugging Face answered HTTP 404.")
+
+        box = self.llm_box(quants, ["a/repo"])
+        box.load("", "a/repo")
+        box.show()
+        pump()
+        self.assertIn("404", box.status.text())
 
 
 if __name__ == "__main__":

@@ -3,13 +3,15 @@ v2 home (PORTS.md) onto this line's own contracts.
 
 Upstream's home reaches into its settings window for the file, minutes and
 history pages; this line's settings tabs are separate widgets, so the home
-builds its own instances of them and talks to the application through the
-narrow controller surface it passes in - start, stop, ask, meeting, the
-runs' states, and the config. Nothing here imports the rest of the
-application apart from the string table, the palettes and the run names.
+builds its own instances of them. It drives the application through the
+controller it is passed - start and stop, the agent, the meeting, pause and
+cancel, the runs' states and the config; PORTS.md lists every member it
+uses - and reads the provider tables and the history for itself.
 """
 
+import os
 import shutil
+import time
 
 from PyQt6.QtCore import Qt, QSize, QTimer
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -22,7 +24,6 @@ from PyQt6.QtWidgets import (
 import assistant
 import cleanup
 import config as cfg
-import ggml
 import theme
 from i18n import t
 from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,
@@ -106,12 +107,15 @@ def settings_icon(color="#B2C1D1"):
 
 def _location(model, provider, kind):
     """What a row says about where its work runs: the model, and Local, API
-    or the CLI's own name behind it."""
+    or the CLI's own name behind it - the name the cleaner table gives it,
+    so every CLI cleaner reads the same way, the next one added included."""
     if kind == "local":
         return t("{model} (Local)", model=model)
-    if provider in ("claude", "codex", "agy"):
-        return t("{model} ({name})", model=model or t("{name} default model",
-                                                      name=provider.capitalize()))
+    row = cleanup.CLEANERS.get(provider)
+    if row is not None and row.executable:
+        if not model:
+            return t("{name} default model", name=row.label)
+        return t("{model} ({name})", model=model, name=row.label)
     return t("{model} (API)", model=model)
 
 
@@ -143,6 +147,11 @@ class HomeWindow(QWidget):
         self.mode = "dictation"
         self._last_result = None
         self._last_answer = None
+        # What the history file was when the card last read it, so the tick
+        # reads it again only when it has changed; and the CLIs looked for
+        # on PATH, with when.
+        self._history_seen = None
+        self._found = {}
         self._theme_name = None
         # The platform's own palette, kept so a return to the system look
         # can put it back: theme.apply overwrites this window's palette, and
@@ -358,6 +367,9 @@ class HomeWindow(QWidget):
         # The settings window's own history tab, carried whole.
         self.history_tab = HistoryTab(self.conf)
         self.history_tab.load()
+        # The limit is a setting, and this window has no Save: a box here
+        # took an edit and dropped it. The settings window keeps it.
+        self.history_tab.limit_box.hide()
         layout.addWidget(self.history_tab, 1)
         self.history_tab.history.itemDoubleClicked.connect(self._open_selected)
         return page
@@ -436,13 +448,12 @@ class HomeWindow(QWidget):
         self.refresh()
 
     def stop_work(self):
-        """The jobs the embedded tabs started, stopped the way the settings
-        window stops its own on closing: the minutes' transcript kept for a
-        retry, the file run's recording kept where the File tab can reach
-        it again."""
+        """The job the embedded file tab started, stopped the way the
+        settings window stops its own on closing: its recording kept where
+        the File tab can reach it again. A write-up started from the
+        minutes page runs on the application's own meeting worker, which
+        the quit stops with the rest."""
         self.file_tab.stop()
-        if self.controller.runs.meeting_state == M_WORKING:
-            self.controller.meetings.stop()
 
     def _apply_theme(self):
         if self._theme_name != self.conf["ui_theme"]:
@@ -478,7 +489,25 @@ class HomeWindow(QWidget):
         if getattr(self, "settings_button", None) is not None:
             self.settings_button.setIcon(settings_icon(colors["muted"]))
 
+    def _history_signature(self):
+        try:
+            found = os.stat(cfg.HISTORY_FILE)
+        except OSError:
+            return None
+        return (found.st_mtime_ns, found.st_size)
+
+    def _follow_history(self):
+        """The card kept to the history without reading it on every tick:
+        twice a second, on the thread the window is drawn on, a history of
+        thousands of rows read and parsed froze the window. The file is
+        read again when it has changed."""
+        if self._history_signature() != self._history_seen:
+            self.refresh_results()
+
     def refresh_results(self, *_):
+        # Taken before the read: a row landing in between changes the file
+        # again, and the next tick reads it.
+        self._history_seen = self._history_signature()
         rows = cfg.read_history(self.conf["history_limit"])
         result = next((row for row in reversed(rows) if row.get("mode") != "ask"), {})
         answer = next((row for row in reversed(rows) if row.get("mode") == "ask"), {})
@@ -502,9 +531,9 @@ class HomeWindow(QWidget):
         self._apply_theme()
         # The card is the window's promise - the words are here when the
         # run lands - and runs end out of band: from a shortcut, a tray
-        # click, the hands-free stop. The tick reads the history, and a
-        # card whose row has not changed costs one dict-compare.
-        self.refresh_results()
+        # click, the hands-free stop. The tick follows the history, read
+        # again only when the file has changed.
+        self._follow_history()
         ready = conf.transcribe_ready()
         recording = app.runs.state == RECORDING
         busy = app.runs.state == BUSY
@@ -546,7 +575,7 @@ class HomeWindow(QWidget):
         self._refresh_ask(ready)
 
     def _refresh_meeting(self, ready):
-        app, conf = self.controller, self.conf
+        app = self.controller
         state = app.runs.meeting_state
         hint = t("Record your microphone and the other participants. "
                  "Use headphones.")
@@ -573,7 +602,7 @@ class HomeWindow(QWidget):
         self.ask_scope.setText(
             t("{name}\nWorking directory: {directory}\nShortcut: {shortcut}",
               name=name,
-              directory=(directory if provider in ("claude", "codex", "agy")
+              directory=(directory if assistant.executable(provider)
                          else t("Not used")),
               shortcut=(conf["assistant_shortcut"] or t("Not assigned"))))
         state = app.runs.ask_state
@@ -598,11 +627,23 @@ class HomeWindow(QWidget):
                    "connection in Settings."))
         self.ask_error.setVisible(bool(self.ask_error.text()))
 
+    # How long a CLI found, or not found, on PATH is believed: the tick runs
+    # twice a second, and an install noticed half a minute late is no loss.
+    WHICH_FOR = 30.0
+
+    def _on_path(self, binary):
+        now = time.monotonic()
+        found, when = self._found.get(binary, (False, None))
+        if when is None or now - when > self.WHICH_FOR:
+            found = bool(shutil.which(binary))
+            self._found[binary] = (found, now)
+        return found
+
     def _assistant_available(self):
         provider = self.conf["assistant_provider"]
         binary = assistant.executable(provider)
         if binary:
-            return bool(shutil.which(binary))
+            return self._on_path(binary)
         return bool(self.conf.openrouter_key())
 
     # ---- the actions -------------------------------------------------

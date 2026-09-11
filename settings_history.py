@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QMenu, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
+    QMenu, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 import config as cfg
@@ -37,11 +37,15 @@ class HistoryTab(Tab):
             "Once the history passes this many entries, the oldest one is dropped "
             "every time a new one arrives. Set it to 0 to keep everything."
         ))
-        limit_row = QHBoxLayout()
+        # In a box of its own, so a copy of this tab in a window with no
+        # Save can leave the setting out.
+        self.limit_box = QWidget()
+        limit_row = QHBoxLayout(self.limit_box)
+        limit_row.setContentsMargins(0, 0, 0, 0)
         limit_row.addWidget(QLabel(t("Keep at most")))
         limit_row.addWidget(self.history_limit)
         limit_row.addStretch(1)
-        layout.addLayout(limit_row)
+        layout.addWidget(self.limit_box)
 
         copy = QPushButton(t("Copy selected to clipboard"))
         copy.clicked.connect(self._copy_history)

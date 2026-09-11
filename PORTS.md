@@ -19,11 +19,15 @@ is shared and what has grown apart.
     widgets of their own, so the home builds its own `FileTab`,
     `MinutesTab` and `HistoryTab` and owns them outright.
   - The controller surface is this line's: `runs.state`/`ask_state`/
-    `meeting_state`, `start`/`stop`/`start_ask`/`stop_ask`/`cancel_ask`/
+    `meeting_state`/`recorder_owner`/`paused`/`recording`,
+    `start`/`stop`/`start_ask`/`stop_ask`/`cancel_ask`/`_cancel`/
     `_toggle_pause`/`_toggle_meeting`/`cancel_meeting`, `_recorded_seconds`,
-    `open_settings(tab=)`, and `runs.paste_override` - a capture started
-    from the home sets its owner's override to False, so the text lands in
-    the card instead of being pasted into whatever the click left focused.
+    `meeting_elapsed`, `meetings`, `open_settings(tab=)`, and
+    `runs.paste_override` - a capture started from the home sets its
+    owner's override to False, so the text lands in the card instead of
+    being pasted into whatever the click left focused; a start that is
+    refused drops it again (RunState does, for every caller). Four of these
+    are private to the controller; a public surface for them is open work.
   - A capture or a command clicked here never pastes; the card and the
     assistant page are where the words are read and copied from.
   - The system look keeps the platform's window but gives the microphone
@@ -102,6 +106,13 @@ is shared and what has grown apart.
     repositories, at the quantisation worth taking.
   - The memory mark is advice, not a lock - the row stays choosable (the
     tests say so in so many words).
+  - Left out at first and brought over after the review of 2026-09-11:
+    upstream's check that a list answers for the publisher it was asked
+    for, the reason a list failed staying on screen, and the fit-first
+    order surviving the fetched list. Added here and not upstream's: each
+    publisher keeps the model chosen in it.
+  - Still left out: the typing debounce on the publisher box and the
+    "This machine" row.
 - **Held here by:** `tests/test_ggml.py::MachineFit` (budget math with the
   floor, the negative-sysconf floor, bit depths, families, grouping order,
   the three-machine suggestion, `recommended`'s four cases, repo ordering)

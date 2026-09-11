@@ -76,6 +76,9 @@ class Recorder(QObject):
         self._proc = None
         self._thread = None
         self._finisher = None
+        # The WAV the last stop wrote, until somebody takes it: see
+        # take_landed.
+        self._landed = None
         self._log = None
         self._buffer = bytearray()
         self._rms = []
@@ -293,6 +296,15 @@ class Recorder(QObject):
         if finisher is not None:
             finisher.join(timeout=timeout)
 
+    def take_landed(self):
+        """The WAV the last stop wrote, once, when its announcement has not
+        been taken. Quit is the caller: `stopped` is queued to a loop on its
+        way out, and nobody would otherwise take the file off this
+        recorder's hands. Whoever hears `stopped` takes it too, so a
+        recording heard is not also kept."""
+        path, self._landed = self._landed, None
+        return path
+
     def _finish(self, proc, pump, log):
         """The rest of a stop: collect the recorder, take what it captured,
         write the WAV, and say where it is."""
@@ -329,6 +341,7 @@ class Recorder(QObject):
                 return
 
             path = write_wav(pcm)
+            self._landed = path
             self.stopped.emit(path, frames / RATE, rms)
         except Exception as exc:      # noqa: BLE001 - said out loud, not swallowed
             # This runs on a daemon thread nobody catches for, so what it

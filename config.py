@@ -1221,20 +1221,53 @@ def delete_meetings(bases):
 # rename that could not (a scanner holding the file), or a keep on the way
 # out at quit - so that no age and no name makes the sweep's decision for it.
 
+class _Unreadable(Exception):
+    """The ledger is there and cannot be read, or could not be parsed."""
+
+
+@_locked
+def _ledger():
+    """The ledger's paths: none when there is no ledger, _Unreadable when
+    there is one that cannot be read - a broken one moved aside first."""
+    try:
+        text = RECOVERIES_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    except OSError as exc:
+        raise _Unreadable from exc
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        _keep_the_broken_ledger()
+        raise _Unreadable from None
+    if not isinstance(rows, list):
+        _keep_the_broken_ledger()
+        raise _Unreadable
+    return {row for row in rows if isinstance(row, str)}
+
+
 @_locked
 def read_recoveries():
     """The paths the user was told their recording is at, resolved."""
     try:
-        rows = json.loads(RECOVERIES_FILE.read_text(encoding="utf-8"))
-    except OSError:
+        return _ledger()
+    except _Unreadable:
         return set()
-    except ValueError:
-        _keep_the_broken_ledger()
-        return set()
-    if not isinstance(rows, list):
-        _keep_the_broken_ledger()
-        return set()
-    return {row for row in rows if isinstance(row, str)}
+
+
+@_locked
+def sweep_spares():
+    """What the startup sweep of the temp directory must leave standing:
+    the ledger's paths - or None when the ledger cannot be trusted to say,
+    being there and unreadable, or broken now or set aside broken before.
+    None is not "nothing": the sweep then spares every recording rather
+    than guess which of them a user was told about."""
+    if RECOVERIES_FILE.with_suffix(".json.corrupt").exists():
+        return None
+    try:
+        return _ledger()
+    except _Unreadable:
+        return None
 
 
 def _keep_the_broken_ledger():
@@ -1258,7 +1291,13 @@ def _write_recoveries(known):
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = RECOVERIES_FILE.with_suffix(".json.tmp")
         tmp.touch()
-        restrict_to_owner(tmp)
+        try:
+            restrict_to_owner(tmp)
+        except OSError as exc:
+            # Recorded unlocked rather than not at all: this entry can be
+            # the one thing between a recording and the sweep.
+            print(f"dikte: could not lock the recovery ledger down ({exc})",
+                  file=sys.stderr)
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(sorted(known), ensure_ascii=False))
         os.replace(tmp, RECOVERIES_FILE)

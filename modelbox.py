@@ -48,6 +48,7 @@ class LocalModelBox(QGroupBox):
         self._stop = False
         self._wanted = ""              # the model to select once a list arrives
         self._chosen_in = ""           # the publisher the selected model is from
+        self._chosen_for = {}          # publisher -> the model chosen in it
 
         form = QFormLayout(self)
 
@@ -140,6 +141,9 @@ class LocalModelBox(QGroupBox):
             self.repo.setCurrentText(repo or ggml.SUGGESTED_LLM[0])
             self.repo.blockSignals(False)
             self._fit_popup(self.repo)
+        # The stored choice is the stored publisher's: browsing to another
+        # one and back brings it back rather than the recommendation.
+        self._chosen_for = {self.repository(): model} if model else {}
         self._fill_models([])
 
     def showEvent(self, event):
@@ -272,7 +276,8 @@ class LocalModelBox(QGroupBox):
         # would be added back as "not downloaded" and selected again, and
         # changing the publisher would leave the model box looking untouched.
         same = self._repos is None or self.repository() == self._chosen_in
-        wanted = self._wanted or (self.selected() if same else "")
+        wanted = (self._wanted or (self.selected() if same else "")
+                  or self._chosen_for.get(self.repository(), ""))
         best = ggml.recommended(items, self._suggested()) if items else ""
         self.model.blockSignals(True)
         self.model.clear()
@@ -311,6 +316,10 @@ class LocalModelBox(QGroupBox):
         self._wanted = ""
         self._model_changed()
 
+    def _remember_choice(self):
+        if self.selected():
+            self._chosen_for[self.repository()] = self.selected()
+
     def _fill_repos(self, current):
         def work():
             try:
@@ -339,7 +348,9 @@ class LocalModelBox(QGroupBox):
             else:
                 message = ""
             try:
-                self._quants.emit([("models", found)] if not message else [],
+                # Said for the publisher it was asked for: the one on screen
+                # may be another by the time it lands.
+                self._quants.emit([("models", [] if message else found, repo)],
                                   message)
             except RuntimeError:
                 pass   # the box was deleted under a slow list
@@ -347,11 +358,19 @@ class LocalModelBox(QGroupBox):
         threading.Thread(target=work, daemon=True).start()
 
     def _on_listed(self, payload, error):
-        if error:
-            self.status.setText(error)
-            self._refresh_buttons()
+        kind, found, *asked = payload[0]
+        if kind == "models" and self._repos is not None and asked \
+                and asked[0] != self.repository():
+            # A list for a publisher no longer chosen: filling the box with
+            # it put one publisher's files under another's name, the chosen
+            # model showing as missing and its Download doing nothing.
             return
-        kind, found = payload[0]
+        if error:
+            self._refresh_buttons()
+            # After the buttons, which write their own line over this one:
+            # why the list could not be had is what there is to read.
+            self.status.setText(error)
+            return
         if kind == "repos":
             current = self.repo.currentText()
             self.repo.blockSignals(True)
@@ -463,6 +482,7 @@ class LocalModelBox(QGroupBox):
         self.changed.emit()
 
     def _model_changed(self):
+        self._remember_choice()
         self._refresh_buttons()
         self.changed.emit()
 

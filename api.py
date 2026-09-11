@@ -276,7 +276,8 @@ def _opened(req, timeout, aborter):
             yield resp
         return
     sockets = _Sockets()
-    opener = urllib.request.build_opener(_TrackedHTTP(sockets), _TrackedHTTPS(sockets))
+    opener = urllib.request.build_opener(hub.PolicedRedirects(),
+                                         _TrackedHTTP(sockets), _TrackedHTTPS(sockets))
     with aborter.holding(sockets.cut), opener.open(req, timeout=timeout) as resp:
         yield resp
 

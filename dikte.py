@@ -236,8 +236,11 @@ class Dikte:
     """The wiring: what each machine is told when the runs move.
 
     The runs themselves - the three states, who holds the microphone, who
-    waits on what - are `self.runs`, a RunState, and every decision about
-    them is made there. What is here is what happens around a decision:
+    waits on what - are `self.runs`, a RunState, and the decisions about
+    them are made there; the two that are not yet are the queue behind a
+    live answer and a cancel that arrived before its run did (`_live_run`,
+    `_after_live`, `_ask_cancel_pending`). What is here is what happens
+    around a decision:
     the indicator shown, the ticker started, the recorder asked, the tray
     redrawn, the socket answered.
     """
@@ -1266,6 +1269,17 @@ class Dikte:
         self.stop_meeting()
 
     def _on_recorded(self, wav_path, duration, rms_values):
+        # Heard: the file is the pipeline's now, not the quit's to keep.
+        self.recorder.take_landed()
+        if self.runs.quitting:
+            # Past the quit nothing is started - a restart keeps the loop
+            # turning a moment longer - and a stop that landed after it is
+            # kept like the rest of what the quit could not finish. One the
+            # quit already moved is not there to be kept, or named, again.
+            if os.path.exists(wav_path):
+                self._keep_on_the_way_out(self.runs.recorder_owner or DICTATION,
+                                          wav_path)
+            return
         owner, wants_paste = self.runs.recorded()
         profile, self._profile = self._profile, None
         self.recorder.chunk_sink = None
@@ -1578,7 +1592,9 @@ class Dikte:
             self.home.hide()
         if self.settings_window is not None:
             self.settings_window.file.stop()
-        if runs.meeting_state == M_WORKING:
+        # A write-up in flight, whoever started it: the minutes page's
+        # "Write it up" runs the worker without the meeting machine moving.
+        if runs.meeting_state == M_WORKING or self.meetings.busy:
             self.meetings.stop()
         # Whatever waits on a live answer will not happen now: its recording
         # is kept, where the File tab can try again from it. Ahead of the
@@ -1589,23 +1605,32 @@ class Dikte:
         if waiting is not None:
             self.live.cancel()
         for run in ([waiting] if waiting is not None else []) + held:
-            # Through its own pipeline, and named for what it was: the note
-            # is the thing the user is told to read.
-            pipeline = self.ask_pipeline if run[0] == ASK else self.pipeline
-            kept = pipeline.keep_recording(run[1])
-            what = "a command for the agent" if run[0] == ASK else "a dictation"
-            print(f"dikte: {what} was not finished before quitting; "
-                  f"the recording is kept: {kept or run[1]}", file=sys.stderr)
+            self._keep_on_the_way_out(run[0], run[1])
         if runs.recording:
+            # What was being said is a recording like any other: stopped
+            # rather than thrown away, and kept.
+            owner = ASK if runs.ask_state == RECORDING else DICTATION
             self._drop_live()
-            self.recorder.cancel()
+            self.recorder.stop()
+            self.recorder.wait_finished()
+            self._keep_on_the_way_out(owner, self.recorder.take_landed())
         elif runs.state == BUSY or runs.ask_state == BUSY:
             # A stop has been asked for and its finishing is still running on
             # the daemon thread: the WAV it is writing is the dictation, and
             # the loop the announcement of it was queued for is about to be
             # gone. Waited for here, bounded, so the file lands on disk even
-            # though nobody is left to hear about it.
+            # though nobody is left to hear about it - and kept, since
+            # nobody is left to take it either.
+            owner = runs.recorder_owner or DICTATION
             self.recorder.wait_finished()
+            self._keep_on_the_way_out(owner, self.recorder.take_landed())
+        # What the pipelines hold and will not finish now: the run being
+        # worked on, until its words reached the history, and every one
+        # queued behind it - seconds after speaking, or behind a slow
+        # cleanup, the recording is still the only copy of what was said.
+        for owner, pipeline in ((DICTATION, self.pipeline), (ASK, self.ask_pipeline)):
+            for wav_path in pipeline.unfinished():
+                self._keep_on_the_way_out(owner, wav_path)
         # A meeting in progress is closed properly rather than thrown away: the
         # WAV ends up valid and listed, ready to be written up after the restart.
         if runs.meeting_state == M_RECORDING:
@@ -1617,6 +1642,18 @@ class Dikte:
         # reaching atexit and would otherwise leave the models in memory.
         ggml.stop_all()
         self.tray.hide()
+
+    def _keep_on_the_way_out(self, owner, wav_path):
+        """Keep a recording whose run will not happen: through its own
+        pipeline, and named for what it was in the note the user is told
+        to read."""
+        if not wav_path:
+            return
+        pipeline = self.ask_pipeline if owner == ASK else self.pipeline
+        kept = pipeline.keep_recording(wav_path)
+        what = "a command for the agent" if owner == ASK else "a dictation"
+        print(f"dikte: {what} was not finished before quitting; "
+              f"the recording is kept: {kept or wav_path}", file=sys.stderr)
 
 
 def _preview(text):

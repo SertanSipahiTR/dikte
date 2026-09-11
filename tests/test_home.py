@@ -11,11 +11,14 @@ from unittest import mock
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+import cleanup
 import config as cfg
 import home_ui
 import dikte
+import i18n
 import theme
 from i18n import t
+from runstate import M_IDLE
 from tests.support import DikteTest
 from tests.test_dikte import built
 
@@ -194,6 +197,103 @@ class TheHome(DikteTest):
             window2._save()
         self.assertFalse(window.file_tab.file_cleanup.isChecked())
         window2.close()
+
+    def test_the_model_line_names_every_cleaner(self):
+        """The regression that shipped with the port: the line for a CLI
+        cleaner formatted a name it was never handed, and the home - built
+        at startup, outside any try - took the process down for everybody
+        whose cleanup ran on Claude Code, Codex or Antigravity. Every row
+        of the cleaner table, so the next one added is covered too."""
+        for provider, row in cleanup.CLEANERS.items():
+            with self.subTest(provider=provider):
+                conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
+                                   cleanup_enabled=True, cleanup_provider=provider)
+                line = home_ui.processing_locations(conf)
+                if row.executable:
+                    self.assertIn(row.label, line)
+
+    def test_the_home_opens_whoever_cleans_up(self):
+        for provider in cleanup.CLEANERS:
+            with self.subTest(provider=provider):
+                _, window = self.home(self.config(
+                    transcribe_provider="groq", groq_api_key="a-key",
+                    cleanup_enabled=True, cleanup_provider=provider))
+                window.refresh()
+                self.assertTrue(window.capture_models.text())
+
+    def test_a_refused_command_start_leaves_no_paste_choice_behind(self):
+        """In the moment after a dictation's stop, before its audio lands,
+        the command button is live but the microphone is not free, and the
+        start is refused. The choice not to paste belongs to a run, and a
+        refused start has none: left standing, it kept the next command
+        spoken from the shortcut out of the window it was meant for."""
+        app, window = self.home(self.config(
+            transcribe_provider="groq", groq_api_key="a-key",
+            assistant_provider="openrouter", openrouter_api_key="or-key"))
+        app.start()
+        app.stop()      # busy, its audio still on the way: the mic is not free
+        window.refresh()
+        self.assertTrue(window.ask_button.isEnabled())
+        window.ask_button.click()
+        self.assertNotEqual(app.runs.ask_state, dikte.RECORDING)
+        self.assertNotIn(dikte.ASK, app.runs.paste_override)
+
+    def test_a_refused_dictation_start_leaves_no_paste_choice_behind(self):
+        app, window = self.home()
+        app.recorder.start.return_value = False    # the recorder refused
+        window.capture_button.click()
+        self.assertNotEqual(app.runs.state, dikte.RECORDING)
+        self.assertNotIn(dikte.DICTATION, app.runs.paste_override)
+
+    def test_the_tick_reads_the_history_only_when_it_changed(self):
+        """Twice a second, on the thread the window is drawn on: a history
+        of thousands of rows read and parsed on every tick froze the
+        window. The file is read again when it has changed, and not
+        otherwise."""
+        app, window = self.home()
+        window.refresh()
+        with mock.patch.object(cfg, "read_history", wraps=cfg.read_history) as read:
+            window.refresh()
+            window.refresh()
+            self.assertEqual(read.call_count, 0)
+            cfg.append_history({"text": "and one more", "ts": "t-10",
+                                "duration": 1.0, "mode": "dictation"})
+            window.refresh()
+            self.assertEqual(read.call_count, 1)
+        self.assertEqual(window.latest_text.toPlainText(), "and one more")
+
+    def test_the_tick_does_not_search_the_path_every_time(self):
+        app, window = self.home()
+        window.refresh()
+        with mock.patch("shutil.which", return_value=None) as which:
+            window.refresh()
+            window.refresh()
+        self.assertEqual(which.call_count, 0)
+
+    def test_quitting_stops_a_write_up_started_from_a_minutes_page(self):
+        """The Minutes page's "Write it up" runs the meeting worker without
+        moving the meeting machine, so a quit that asked the machine alone
+        left such a write-up to die with the process, its transcript
+        unkept. The worker's own word is asked instead."""
+        app, window = self.home()
+        app.home = window
+        app.meetings.busy = True
+        self.assertEqual(app.runs.meeting_state, M_IDLE)
+        with mock.patch.object(window.file_tab, "stop"):
+            app.shutdown()
+        app.meetings.stop.assert_called()
+
+    def test_the_homes_history_page_offers_no_limit_it_cannot_save(self):
+        """The home has no Save: a "Keep at most" box here took an edit and
+        dropped it. The limit is the settings window's to set."""
+        app, window = self.home()
+        window.show_mode("history")
+        self.assertFalse(window.history_tab.history_limit.isVisibleTo(window))
+
+    def test_every_mode_speaks_turkish(self):
+        for _key, label in home_ui.MODES:
+            with self.subTest(label=label):
+                self.assertIn(label, i18n.TR)
 
 
 if __name__ == "__main__":

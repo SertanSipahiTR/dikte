@@ -1240,3 +1240,55 @@ class Sizes(DikteTest):
         self.assertEqual(ggml.human_size(574041195), "547.4 MB")
         self.assertEqual(ggml.human_size(3_095_033_483), "2.9 GB")
 
+
+class ModelNames(DikteTest):
+    """A model's file name is its publisher's to choose, and the list it
+    comes from can be one a user typed in. A name carrying a folder or a
+    ".." would put the download - and a later delete - somewhere else."""
+
+    def test_a_cleanup_model_stays_in_its_directory(self):
+        for name in ("..\\..\\evil.gguf", "x\\..\\..\\evil.gguf",
+                     "../../evil.gguf", "org/repo/../../../evil.gguf"):
+            with self.subTest(name=name):
+                path = ggml.llm_model_path(name)
+                self.assertEqual(path.parent, ggml.MODELS_DIR / "llm")
+                self.assertEqual(path.name, "evil.gguf")
+
+    def test_a_whisper_model_stays_in_its_directory(self):
+        for name in ("ggml-../../../evil.bin", "..\\evil.bin", "sub/evil.bin"):
+            with self.subTest(name=name):
+                path = ggml.whisper_model_path(name)
+                self.assertEqual(path.parent, ggml.MODELS_DIR / "whisper")
+                self.assertEqual(path.name, "evil.bin")
+
+    def test_a_name_that_is_all_climb_names_no_file(self):
+        for name in ("..", ".", "../..", ""):
+            with self.subTest(name=name):
+                self.assertFalse(ggml.have_model(ggml.llm_model_path(name)))
+                inside = ggml.llm_model_path(name).resolve()
+                self.assertTrue(str(inside).startswith(
+                    str((ggml.MODELS_DIR / "llm").resolve())))
+
+
+class ThePublishersInOrder(DikteTest):
+    """The publishers are shown the ones that fit this machine first - and
+    a list fetched when the box opens used to put them back in the order
+    they are written in."""
+
+    def test_the_fetched_list_keeps_the_ones_that_fit_first(self):
+        self.patch_attr(ggml, "total_memory", lambda: 6 * ggml.GB)
+        found = [hub.Repo(repo, 0, "") for repo in reversed(ggml.SUGGESTED_LLM)]
+        found.append(hub.Repo("someone/else-GGUF", 0, ""))
+        self.patch_attr(hub, "repos", lambda **kwargs: found)
+        listed = ggml.llm_repos()
+        self.assertEqual(listed[:len(ggml.SUGGESTED_LLM)], list(ggml.suggested_llm()))
+        self.assertEqual(listed[-1], "someone/else-GGUF")
+
+    def test_so_does_the_fallback_when_nothing_could_be_fetched(self):
+        self.patch_attr(ggml, "total_memory", lambda: 6 * ggml.GB)
+
+        def offline(**kwargs):
+            raise hub.HubError("offline")
+
+        self.patch_attr(hub, "repos", offline)
+        self.assertEqual(ggml.llm_repos(), list(ggml.suggested_llm()))
