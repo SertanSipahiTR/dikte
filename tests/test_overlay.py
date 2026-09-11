@@ -116,9 +116,6 @@ class TheWordsSoFar(unittest.TestCase):
         ribbon.dismiss()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TheTheme(unittest.TestCase):
     """The ported palettes paint the ribbon too (PORTS.md): the box in the
@@ -152,3 +149,7 @@ class TheTheme(unittest.TestCase):
         self.assertEqual(ribbon._accent().rgba(),
                          overlay_module.BUSY.rgba())
         self.assertIsNone(ribbon.colors)
+
+
+if __name__ == "__main__":
+    unittest.main()

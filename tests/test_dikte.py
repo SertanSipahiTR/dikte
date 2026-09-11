@@ -1903,6 +1903,41 @@ class TheTray(DikteTest):
         app.recorder.start.return_value = True
         return app
 
+    def test_the_settings_entry_opens_the_window_whatever_the_signal_sends(self):
+        """Qt hands a triggered signal's checked bool to the slot, and the
+        menu entry once died on that False with a KeyError nobody saw but
+        the log: the settings never opened from the tray again."""
+        app = self.instance()
+        app.settings_action.triggered.emit(True)
+        self.assertIsNotNone(app.settings_window)
+        self.assertTrue(app.settings_window.isVisible())
+        app.settings_window.close()
+        app.settings_action.triggered.emit(False)
+        self.assertIsNotNone(app.settings_window)
+        self.assertTrue(app.settings_window.isVisible())
+
+    def test_open_settings_lands_on_the_tab_asked_for(self):
+        app = self.instance()
+        app.open_settings()
+        window = app.settings_window
+        for name, index in window.tab_index.items():
+            with self.subTest(tab=name):
+                app.open_settings(tab=name)
+                self.assertEqual(window.tabs.currentIndex(), index)
+        # And the signal bools are not a tab: the window opens where it
+        # was, which is what the guard is for.
+        current = window.tabs.currentIndex()
+        app.open_settings(False)
+        self.assertIsNotNone(app.settings_window)
+        self.assertEqual(window.tabs.currentIndex(), current)
+
+    def test_the_socket_s_settings_verb_opens_the_window(self):
+        app = self.instance()
+        replies = []
+        app.handle({"cmd": "settings"}, replies.append)
+        self.assertEqual(replies, [{"ok": True}])
+        self.assertIsNotNone(app.settings_window)
+
     def test_a_dictation_takes_the_icon_and_the_agent_s_start_is_blocked(self):
         app = self.instance()
         app.start()

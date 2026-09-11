@@ -25,8 +25,8 @@ import config as cfg
 import ggml
 import theme
 from i18n import t
-from runstate import (ASK, BUSY, DICTATION, IDLE, M_RECORDING, M_WORKING,
-                      RECORDING)
+from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,
+                      M_WORKING, RECORDING)
 from settings_file import FileTab
 from settings_history import HistoryTab
 from settings_minutes import MinutesTab
@@ -144,6 +144,10 @@ class HomeWindow(QWidget):
         self._last_result = None
         self._last_answer = None
         self._theme_name = None
+        # The platform's own palette, kept so a return to the system look
+        # can put it back: theme.apply overwrites this window's palette, and
+        # a stylesheet removed is not a palette restored.
+        self._native_palette = self.palette()
         font = self.font()
         font.setPointSizeF(max(10.5, font.pointSizeF()))
         self.setFont(font)
@@ -390,7 +394,8 @@ class HomeWindow(QWidget):
         if mode == "history":
             self.history_tab.reload()
         elif mode == "meeting":
-            self.minutes_tab.reload()
+            # The minutes tab has no reload of its own; load() is its refresh.
+            self.minutes_tab.load()
         self.refresh()
 
     def showEvent(self, event):
@@ -410,18 +415,44 @@ class HomeWindow(QWidget):
         self.hide()
 
     def on_settings_applied(self):
-        """The settings were saved: the palette may have changed, and the
-        model line reads the new providers."""
+        """The settings were saved: the palette may have changed, the model
+        line reads the new providers, and the tabs this window carries
+        learn what the Save chose - a checkbox here showing what was on
+        screen instead of what is on disk decides a run against the user."""
         self._apply_theme()
+        # The file tab's two checkboxes are read by the run itself, so they
+        # are synced from the saved config, blocked so the sync is not
+        # mistaken for the user and saved back mid-flight. The tab's chosen
+        # file is deliberately left alone: a load() would clear it under
+        # its own label.
+        file_checkboxes = (self.file_tab.file_cleanup, self.file_tab.file_timestamps)
+        states = (self.conf["file_cleanup"], self.conf["file_timestamps"])
+        for checkbox, state in zip(file_checkboxes, states):
+            checkbox.blockSignals(True)
+            checkbox.setChecked(state)
+            checkbox.blockSignals(False)
+        self.history_tab.load()
         self.refresh_results()
         self.refresh()
+
+    def stop_work(self):
+        """The jobs the embedded tabs started, stopped the way the settings
+        window stops its own on closing: the minutes' transcript kept for a
+        retry, the file run's recording kept where the File tab can reach
+        it again."""
+        self.file_tab.stop()
+        if self.controller.runs.meeting_state == M_WORKING:
+            self.controller.meetings.stop()
 
     def _apply_theme(self):
         if self._theme_name != self.conf["ui_theme"]:
             self._theme_name = self.conf["ui_theme"]
             if self._theme_name == theme.SYSTEM:
-                # The system look: the platform paints the window; only the
-                # microphone and the card keep the shape this window is.
+                # The system look: the platform paints the window, so both
+                # the stylesheet and the palette a palette left behind are
+                # put back - labels in near-white on the native light grey
+                # is what forgetting the palette looked like.
+                self.setPalette(self._native_palette)
                 self.setStyleSheet(_SYSTEM_SHEET)
             else:
                 theme.apply(self, self._theme_name)
@@ -619,7 +650,7 @@ class HomeWindow(QWidget):
         if self.controller.runs.meeting_state == M_WORKING:
             return
         if not self.conf.transcribe_ready() \
-                and self.controller.runs.meeting_state == "idle":
+                and self.controller.runs.meeting_state == M_IDLE:
             self.controller.open_settings(tab="api")
         else:
             self.controller._toggle_meeting()

@@ -1464,6 +1464,13 @@ class Dikte:
     # ---- settings ---------------------------------------------------------
 
     def open_settings(self, tab=None):
+        # Signals hand their checked bool to this method - a menu action's
+        # triggered, a button's clicked - and a False tab is not a tab. The
+        # regression this guards was the settings never opening from the
+        # tray or the home window's gear, with a KeyError nobody saw but
+        # the log.
+        if not isinstance(tab, str):
+            tab = None
         if self.settings_window is None:
             self.settings_window = SettingsWindow(self.conf, self.meetings)
             self.settings_window.applied.connect(self._apply_settings)
@@ -1546,6 +1553,18 @@ class Dikte:
         runs = self.runs
         runs.quitting = True
         self.evdev.stop()
+        # The jobs the windows started, stopped the way closing each window
+        # would have: the settings window's and the home window's file runs,
+        # and a meeting's write-up in flight - its transcript kept for a
+        # retry. Without this a quit killed them in silence and lost the
+        # words, where the dictation and meeting recordings are kept.
+        if self.home is not None:
+            self.home.stop_work()
+            self.home.hide()
+        if self.settings_window is not None:
+            self.settings_window.file.stop()
+        if runs.meeting_state == M_WORKING:
+            self.meetings.stop()
         # Whatever waits on a live answer will not happen now: its recording
         # is kept, where the File tab can try again from it. Ahead of the
         # recording branch on purpose, so a dictation spoken meanwhile does

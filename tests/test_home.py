@@ -8,7 +8,7 @@ and every machine behind it a fake."""
 import unittest
 from unittest import mock
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 
 import config as cfg
 import home_ui
@@ -98,6 +98,60 @@ class TheHome(DikteTest):
         self.assertIn("API", text)
         self.assertIn(t("Dictation: {sound} / Cleanup: {text}",
                         sound="x", text="y").split(":")[0], text)
+
+    def test_the_gear_opens_the_settings_window(self):
+        """The regression that shipped once: Qt's signals hand their
+        checked bool to the slot, and the settings never opened from this
+        window again. Clicked is how a user clicks; the bool has to be
+        survived."""
+        app, window = self.home()
+        window.settings_button.click()
+        self.assertIsNotNone(app.settings_window)
+        self.assertTrue(app.settings_window.isVisible())
+        app.settings_window.close()
+
+    def test_the_mode_pages_all_show(self):
+        """Each page refreshes on the way in; a refresh call to a method a
+        tab does not have broke the Meeting page (minutes_tab.reload) after
+        the port."""
+        app, window = self.home()
+        for mode in ("dictation", "file", "meeting", "ask", "history"):
+            with self.subTest(mode=mode):
+                window.show_mode(mode)
+                self.assertIs(window.pages.currentWidget(),
+                              window.mode_pages[mode])
+                self.assertEqual(window.mode, mode)
+        # History is reached through the dictation button staying lit.
+        self.assertTrue(window.mode_buttons["dictation"].isChecked())
+
+    def test_the_meeting_page_lists_the_meetings(self):
+        app, window = self.home()
+        cfg.save_meeting({"base": "20260910-120000", "ts": "2026-09-10 12:00",
+                          "title": "Kickoff", "duration": 60.0,
+                          "status": "done", "error": "", "model": ""})
+        window.show_mode("meeting")
+        self.assertEqual(window.minutes_tab.minutes_list.count(), 1)
+        self.assertTrue(window.meeting_status.text())
+
+    def test_a_save_tells_the_home_window(self):
+        """The settings Save reaches the home: the file tab's checkboxes
+        follow what was saved - they are what the next run reads, and a
+        widget showing what was on screen instead of what is on disk
+        decides a run against the user."""
+        conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
+                           cleanup_provider="google")
+        app, window = self.home(conf)
+        self.assertTrue(window.file_tab.file_cleanup.isChecked())
+        app.home = window
+        app.open_settings()   # the wiring is open_settings → applied → home
+        window2 = app.settings_window
+        with mock.patch.object(QMessageBox, "information"):
+            # The box starts on (the default), so the save turns it off -
+            # and the home's own box must follow what is on disk now.
+            window2.file.file_cleanup.setChecked(False)
+            window2._save()
+        self.assertFalse(window.file_tab.file_cleanup.isChecked())
+        window2.close()
 
 
 if __name__ == "__main__":

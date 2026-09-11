@@ -313,7 +313,14 @@ class LocalModelBox(QGroupBox):
 
     def _fill_repos(self, current):
         def work():
-            self._listed.emit([("repos", ggml.llm_repos())], "")
+            try:
+                found = ggml.llm_repos()
+            except RuntimeError:
+                return   # unreachable today; keeps the shape of _fetch_models
+            try:
+                self._listed.emit([("repos", found)], "")
+            except RuntimeError:
+                pass   # the box was deleted under a slow list; nothing to tell
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -327,9 +334,15 @@ class LocalModelBox(QGroupBox):
         def work():
             try:
                 found = self._models(repo) if self._repos is not None else self._models()
-                self._quants.emit([("models", found)], "")
             except ggml.LocalError as exc:
-                self._quants.emit([], str(exc))
+                message = str(exc)
+            else:
+                message = ""
+            try:
+                self._quants.emit([("models", found)] if not message else [],
+                                  message)
+            except RuntimeError:
+                pass   # the box was deleted under a slow list
 
         threading.Thread(target=work, daemon=True).start()
 

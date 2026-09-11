@@ -29,11 +29,7 @@ THEM = QColor(110, 190, 255)   # the other side of a meeting
 
 ASK = QColor(150, 140, 255)    # recording a command rather than a dictation
 
-STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC, "busy": BUSY,
-                "done": OK, "warning": WARN, "error": ERR}
-LIVE = ("recording", "asking", "meeting")
-
-# The module's own colours as one dictionary, so a themed indicator and a
+LIVE = ("recording", "asking", "meeting")# The module's own colours as one dictionary, so a themed indicator and a
 # system one paint through the same names.
 OWN_COLORS = {"base": BG, "border": BORDER, "text": TEXT, "muted": MUTED,
               "accent": BUSY, "rec": REC, "ok": OK, "err": ERR, "warn": WARN,
@@ -440,7 +436,9 @@ class Overlay(QWidget):
         color.setAlphaF(0.35 + 0.65 * min(1.0, shaped * 2.2))
         return color
 
-    def _draw_waveform(self, painter, accent=REC):
+    def _draw_waveform(self, painter, accent=None):
+        if accent is None:
+            accent = self._accent()
         if self.state == "meeting":
             self._draw_dual_waveform(painter)
             return
