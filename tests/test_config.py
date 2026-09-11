@@ -14,6 +14,7 @@ import os
 import pathlib
 import subprocess
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -766,6 +767,28 @@ class History(DikteTest):
         cfg.clear_history()   # must not raise
 
 
+class HistoryNotUtf8(DikteTest):
+    """A torn Turkish letter, or a history saved back as ANSI: the rows are
+    read with the bad bytes replaced rather than the read raising - the
+    home reads it as the application starts."""
+
+    def write_bytes(self):
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.HISTORY_FILE.write_bytes(
+            b'{"text": "g\xfczel", "ts": "t-1", "duration": 1.0}\n'
+            b'{"text": "fine", "ts": "t-2", "duration": 1.0}\n')
+
+    def test_it_is_read(self):
+        self.write_bytes()
+        rows = cfg.read_history()
+        self.assertEqual([row["ts"] for row in rows], ["t-1", "t-2"])
+
+    def test_it_is_trimmed(self):
+        self.write_bytes()
+        cfg.trim_history(1)
+        self.assertEqual([row["ts"] for row in cfg.read_history()], ["t-2"])
+
+
 class Meetings(DikteTest):
     def entry(self, base, **changes):
         row = {"base": base, "ts": "2026-08-01 10:00", "title": "",
@@ -964,6 +987,30 @@ class Recoveries(DikteTest):
         to anybody (found in review)."""
         self.write_config({"ui_theme": "midnight"})
         self.assertEqual(cfg.Config().data["ui_theme"], "system")
+
+    def test_a_ledger_that_is_not_utf8_is_broken_not_a_crash(self):
+        """A power cut, or a hand that saved it back as ANSI with a Turkish
+        letter in a path: the ledger is set aside like any broken one, and
+        nothing that reads it - the start of every launch among them -
+        raises."""
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.RECOVERIES_FILE.write_bytes(b'["C:\\Users\\\xdeule\\a.wav"]')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cfg.read_recoveries(), set())
+            cfg.prune_recoveries()
+            self.assertIsNone(cfg.sweep_spares())
+        self.assertTrue(cfg.RECOVERIES_FILE.with_suffix(".json.corrupt").exists())
+
+    def test_a_broken_ledger_set_aside_long_ago_no_longer_holds_the_sweep(self):
+        """Sparing every recording is for the while somebody could still be
+        acting on a note about one; a broken copy a month old has spoken
+        its piece, and the sweep goes back to its ledger."""
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        corrupt = cfg.RECOVERIES_FILE.with_suffix(".json.corrupt")
+        corrupt.write_bytes(bytes(8))
+        month = time.time() - 31 * 24 * 3600
+        os.utime(corrupt, (month, month))
+        self.assertEqual(cfg.sweep_spares(), set())
 
     def test_a_refused_lock_down_still_records_the_path(self):
         """The ledger can be the one thing between a failure and the sweep:

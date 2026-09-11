@@ -135,9 +135,10 @@ class RunState:
             # A choice not to paste belongs to a run, and a refused start
             # has none: left standing, it rode on the next start that took,
             # and that run's words stayed off the window they were meant
-            # for. The owner's own recording in progress keeps its choice:
-            # it may be that recording's, made at its start or its stop.
-            if self.state_of(owner) != RECORDING:
+            # for. The owner's own run keeps its choice while it holds the
+            # microphone or its audio is on its way: the choice may be that
+            # run's, made at its start or at its stop.
+            if self.state_of(owner) != RECORDING and self.recorder_owner != owner:
                 self.paste_override.pop(owner, None)
             return False
         self.recorder_owner = owner

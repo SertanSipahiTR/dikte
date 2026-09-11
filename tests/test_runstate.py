@@ -150,6 +150,20 @@ class StartingARun(unittest.TestCase):
         self.assertFalse(runs.try_start(ASK, lambda: True))
         self.assertNotIn(ASK, runs.paste_override)
 
+    def test_a_refused_start_keeps_the_choice_of_the_run_whose_audio_is_on_its_way(self):
+        """Stop in the home window, then the shortcut before the audio lands:
+        the start is refused, and the choice not to paste is the stopped
+        run's - dropping it pasted the home's dictation into whatever had
+        focus."""
+        runs = RunState()
+        runs.try_start(DICTATION, lambda: True)
+        runs.paste_override[DICTATION] = False     # the home's Stop
+        runs.stop(DICTATION)
+        self.assertFalse(runs.try_start(DICTATION, lambda: True))
+        owner, wants_paste = runs.recorded()
+        self.assertEqual(owner, DICTATION)
+        self.assertIs(wants_paste, False)
+
     def test_a_refused_start_keeps_the_choice_of_the_recording_in_progress(self):
         runs = RunState()
         runs.paste_override[DICTATION] = False

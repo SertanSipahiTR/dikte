@@ -54,14 +54,23 @@ follows [Semantic Versioning](https://semver.org/).
   afterwards is neither pasted nor kept as the conversation's next turn. A
   cancelled command no longer reaches the next one, delivered while its
   thread was still finishing.
-- A redirect is held to the rule a configured address is: a key never
-  follows one to a plaintext address off this machine.
+- A redirect is held to the rule a configured address is: a key follows
+  one only to https, or to this machine over http - not to plaintext
+  elsewhere, and not to ftp.
 - A model's file name can no longer lead its download, or its deletion,
-  out of the models directory.
+  out of the models directory - whatever slashes or drive letter it
+  carries. A model path set in the configuration by hand is still read
+  as that path.
 - The startup sweep leaves every recording alone when the recovery ledger
-  cannot be read, rather than taking it for empty - also while a broken
-  one set aside (`recoveries.json.corrupt`) stands in the data directory;
-  and a ledger whose lock-down is refused is still written.
+  cannot be read, rather than taking it for empty - also for a month after
+  a broken one was set aside (`recoveries.json.corrupt`); a ledger that is
+  not valid UTF-8 counts as broken rather than stopping Dikte from
+  starting, and a ledger whose lock-down is refused is still written.
+- A history file with a byte that is not valid UTF-8 - a torn letter, a
+  file saved back in another encoding - is read with that character
+  replaced, rather than keeping the main window, and with it Dikte, from
+  opening; a trim that fails no longer stops the dictations queued behind
+  it.
 - The history is trimmed after the paste rather than before it: once it
   was full, every dictation waited for the rewrite before its words
   appeared.
@@ -69,18 +78,29 @@ follows [Semantic Versioning](https://semver.org/).
   for the agent's CLI on PATH twice a minute rather than twice a second.
 - Going back to the system look restores the settings window's own
   palette too, not only the main window's.
-- A start that is refused - the command button clicked while the
-  microphone is still finishing the last stop, or a terminal's
-  `--no-paste` - no longer leaves the next run unpasted.
+- A paste choice made for a run that did not happen - the command button
+  clicked while the microphone is still finishing the last stop, a
+  terminal's `--no-paste` on a request that started and stopped nothing -
+  no longer leaves the next run unpasted; a choice made at a stop still
+  belongs to the run it stopped.
+- A command called off before its turn came is neither transcribed nor
+  sent; one called off between its stop and its audio landing is thrown
+  away at a quit too, under the keep-audio setting, rather than kept.
 - The model lists: a list that lands late for a publisher no longer
   chosen is dropped; browsing to another publisher and back keeps the
-  model chosen there; a list that could not be fetched says why; the
-  publishers that fit this machine stay first once the list is fetched.
+  model chosen there; a list that could not be fetched says why and no
+  longer leaves the previous publisher's files on offer; the publishers
+  that fit this machine stay first once the list is fetched. The main
+  window's card keeps what it shows when the history is held by another
+  program for a moment.
+- A start that waits for another one moving the old directories says so,
+  rather than looking hung.
 - The main window's history page no longer offers a "Keep at most" box it
   could not save; a write-up started from a minutes page is stopped at a
   quit with its transcript kept; the File mode reads "Dosya" in Turkish.
-- The tests no longer write the data directories of the Windows machine
-  they run on: the temp-sweep tests had been writing its recovery ledger.
+- The tests no longer write the data directories or sweep the temp
+  directory of the Windows machine they run on: the temp-sweep tests had
+  been writing its recovery ledger.
 
 ## [1.4.0] — 2026-09-09
 

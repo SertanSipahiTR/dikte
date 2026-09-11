@@ -18,7 +18,7 @@ is shared and what has grown apart.
     and history pages (`settings.task_pages[...]`). This line's tabs are
     widgets of their own, so the home builds its own `FileTab`,
     `MinutesTab` and `HistoryTab` and owns them outright.
-  - The controller surface is this line's: `runs.state`/`ask_state`/
+  - The controller surface is this line's: `conf`, `runs.state`/`ask_state`/
     `meeting_state`/`recorder_owner`/`paused`/`recording`,
     `start`/`stop`/`start_ask`/`stop_ask`/`cancel_ask`/`_cancel`/
     `_toggle_pause`/`_toggle_meeting`/`cancel_meeting`, `_recorded_seconds`,
@@ -108,9 +108,10 @@ is shared and what has grown apart.
     tests say so in so many words).
   - Left out at first and brought over after the review of 2026-09-11:
     upstream's check that a list answers for the publisher it was asked
-    for, the reason a list failed staying on screen, and the fit-first
-    order surviving the fetched list. Added here and not upstream's: each
-    publisher keeps the model chosen in it.
+    for, a failed list emptying the box of the publisher before and its
+    reason staying on screen, and the fit-first order surviving the
+    fetched list. Added here and not upstream's: each publisher keeps the
+    model chosen in it.
   - Still left out: the typing debounce on the publisher box and the
     "This machine" row.
 - **Held here by:** `tests/test_ggml.py::MachineFit` (budget math with the

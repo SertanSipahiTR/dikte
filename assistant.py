@@ -663,8 +663,9 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
 
     It is the fallback for a machine with neither CLI on it, so it says what it
     knows and nothing else. The conversation is ours to keep here, since there
-    is no session on the other end to resume - `session` is the CLIs', and so
-    is `should_stop`: there is nothing here to stop but the request.
+    is no session on the other end to resume - `session` is the CLIs'. A stop
+    is answered at once: the request is left to run out on its thread, and
+    whatever it brings back is nobody's.
     """
     if on_stage:
         on_stage(t("Thinking…"))
@@ -690,8 +691,10 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
         finally:
             finished.set()
 
-    threading.Thread(target=request, daemon=True).start()
     stopped = should_stop if should_stop is not None else (lambda: False)
+    if stopped():
+        raise Cancelled()
+    threading.Thread(target=request, daemon=True).start()
     while not finished.wait(0.1):
         if stopped():
             raise Cancelled()

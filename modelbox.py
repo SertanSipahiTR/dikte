@@ -366,9 +366,11 @@ class LocalModelBox(QGroupBox):
             # model showing as missing and its Download doing nothing.
             return
         if error:
-            self._refresh_buttons()
-            # After the buttons, which write their own line over this one:
-            # why the list could not be had is what there is to read.
+            # What the publisher before offered is not this one's: the box
+            # keeps what is on this disk and the choice made, the way
+            # upstream empties it, and then says why the list could not be
+            # had - after the buttons, which write their own line.
+            self._fill_models([])
             self.status.setText(error)
             return
         if kind == "repos":

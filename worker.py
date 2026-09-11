@@ -159,6 +159,10 @@ class Pipeline(QObject):
                 self._current = job[0]
             try:
                 self._work(*job)
+            except Exception:    # noqa: BLE001 - one job's failure, not the queue's
+                # The thread going down with a job left the queue marked busy,
+                # and every run after it waited for good without a word.
+                traceback.print_exc()
             finally:
                 self._current = None
 
@@ -187,7 +191,10 @@ class Pipeline(QObject):
             waiting = [job[0] for job in self._jobs]
             self._jobs.clear()
             current = self._current
-        return ([current] if current else []) + waiting
+        # A run that failed has already kept its recording among the kept
+        # ones: its path is not there to be kept, or named, again.
+        return [path for path in ([current] if current else []) + waiting
+                if os.path.exists(path)]
 
     def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
               profile=None, text=None):
@@ -232,6 +239,10 @@ class Pipeline(QObject):
                 return
 
         try:
+            if ask and self._stop.is_set():
+                # Called off while it waited its turn: nothing of it - the
+                # transcription, the command - goes anywhere.
+                raise assistant.Cancelled()
             if live:
                 raw, model = live, stream.MODEL
             else:
@@ -356,9 +367,12 @@ class Pipeline(QObject):
             self._discard(wav_path)
 
     def _trim(self):
+        # Whatever it raises is said and left here: this runs in the run's
+        # last step, where raising skipped the recording's cleanup and took
+        # the queue down with it.
         try:
             cfg.trim_history(self.conf["history_limit"])
-        except OSError as exc:
+        except Exception as exc:    # noqa: BLE001
             print(f"dikte: could not trim the history: {exc}", file=sys.stderr)
 
     def _failure(self, message, wav_path, recorded):

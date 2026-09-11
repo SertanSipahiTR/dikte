@@ -692,6 +692,7 @@ class Dikte:
         before = runs.state
         # Only a request that said something about pasting changes it, so that
         # the stop half of a `start --paste` does not undo the start half.
+        earlier = runs.paste_override.get(DICTATION, _UNSET)
         if "paste" in request:
             runs.paste_override[DICTATION] = request["paste"]
         if cmd == "toggle":
@@ -704,14 +705,19 @@ class Dikte:
             if seconds > 0 and runs.state == RECORDING:
                 run = runs.run_id
                 QTimer.singleShot(int(seconds * 1000), lambda: self._auto_stop(run))
+        if "paste" in request and runs.state == before:
+            _put_back(runs.paste_override, DICTATION, earlier)
         runs.answer(DICTATION, before, runs.state, request.get("wait"), reply)
 
     def _ask_request(self, request, reply):
         runs = self.runs
         before = runs.ask_state
+        earlier = runs.paste_override.get(ASK, _UNSET)
         if "paste" in request:
             runs.paste_override[ASK] = request["paste"]
         self.toggle_ask()
+        if "paste" in request and runs.ask_state == before:
+            _put_back(runs.paste_override, ASK, earlier)
         runs.answer(ASK, before, runs.ask_state, request.get("wait"), reply)
 
     def _meeting_request(self, cmd, request, reply):
@@ -1272,24 +1278,23 @@ class Dikte:
         # Heard: the file is the pipeline's now, not the quit's to keep.
         self.recorder.take_landed()
         if self.runs.quitting:
-            # Past the quit nothing is started - a restart keeps the loop
-            # turning a moment longer - and a stop that landed after it is
-            # kept like the rest of what the quit could not finish. One the
-            # quit already moved is not there to be kept, or named, again.
+            # Past the quit nothing is started, should the loop still deliver
+            # a stop's announcement; the recording is dealt with like the
+            # rest of what the quit could not finish. One the quit already
+            # moved is not there to be kept, or named, again.
             if os.path.exists(wav_path):
-                self._keep_on_the_way_out(self.runs.recorder_owner or DICTATION,
-                                          wav_path)
+                self._settle_on_the_way_out(self.runs.recorder_owner or DICTATION,
+                                            wav_path)
             return
         owner, wants_paste = self.runs.recorded()
         profile, self._profile = self._profile, None
         self.recorder.chunk_sink = None
-        if owner == ASK and self._ask_cancel_pending is not None:
-            if self._ask_cancel_pending == self.runs.current.get(ASK):
-                # Cancelled while its audio was still on its way: thrown
-                # away here, and nothing that arrives late starts it.
-                self.ask_pipeline.discard_recording(wav_path)
-                return
-            # A flag from a run that never delivered: spent, not inherited.
+        if self._called_off(owner):
+            # Cancelled while its audio was still on its way: thrown away
+            # here, and nothing that arrives late starts it.
+            self.ask_pipeline.discard_recording(wav_path)
+            return
+        # A flag from a run that never delivered, or none: spent, not inherited.
         self._ask_cancel_pending = None
         run = (owner, wav_path, duration, rms_values, wants_paste, profile)
         if self._live_run is not None:
@@ -1623,7 +1628,7 @@ class Dikte:
             # nobody is left to take it either.
             owner = runs.recorder_owner or DICTATION
             self.recorder.wait_finished()
-            self._keep_on_the_way_out(owner, self.recorder.take_landed())
+            self._settle_on_the_way_out(owner, self.recorder.take_landed())
         # What the pipelines hold and will not finish now: the run being
         # worked on, until its words reached the history, and every one
         # queued behind it - seconds after speaking, or behind a slow
@@ -1643,6 +1648,21 @@ class Dikte:
         ggml.stop_all()
         self.tray.hide()
 
+    def _called_off(self, owner):
+        """Whether the run whose audio is landing is the command cancelled
+        in its stop gap."""
+        return (owner == ASK and self._ask_cancel_pending is not None
+                and self._ask_cancel_pending == self.runs.current.get(ASK))
+
+    def _settle_on_the_way_out(self, owner, wav_path):
+        """A recording landing at a quit: kept, or - a command called off in
+        its stop gap - put to the keep-audio policy like any cancelled run
+        rather than kept as one the quit could not finish."""
+        if wav_path and self._called_off(owner):
+            self.ask_pipeline.discard_recording(wav_path)
+            return
+        self._keep_on_the_way_out(owner, wav_path)
+
     def _keep_on_the_way_out(self, owner, wav_path):
         """Keep a recording whose run will not happen: through its own
         pipeline, and named for what it was in the note the user is told
@@ -1654,6 +1674,19 @@ class Dikte:
         what = "a command for the agent" if owner == ASK else "a dictation"
         print(f"dikte: {what} was not finished before quitting; "
               f"the recording is kept: {kept or wav_path}", file=sys.stderr)
+
+
+# A request that starts and stops nothing leaves the paste choices as it
+# found them: its choice had no run to belong to, and left standing it rode
+# on the next run started by key.
+_UNSET = object()
+
+
+def _put_back(overrides, owner, earlier):
+    if earlier is _UNSET:
+        overrides.pop(owner, None)
+    else:
+        overrides[owner] = earlier
 
 
 def _preview(text):

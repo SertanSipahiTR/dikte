@@ -702,6 +702,8 @@ class Catalogue(Local):
         self.assertNotIn("huge-00001-of-00009.gguf", names)
 
     def test_the_suggestions_come_first_and_the_rest_follow(self):
+        # A machine that holds every suggestion: the written order stands.
+        self.patch_attr(ggml, "total_memory", lambda: 64 * ggml.GB)
         listing = [{"id": "ggml-org/something-new-GGUF"},
                    {"id": ggml.SUGGESTED_LLM[0]}]
         with fake_urlopen(listing):
@@ -710,6 +712,7 @@ class Catalogue(Local):
         self.assertIn("ggml-org/something-new-GGUF", found)
 
     def test_an_unreachable_list_still_offers_the_suggestions(self):
+        self.patch_attr(ggml, "total_memory", lambda: 64 * ggml.GB)
         with fake_urlopen(url_error()):
             self.assertEqual(ggml.llm_repos(), list(ggml.SUGGESTED_LLM))
 
@@ -1292,3 +1295,32 @@ class ThePublishersInOrder(DikteTest):
 
         self.patch_attr(hub, "repos", offline)
         self.assertEqual(ggml.llm_repos(), list(ggml.suggested_llm()))
+
+
+class ModelNamesOnWindows(DikteTest):
+    """A drive in a name - "D:evil.gguf" - puts the file on another drive
+    however the slashes fall."""
+
+    def test_a_drive_in_a_name_stays_in_the_directory(self):
+        for name in ("D:evil.gguf", "sub/D:evil.gguf", "C:\\x\\D:evil.gguf"):
+            with self.subTest(name=name):
+                self.assertEqual(ggml.llm_model_path(name).parent,
+                                 ggml.MODELS_DIR / "llm")
+
+
+class AModelSetByHand(DikteTest):
+    """A path of one's own, set in the configuration by hand, is a path:
+    the name a list hands over is kept to the models directory, and the
+    setting a user typed is theirs."""
+
+    def test_an_absolute_setting_names_its_own_file(self):
+        own = self.path("shared", "ggml-own.bin")
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_bytes(b"x" * 64)
+        conf = self.config(local_model=str(own))
+        self.patch_attr(ggml, "program_path", lambda program, binary="": "whisper-server")
+        self.assertTrue(conf.local_whisper_ready())
+
+    def test_a_list_name_that_looks_absolute_stays_inside(self):
+        self.assertEqual(ggml.whisper_model_path("C:\\Windows\\evil.bin").parent,
+                         ggml.MODELS_DIR / "whisper")

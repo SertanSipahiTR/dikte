@@ -110,6 +110,48 @@ class Chain(DikteTest):
             pipeline._work(self.wav, 2.0, self.rms, False)
         self.assertEqual(order, ["paste", "trim"])
 
+    def test_a_trim_that_raises_neither_stops_the_run_nor_the_queue(self):
+        """The trim runs after the paste, in the run's last step; whatever it
+        raises is said and the run still ends as it should - its recording
+        dealt with, the next run started."""
+        self.conf["cleanup_enabled"] = False
+        pipeline = worker.Pipeline(self.conf)
+        done = []
+        pipeline.finished.connect(lambda *args: done.append(args))
+        second = make_wav(self.path("second.wav"), speech(2.0))
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", return_value="book it"), \
+                mock.patch.object(paste, "copy"), \
+                mock.patch.object(paste, "copy_bytes"), \
+                mock.patch.object(paste, "read_clipboard", return_value=None), \
+                mock.patch.object(paste, "press"), \
+                mock.patch.object(cfg, "trim_history",
+                                  side_effect=UnicodeDecodeError("utf-8", b"\xc5", 0, 1, "bad")), \
+                mock.patch.object(worker.time, "sleep", lambda seconds: None):
+            pipeline.run(self.wav, 2.0, self.rms)
+            pipeline._thread.join(timeout=5)
+            pipeline.run(second, 2.0, self.rms)
+            pipeline._thread.join(timeout=5)
+        self.assertFalse(pipeline._draining)
+        self.assertFalse(pathlib.Path(self.wav).exists(), "the recording was left behind")
+        self.assertFalse(pathlib.Path(second).exists())
+
+    def test_a_command_called_off_before_its_turn_is_not_sent(self):
+        """Called off while it waited behind the last one's tail: its turn
+        comes with its flag already up, and nothing of it - not the
+        transcription, not the command - goes anywhere."""
+        pipeline = worker.Pipeline(self.conf)
+        cancels = []
+        pipeline.cancelled.connect(lambda: cancels.append(True))
+        pipeline._stop.set()
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", return_value="email finance") as heard, \
+                mock.patch.object(assistant, "ask", return_value=("Sent.", "")) as asked:
+            pipeline._work(self.wav, 2.0, self.rms, True)
+        heard.assert_not_called()
+        asked.assert_not_called()
+        self.assertEqual(cancels, [True])
+
     def test_a_run_whose_words_are_in_the_history_is_not_handed_back(self):
         """Once the text is in the history the recording is no longer the
         only copy of it: a quit in the middle of the paste has nothing of
@@ -850,14 +892,57 @@ class Queue(DikteTest):
             started.set()
             gate.wait(5)
 
+        one, two = str(self.path("one.wav")), str(self.path("two.wav"))
+        for path in (one, two):
+            pathlib.Path(path).write_bytes(b"RIFF")
         with mock.patch.object(pipeline, "_work", side_effect=work):
-            pipeline.run("one.wav", 1.0)
+            pipeline.run(one, 1.0)
             self.assertTrue(started.wait(5))
-            pipeline.run("two.wav", 1.0)
-            self.assertEqual(pipeline.unfinished(), ["one.wav", "two.wav"])
+            pipeline.run(two, 1.0)
+            self.assertEqual(pipeline.unfinished(), [one, two])
             gate.set()
             pipeline._thread.join(timeout=5)
-        self.assertEqual(worked, ["one.wav"])
+        self.assertEqual(worked, [one])
+
+    def test_a_recording_already_moved_is_not_handed_back(self):
+        """A run that failed has already kept its recording among the kept
+        ones: the quit would name a path that is no longer there, and
+        record it against the sweep."""
+        pipeline = worker.Pipeline(self.config())
+        gate, started = threading.Event(), threading.Event()
+        gone = str(self.path("moved-by-its-failure.wav"))
+
+        def work(wav_path, *args, **kwargs):
+            started.set()
+            gate.wait(5)
+
+        with mock.patch.object(pipeline, "_work", side_effect=work):
+            pipeline.run(gone, 1.0)
+            self.assertTrue(started.wait(5))
+            self.assertEqual(pipeline.unfinished(), [])
+            gate.set()
+            pipeline._thread.join(timeout=5)
+
+    def test_a_job_that_raises_does_not_stop_the_queue_behind_it(self):
+        """A job the pipeline could not finish is that job's failure: the
+        thread that raised used to die with the queue marked busy, and every
+        dictation after it waited for good without a word."""
+        pipeline = worker.Pipeline(self.config())
+        worked = []
+
+        def work(wav_path, *args, **kwargs):
+            worked.append(wav_path)
+            if wav_path == "one.wav":
+                raise ValueError("a byte the history could not decode")
+
+        with mock.patch.object(pipeline, "_work", side_effect=work), \
+                contextlib.redirect_stderr(io.StringIO()):
+            pipeline.run("one.wav", 1.0)
+            pipeline._thread.join(timeout=5)
+            pipeline.run("two.wav", 1.0)
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(worked, ["one.wav", "two.wav"])
+        self.assertFalse(pipeline._draining)
 
     def test_a_cancel_does_not_reach_the_command_after_it(self):
         """The cancelled command's own thread can still be at its tail - its

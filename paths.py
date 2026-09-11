@@ -126,6 +126,9 @@ def _one_mover(new):
     try:
         deadline = time.monotonic() + MOVE_WAIT
         held = _lock(handle)
+        if not held:
+            print(f"dikte: another start is moving into {new}; waiting for it",
+                  file=sys.stderr)
         while not held and time.monotonic() < deadline:
             time.sleep(0.1)
             held = _lock(handle)

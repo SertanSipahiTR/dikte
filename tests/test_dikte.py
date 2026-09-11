@@ -2099,10 +2099,10 @@ class QuittingWhileTheStopFinishes(DikteTest):
 
 
 class AStopHeardAfterTheQuit(DikteTest):
-    """A stop's announcement can still arrive once the quit has run - a
-    restart keeps the loop turning a moment longer. Nothing is started past
-    the quit; a recording the quit did not keep is kept, and one it already
-    moved is not named twice."""
+    """A stop's announcement delivered once the quit has run - should the
+    loop turn once more after it. Nothing is started past the quit; a
+    recording the quit did not keep is kept, and one it already moved is
+    not named twice."""
 
     def test_it_starts_nothing_and_is_kept(self):
         app = built(self.config())
@@ -2462,6 +2462,68 @@ class Subscribing(DikteTest):
             {"event": "meeting", "phase": "failed",
              "base": "20260901-120000", "error": "the CLI died"},
         ])
+
+
+class ACommandCalledOffInItsStopGap(DikteTest):
+    """Cancelled between its stop and its audio landing: what lands is
+    thrown away under the keep-audio policy, at a quit as anywhere else,
+    and not kept as a run the quit could not finish."""
+
+    def gap_cancelled(self):
+        app = built(self.config())
+        app.start()
+        app.stop()
+        app._on_recorded("dictation.wav", 1.0, [0.1])    # a dictation in the pipeline
+        app.start_ask()
+        app.stop_ask()
+        app.cancel_ask()                                  # in the stop gap
+        wav = self.path("called-off.wav")
+        wav.write_bytes(b"RIFF")
+        return app, str(wav)
+
+    def test_the_quit_throws_it_away(self):
+        app, wav = self.gap_cancelled()
+        app.recorder.take_landed.return_value = wav
+        with mock.patch.object(dikte.ggml, "stop_all"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            app.shutdown()
+        app.ask_pipeline.discard_recording.assert_called_once_with(wav)
+        app.ask_pipeline.keep_recording.assert_not_called()
+
+    def test_so_does_its_announcement_heard_after_the_quit(self):
+        app, wav = self.gap_cancelled()
+        app.runs.quitting = True
+        with contextlib.redirect_stderr(io.StringIO()):
+            app._on_recorded(wav, 1.0, [0.1])
+        app.ask_pipeline.discard_recording.assert_called_once_with(wav)
+        app.ask_pipeline.keep_recording.assert_not_called()
+
+
+class ARequestThatDoesNothing(DikteTest):
+    """A terminal's --no-paste belongs to the run the request starts or
+    stops. A request that starts and stops nothing - a stop with nothing
+    recording, a command while the agent is busy - leaves no choice behind
+    for the next run started by key."""
+
+    def test_a_stop_with_nothing_recording(self):
+        app = built(self.config())
+        app._dictation_request("stop", {"paste": False}, lambda payload: None)
+        self.assertNotIn(dikte.DICTATION, app.runs.paste_override)
+
+    def test_a_command_while_the_agent_is_busy(self):
+        app = built(self.config())
+        app.start_ask()
+        app.stop_ask()
+        app._on_recorded("asked.wav", 1.0, [0.1])       # the agent at work
+        app._ask_request({"paste": False}, lambda payload: None)
+        self.assertNotIn(dikte.ASK, app.runs.paste_override)
+
+    def test_a_request_that_stops_a_run_keeps_its_choice(self):
+        app = built(self.config())
+        app.start()
+        app._dictation_request("stop", {"paste": False}, lambda payload: None)
+        owner, wants_paste = app.runs.recorded()
+        self.assertIs(wants_paste, False)
 
 
 if __name__ == "__main__":

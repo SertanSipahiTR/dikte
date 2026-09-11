@@ -865,8 +865,9 @@ def _file_name(name):
     whichever slash divides it. The name is its publisher's to choose, and
     the list can be one a user typed in; a folder or a ".." in it would put
     the download, and a later delete, somewhere else. A name that is
-    nothing but a climb names no file."""
-    last = re.split(r"[\\/]", str(name))[-1]
+    nothing but a climb names no file; a drive in it ("D:x.gguf") is cut
+    off with the folders."""
+    last = re.split(r"[\\/:]", str(name))[-1]
     return "" if last in (".", "..") else last
 
 
@@ -876,6 +877,23 @@ def whisper_model_path(name):
 
 def llm_model_path(name):
     return MODELS_DIR / "llm" / _file_name(name)
+
+
+def _set_by_hand(value, path_of):
+    """The model a setting names. A path of one's own, typed into the
+    configuration, is that path - the setting is the user's to write,
+    where a list's name is its publisher's; a name is a file among the
+    downloaded ones."""
+    value = str(value or "")
+    return pathlib.Path(value) if value and os.path.isabs(value) else path_of(value)
+
+
+def configured_whisper_model(value):
+    return _set_by_hand(value, whisper_model_path)
+
+
+def configured_llm_model(value):
+    return _set_by_hand(value, llm_model_path)
 
 
 def have_model(path):
@@ -1379,7 +1397,7 @@ def _whisper_args(settings):
     if not binary:
         raise LocalError(t("whisper.cpp is not installed. Settings → API and "
                            "models → Download."))
-    model = whisper_model_path(settings["model"])
+    model = configured_whisper_model(settings["model"])
     if not settings["model"] or not have_model(model):
         raise LocalError(t("No whisper model has been downloaded yet. "
                            "Settings → API and models → Download."))
@@ -1407,7 +1425,7 @@ def _llm_args(settings):
     if not binary:
         raise LocalError(t("llama.cpp is not installed. Settings → API and "
                            "models → Download."))
-    model = llm_model_path(settings["model"])
+    model = configured_llm_model(settings["model"])
     if not settings["model"] or not have_model(model):
         raise LocalError(t("No local cleanup model has been downloaded yet. "
                            "Settings → API and models → Download."))

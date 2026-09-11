@@ -18,12 +18,14 @@ import re
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
 import api
 import config as cfg
 import ggml
+import hub
 from tests.support import (
     DikteTest,
     fake_urlopen,
@@ -901,6 +903,29 @@ class RedirectsKeepThePolicy(DikteTest):
                          {"Authorization": "Bearer sk-secret"},
                          aborter=api.Aborter())
         self.assertEqual(self.caught, [])
+
+
+class RedirectsToOtherSchemes(DikteTest):
+    """urllib follows a redirect to ftp as well, with every header, and
+    through a proxy the key travels in plaintext: only https, or the
+    loopback over http, is followed."""
+
+    def test_a_redirect_to_ftp_is_refused(self):
+        handler = hub.PolicedRedirects()
+        request = urllib.request.Request("https://api.example.com/v1/models",
+                                         headers={"Authorization": "Bearer sk"})
+        with self.assertRaises(urllib.error.URLError):
+            handler.redirect_request(request, None, 302, "Found", {},
+                                     "ftp://files.example.com/key")
+
+    def test_https_and_the_loopback_are_still_followed(self):
+        handler = hub.PolicedRedirects()
+        request = urllib.request.Request("https://api.example.com/v1/models")
+        for target in ("https://cdn.example.com/x", "http://127.0.0.1:8080/x",
+                       "http://localhost/x"):
+            with self.subTest(target=target):
+                self.assertIsNotNone(handler.redirect_request(
+                    request, None, 302, "Found", {}, target))
 
 
 if __name__ == "__main__":

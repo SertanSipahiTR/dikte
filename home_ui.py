@@ -507,8 +507,15 @@ class HomeWindow(QWidget):
     def refresh_results(self, *_):
         # Taken before the read: a row landing in between changes the file
         # again, and the next tick reads it.
-        self._history_seen = self._history_signature()
+        seen = self._history_signature()
         rows = cfg.read_history(self.conf["history_limit"])
+        if not rows and seen is not None and seen[1] > 0:
+            # A history that is not empty read as empty: held by another
+            # program for a moment. The card keeps what it shows, and the
+            # next tick reads again.
+            self._history_seen = None
+            return
+        self._history_seen = seen
         result = next((row for row in reversed(rows) if row.get("mode") != "ask"), {})
         answer = next((row for row in reversed(rows) if row.get("mode") == "ask"), {})
         self._set_result(result, answer)

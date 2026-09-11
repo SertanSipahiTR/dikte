@@ -70,7 +70,10 @@ class PolicedRedirects(urllib.request.HTTPRedirectHandler):
     refuses."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if plaintext_off_machine(newurl):
+        # urllib follows ftp too, headers and all; only https, or the
+        # loopback over http, is somewhere a key may follow.
+        scheme = urllib.parse.urlsplit(newurl).scheme.lower()
+        if scheme not in ("http", "https") or plaintext_off_machine(newurl):
             try:
                 fp.close()
             except (AttributeError, OSError):

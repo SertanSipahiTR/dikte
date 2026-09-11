@@ -1032,6 +1032,16 @@ class AskOpenRouter(DikteTest):
                 assistant.ask("email finance", conf, should_stop=lambda: True)
         self.assertEqual(assistant.read_messages("openrouter", 1800), [])
 
+    def test_a_command_stopped_before_it_is_sent_sends_nothing(self):
+        conf = self.config(assistant_provider="openrouter",
+                           openrouter_api_key="sk-or-test")
+        with mock.patch.object(api, "chat", return_value="Sent.") as chat:
+            with self.assertRaises(assistant.Cancelled):
+                assistant._ask_openrouter("email finance", conf, None, None,
+                                          lambda: True)
+            time.sleep(0.2)
+        chat.assert_not_called()
+
     def test_a_stop_is_answered_at_once_not_when_the_request_is(self):
         conf = self.config(assistant_provider="openrouter",
                            openrouter_api_key="sk-or-test")

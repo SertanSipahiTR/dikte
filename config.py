@@ -10,6 +10,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 
 import api
 import ggml
@@ -869,12 +870,12 @@ class Config:
     def local_whisper_ready(self):
         return bool(ggml.program_path(ggml.WHISPER, self["local_binary"])
                     and self["local_model"]
-                    and ggml.have_model(ggml.whisper_model_path(self["local_model"])))
+                    and ggml.have_model(ggml.configured_whisper_model(self["local_model"])))
 
     def local_llm_ready(self):
         return bool(ggml.program_path(ggml.LLAMA, self["local_llm_binary"])
                     and self["local_llm_model"]
-                    and ggml.have_model(ggml.llm_model_path(self["local_llm_model"])))
+                    and ggml.have_model(ggml.configured_llm_model(self["local_llm_model"])))
 
     def apply_local(self):
         """Hand the local settings to the servers, restarting what they change."""
@@ -1043,7 +1044,10 @@ def append_history(entry):
 def read_history(limit=None):
     """Newest last. A limit of None (or 0) reads the whole file."""
     try:
-        with open(HISTORY_FILE, encoding="utf-8") as fh:
+        # A torn letter, or a file saved back in another encoding, costs a
+        # character rather than the history: the home reads it as the
+        # application starts.
+        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as fh:
             lines = fh.readlines()
     except OSError:
         return []
@@ -1078,7 +1082,7 @@ def trim_history(limit):
     if not limit or limit < 0:
         return
     try:
-        with open(HISTORY_FILE, encoding="utf-8") as fh:
+        with open(HISTORY_FILE, encoding="utf-8", errors="replace") as fh:
             lines = fh.readlines()
     except OSError:
         return
@@ -1235,6 +1239,11 @@ def _ledger():
         return set()
     except OSError as exc:
         raise _Unreadable from exc
+    except ValueError:
+        # Not UTF-8 - a power cut, a hand that saved it back as ANSI: as
+        # broken as unparseable, and set aside the same way.
+        _keep_the_broken_ledger()
+        raise _Unreadable from None
     try:
         rows = json.loads(text)
     except ValueError:
@@ -1262,7 +1271,11 @@ def sweep_spares():
     being there and unreadable, or broken now or set aside broken before.
     None is not "nothing": the sweep then spares every recording rather
     than guess which of them a user was told about."""
-    if RECOVERIES_FILE.with_suffix(".json.corrupt").exists():
+    try:
+        aside = RECOVERIES_FILE.with_suffix(".json.corrupt").stat()
+    except OSError:
+        aside = None
+    if aside is not None and time.time() - aside.st_mtime < BROKEN_LEDGER_HOLDS:
         return None
     try:
         return _ledger()
@@ -1270,12 +1283,23 @@ def sweep_spares():
         return None
 
 
+# How long a broken ledger, once set aside, keeps the sweep from taking any
+# recording: the while somebody could still be acting on a note about one.
+# Held for good, the leftovers of every later crash piled up in the temp
+# directory.
+BROKEN_LEDGER_HOLDS = 30 * 24 * 3600
+
+
 def _keep_the_broken_ledger():
     """Move a ledger that cannot be read aside, the way a broken config is
     kept: unparseable is not empty - an empty ledger protects nothing, and
     one left standing would stand until some later write replaced it."""
+    aside = RECOVERIES_FILE.with_suffix(".json.corrupt")
     try:
-        os.replace(RECOVERIES_FILE, RECOVERIES_FILE.with_suffix(".json.corrupt"))
+        os.replace(RECOVERIES_FILE, aside)
+        # Dated from now, not from its last write: the month the sweep
+        # holds off for runs from the moment it was found broken.
+        os.utime(aside, None)
     except OSError as exc:
         print(f"dikte: could not keep the broken recovery ledger ({exc})",
               file=sys.stderr)

@@ -195,6 +195,22 @@ class ThePublisherLists(DikteTest):
             box._fill_models(lists[repo])
         self.assertEqual(box.selected(), "A-q8.gguf")
 
+    def test_a_failed_list_does_not_leave_the_last_publishers_rows(self):
+        """A 404 for a publisher typed wrong left the previous publisher's
+        files on offer under the new name, and a Save wrote the two
+        together."""
+        lists = {"a/repo": [item("A-q4.gguf", 400 * MB), item("A-q8.gguf", 800 * MB)]}
+        box = self.llm_box(lambda repo: lists[repo], ["a/repo", "b/typo"])
+        box.load("A-q8.gguf", "a/repo")
+        box._fill_models(lists["a/repo"])
+        box.repo.blockSignals(True)
+        box.repo.setCurrentText("b/typo")
+        box.repo.blockSignals(False)
+        box._on_listed([("models", [], "b/typo")], "HTTP 404")
+        names = [box.model.itemData(row) for row in range(box.model.count())]
+        self.assertNotIn("A-q4.gguf", names)
+        self.assertIn("404", box.status.text())
+
     def test_a_list_that_could_not_be_fetched_says_why(self):
         """The reason a list failed was written and overwritten in the same
         breath by the line about the model: nobody saw the 404."""

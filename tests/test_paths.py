@@ -83,6 +83,23 @@ class TheTestSandbox(unittest.TestCase):
             with self.subTest(path=str(path)):
                 self.assertTrue(str(path).startswith(tests._SANDBOX), path)
 
+    def test_the_old_places_a_migration_reads_are_the_sandboxes(self):
+        """A migration run by a test without a pretend home reads the old
+        places from the XDG variables: the cache one unset, it would have
+        moved the machine's own ~/.cache/dikte into the sandbox."""
+        import tests
+        for path in paths.former("win32"):
+            with self.subTest(path=str(path)):
+                self.assertTrue(str(path).startswith(tests._SANDBOX), path)
+
+    def test_the_temp_directory_is_the_sandboxes(self):
+        """The startup sweep runs over the temp directory, and two tests run
+        the application's start: over the machine's own temp directory,
+        with the sandbox's empty ledger, it deleted recordings a user had
+        been told about."""
+        import tests
+        self.assertTrue(tempfile.gettempdir().startswith(tests._SANDBOX))
+
 
 class SweepingTemp(DikteTest):
     """What a crash left in the temp directory: a recording that never
@@ -242,6 +259,23 @@ class Migrating(unittest.TestCase):
         self.assertTrue(results["a"])
         self.assertEqual(sorted(p.name for p in (new / "meetings").iterdir()),
                          ["01.wav", "02.wav", "03.wav"])
+
+    def test_a_start_that_waits_for_another_mover_says_so(self):
+        """A terminal command during the first start's migration waits for
+        it; a wait with no word looked like a hang."""
+        old, new = self.root / "old", self.root / "new"
+        old.mkdir(parents=True)
+        (old / "config.json").write_text("{}", encoding="utf-8")
+        new.mkdir(parents=True)
+        holder = open(new / ".moving.lock", "a+b")
+        self.addCleanup(holder.close)
+        self.assertTrue(paths._lock(holder))
+        heard = io.StringIO()
+        with mock.patch.object(paths, "MOVE_WAIT", 0.3), \
+                contextlib.redirect_stderr(heard):
+            self.assertFalse(paths._move_into(old, new))
+        self.assertIn("waiting", heard.getvalue())
+        paths._unlock(holder)
 
     def test_what_an_earlier_dikte_left_is_moved_once(self):
         self.old(".config", "dikte", "config.json")

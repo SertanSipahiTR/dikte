@@ -262,6 +262,30 @@ class TheHome(DikteTest):
             self.assertEqual(read.call_count, 1)
         self.assertEqual(window.latest_text.toPlainText(), "and one more")
 
+    def test_a_read_that_fails_does_not_blank_the_card(self):
+        """Held by another program for a moment, the history reads as empty:
+        the card keeps what it shows, and the next tick reads it again
+        rather than taking the empty read for the file's content."""
+        app, window = self.home()
+        cfg.append_history({"text": "first", "ts": "t-1", "duration": 1.0,
+                            "mode": "dictation"})
+        window.refresh()
+        cfg.append_history({"text": "second", "ts": "t-2", "duration": 1.0,
+                            "mode": "dictation"})
+        with mock.patch.object(cfg, "read_history", return_value=[]):
+            window.refresh()
+        self.assertEqual(window.latest_text.toPlainText(), "first")
+        window.refresh()
+        self.assertEqual(window.latest_text.toPlainText(), "second")
+
+    def test_the_home_opens_on_a_history_that_is_not_utf8(self):
+        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.HISTORY_FILE.write_bytes(
+            b'{"text": "g\xfczel", "ts": "t-1", "duration": 1.0, "mode": ""}\n')
+        app, window = self.home()
+        window.refresh()
+        self.assertTrue(window.latest_text.toPlainText())
+
     def test_the_tick_does_not_search_the_path_every_time(self):
         app, window = self.home()
         window.refresh()
