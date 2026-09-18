@@ -103,6 +103,51 @@ class TwoExecutables(unittest.TestCase):
         build_windows.check_executables(build_windows.DIST)
 
 
+class RuntimeSmokeTest(unittest.TestCase):
+    """A build is useful only when Windows can load and start it."""
+
+    def test_the_console_executable_is_started_and_asked_for_help(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-smoke-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        cli = root / "dikte-cli.exe"
+        cli.touch()
+        completed = mock.Mock(returncode=0, stdout="usage: dikte", stderr="")
+        with mock.patch.object(build_windows.subprocess, "run",
+                               return_value=completed) as run:
+            build_windows.check_runtime(root)
+        command = run.call_args.args[0]
+        self.assertEqual(command, [str(cli), "--help"])
+        self.assertEqual(run.call_args.kwargs["cwd"], root)
+        self.assertTrue(run.call_args.kwargs["capture_output"])
+
+    def test_a_build_that_cannot_start_is_refused_with_its_error(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-smoke-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "dikte-cli.exe").touch()
+        completed = mock.Mock(returncode=1, stdout="", stderr="QtCore failed")
+        with mock.patch.object(build_windows.subprocess, "run",
+                               return_value=completed):
+            with self.assertRaises(SystemExit) as caught:
+                build_windows.check_runtime(root)
+        self.assertIn("QtCore failed", str(caught.exception))
+
+
+class HermeticBuildEnvironment(unittest.TestCase):
+    """Unrelated DLLs on the caller's PATH must not enter the package."""
+
+    def test_pyinstaller_gets_only_windows_and_python_paths(self):
+        hostile = str(pathlib.Path("C:/tools/poppler"))
+        with mock.patch.dict(build_windows.os.environ,
+                             {"PATH": hostile, "SystemRoot": "C:/Windows"}), \
+                mock.patch.object(build_windows.subprocess, "run") as run:
+            build_windows.run_pyinstaller(clean=False)
+        environment = run.call_args.kwargs["env"]
+        self.assertNotIn(hostile.lower(), environment["PATH"].lower())
+        self.assertIn("system32", environment["PATH"].lower())
+        self.assertIn(str(pathlib.Path(build_windows.sys.executable).parent).lower(),
+                      environment["PATH"].lower())
+
+
 class BundledFfmpeg(unittest.TestCase):
     """Recording on Windows goes through ffmpeg, and Windows ships nothing
     like it: a download that carried none was an application that could not

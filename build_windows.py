@@ -95,10 +95,22 @@ def run_pyinstaller(clean):
                "--workpath", str(BUILD / "work")]
     if clean:
         command.append("--clean")
+    # PyInstaller searches PATH while resolving imported DLLs.  A caller may
+    # have another application's ICU, OpenSSL, or Qt runtime there; collecting
+    # one of those can make a build that succeeds but cannot start.  The
+    # packages' own hooks add their private DLL directories themselves.
+    environment = os.environ.copy()
+    windows = pathlib.Path(environment.get("SystemRoot", r"C:\Windows"))
+    environment["PATH"] = os.pathsep.join(dict.fromkeys(map(str, (
+        windows / "System32",
+        windows,
+        pathlib.Path(sys.executable).parent,
+        pathlib.Path(sys.base_prefix),
+    ))))
     # Passed here as everywhere else. It stops a new console being made; the
     # one this is run from is still inherited, so the output still arrives.
     subprocess.run(command, cwd=HERE, check=True,
-                   creationflags=spawn.NO_WINDOW)
+                   creationflags=spawn.NO_WINDOW, env=environment)
 
 
 def pe_subsystem(path):
@@ -125,6 +137,26 @@ def check_executables(dist):
         if found != wanted:
             raise SystemExit(f"{name} is subsystem {found}, expected {wanted}: "
                              "the two executables collided into one file")
+
+
+def check_runtime(dist):
+    """Start the console build once so missing DLLs cannot ship unnoticed."""
+    dist = pathlib.Path(dist)
+    cli = dist / "dikte-cli.exe"
+    try:
+        completed = subprocess.run(
+            [str(cli), "--help"], cwd=dist, capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=30,
+            creationflags=spawn.NO_WINDOW,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"{cli.name} could not start: {error}") from error
+    if completed.returncode:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise SystemExit(
+            f"{cli.name} started with exit code {completed.returncode}"
+            + (f":\n{detail}" if detail else "")
+        )
 
 
 def verify_sha256(path, expected):
@@ -306,6 +338,7 @@ def main():
             f"  {sys.executable} build_windows.py --no-build --shortcut"
         )
     check_executables(DIST)
+    check_runtime(DIST)
     copy_license(DIST)
 
     if opts.no_ffmpeg:
