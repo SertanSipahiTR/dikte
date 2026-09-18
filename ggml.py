@@ -391,6 +391,18 @@ def _command_line_linux(pid):
     return blob.replace(b"\0", b" ").decode("utf-8", "replace")
 
 
+def _command_args_linux(pid):
+    """The exact argv of a process, or an empty list when it cannot be read."""
+    try:
+        blob = pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    parts = blob.split(b"\0")
+    if parts and parts[-1] == b"":
+        parts.pop()
+    return [os.fsdecode(part) for part in parts]
+
+
 def _command_line_windows(pid):
     """Windows keeps a command line inside the process rather than in a file,
     and WMI is the supported way to ask another one for its own.
@@ -1205,10 +1217,11 @@ class Server:
             except OSError as exc:
                 raise LocalError(t("Could not start {name}: {error}",
                                    name=self.program.name, error=exc)) from exc
+            command = args + ["--host", HOST, "--port", str(port)]
             try:
                 with sink:
                     proc = subprocess.Popen(
-                        args + ["--host", HOST, "--port", str(port)],
+                        command,
                         stdout=sink, stderr=subprocess.STDOUT,
                         stdin=subprocess.DEVNULL,
                         creationflags=spawn.NO_WINDOW,
@@ -1219,7 +1232,7 @@ class Server:
 
             # Written before it is ready rather than after, so that a kill
             # during the model load leaves something for the sweep to find.
-            self._remember(proc.pid)
+            self._remember(proc.pid, command)
             try:
                 ready = self._wait_ready(proc, port)
             except BaseException:
@@ -1326,12 +1339,19 @@ class Server:
     def _pid_file(self):
         return DATA_DIR / f"{self.program.name}-server.pid"
 
-    def _remember(self, pid):
+    def _remember(self, pid, command=None):
         try:
             path = self._pid_file()
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(str(pid))
-        except OSError:
+            # Old releases wrote only the integer. Keep accepting that below,
+            # while new launches remember the exact argv: a custom binary and
+            # custom model can both live outside DATA_DIR and still be proved
+            # to be this child rather than a process that reused its pid.
+            record = (json.dumps({"pid": int(pid),
+                                  "command": [os.fspath(arg) for arg in command]})
+                      if command else str(pid))
+            path.write_text(record, encoding="utf-8")
+        except (OSError, TypeError, ValueError):
             pass      # the sweep is a safety net, not something to fail a run over
 
     def _forget(self):
@@ -1340,7 +1360,7 @@ class Server:
         except OSError:
             pass
 
-    def _is_ours(self, pid):
+    def _is_ours(self, pid, command=None):
         """Whether that pid is still the server this Dikte started.
 
         Asked because pids are handed out again: by the time anyone looks, the
@@ -1355,6 +1375,18 @@ class Server:
             # killed Dikte left behind usually points at. Settled, and without
             # the seconds the command line costs.
             return False
+        if command:
+            # The launch record is stronger than a directory heuristic and
+            # covers paths chosen by hand. Match the whole command, including
+            # its one-use port, so a reused pid running another copy of the
+            # same server is left alone.
+            if sys.platform == "win32":
+                actual = _command_line(pid)
+                expected = subprocess.list2cmdline(command)
+                return (bool(actual)
+                        and os.path.normcase(actual.strip())
+                        == os.path.normcase(expected.strip()))
+            return _command_args_linux(pid) == command
         if image and self.program.binary in image and str(DATA_DIR) in image:
             # A server this installed runs from a program inside its own data
             # directory, so where it is running from already carries both of
@@ -1376,11 +1408,27 @@ class Server:
         anything.
         """
         try:
-            pid = int(self._pid_file().read_text().strip())
-        except (OSError, ValueError):
+            raw = self._pid_file().read_text(encoding="utf-8").strip()
+            record = json.loads(raw)
+            if isinstance(record, dict):
+                pid = record.get("pid")
+                if not isinstance(pid, int) or isinstance(pid, bool):
+                    return False
+                command = record.get("command")
+                if not (isinstance(command, list)
+                        and command
+                        and all(isinstance(arg, str) for arg in command)):
+                    return False
+            else:
+                if not isinstance(record, int) or isinstance(record, bool):
+                    return False
+                pid, command = record, None
+            if pid <= 0:
+                return False
+        except (OSError, ValueError, TypeError):
             return False
         self._forget()
-        if not self._is_ours(pid):
+        if not self._is_ours(pid, command):
             return False
         try:
             os.kill(pid, signal.SIGTERM)

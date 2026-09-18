@@ -1152,6 +1152,37 @@ class Servers(Local):
         self.assertTrue(server.sweep())
         proc.wait(timeout=10)
 
+    def test_a_server_using_only_paths_outside_diktes_data_is_swept_up(self):
+        """A model and program chosen by hand need not mention DATA_DIR.
+
+        The launch record itself is still enough to distinguish the child
+        from a reused pid, so a hard-killed Dikte must not leave it behind.
+        """
+        script = self.path("custom", "whisper-server.py")
+        script.parent.mkdir(parents=True)
+        script.write_text(STAND_IN)
+        model = self.path("custom", "model.bin")
+        model.write_bytes(b"model")
+        server = ggml.Server(
+            ggml.WHISPER,
+            lambda values: [sys.executable, str(script), "--model", str(model)],
+            {},
+        )
+        self.servers.append(server)
+        self.addCleanup(server.stop)
+        server.serve()
+        proc, server._proc = server._proc, None
+        try:
+            self.assertNotIn(str(ggml.DATA_DIR), str(script))
+            self.assertNotIn(str(ggml.DATA_DIR), str(model))
+            self.assertTrue(server.sweep())
+            proc.wait(timeout=10)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            # Keep a regression in this test from leaking its stand-in server.
+            if proc.poll() is None:
+                server._proc = proc
+
     def test_no_pid_file_is_nothing_to_sweep(self):
         self.assertFalse(self.server().sweep())
 

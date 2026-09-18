@@ -161,10 +161,15 @@ class Chain(DikteTest):
         self.conf["cleanup_enabled"] = False
         pipeline = worker.Pipeline(self.conf)
         pressing, go_on = threading.Event(), threading.Event()
+        handed_back, closed = [], threading.Event()
 
         def press(*args, **kwargs):
             pressing.set()
             go_on.wait(5)
+
+        def close():
+            handed_back.extend(pipeline.unfinished())
+            closed.set()
 
         with contextlib.redirect_stderr(io.StringIO()), \
                 mock.patch.object(api, "transcribe", return_value="book it"), \
@@ -175,9 +180,41 @@ class Chain(DikteTest):
                 mock.patch.object(worker.time, "sleep", lambda seconds: None):
             pipeline.run(self.wav, 2.0, self.rms)
             self.assertTrue(pressing.wait(5))
-            self.assertEqual(pipeline.unfinished(), [])
+            closing = threading.Thread(target=close)
+            closing.start()
+            self.assertFalse(closed.wait(0.1), "quit passed an in-flight paste")
+            go_on.set()
+            closing.join(timeout=5)
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(handed_back, [])
+
+    def test_quitting_after_history_stops_clipboard_and_paste(self):
+        """A late result must not type into the app focused after restart."""
+        self.conf["cleanup_enabled"] = False
+        pipeline = worker.Pipeline(self.conf)
+        written, go_on = threading.Event(), threading.Event()
+        real_append = cfg.append_history
+
+        def append_then_wait(entry):
+            real_append(entry)
+            written.set()
+            go_on.wait(5)
+
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", return_value="book it"), \
+                mock.patch.object(cfg, "append_history", side_effect=append_then_wait), \
+                mock.patch.object(paste, "copy") as copy, \
+                mock.patch.object(paste, "read_clipboard", return_value=None), \
+                mock.patch.object(paste, "press") as press, \
+                mock.patch.object(worker.time, "sleep", lambda seconds: None):
+            pipeline.run(self.wav, 2.0, self.rms)
+            self.assertTrue(written.wait(5))
+            pipeline.unfinished()
             go_on.set()
             pipeline._thread.join(timeout=5)
+
+        copy.assert_not_called()
+        press.assert_not_called()
 
     def test_a_dictation_is_transcribed_cleaned_copied_and_pasted(self):
         run = self.run_chain()

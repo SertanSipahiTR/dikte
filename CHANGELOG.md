@@ -36,6 +36,24 @@ follows [Semantic Versioning](https://semver.org/).
   made in one publisher's list no longer follows the box into another's.
 
 ### Fixed
+- A local whisper or llama server started from a custom absolute binary/model
+  path is now identified by its exact recorded command after a hard crash, so
+  the next Dikte start can remove the orphan without mistaking a reused PID
+  for its own process.
+- Quit and restart now close a pipeline's clipboard/keyboard gate and cancel
+  an assistant request in flight. A transcription that finishes late may
+  still reach History, but it cannot copy or paste into the window that gains
+  focus during shutdown or after restart.
+- Windows builds now resolve DLLs in an isolated system/Python environment,
+  so an unrelated Qt, ICU or OpenSSL runtime on the build machine's `PATH`
+  cannot be copied into the package. The build also starts `dikte-cli.exe`
+  once and refuses to finish if Windows cannot load it.
+- A meeting no longer requires somebody to speak during a 0.8-second
+  microphone probe before it may start. Opening the real microphone and
+  speaker devices is the readiness check; a quiet microphone lets the
+  meeting and its far-side channel keep recording. If the microphone channel
+  remains mostly empty for ten seconds, Dikte gives one non-blocking warning
+  while the recording continues.
 - A model list fetched in the background no longer reports into a model
   box the settings window has left behind; the fetch is given up quietly
   instead of raising inside a thread nobody is reading.

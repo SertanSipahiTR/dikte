@@ -122,6 +122,11 @@ class Pipeline(QObject):
         self._jobs = collections.deque()
         self._draining = False
         self._jobs_lock = threading.Lock()
+        # Clipboard and keyboard effects are one small critical section. A
+        # quit takes the same lock to close the gate, so restart cannot race a
+        # late transcription and receive its copy or paste in the new focus.
+        self._effects_lock = threading.Lock()
+        self._quitting = threading.Event()
 
     @property
     def busy(self):
@@ -196,7 +201,17 @@ class Pipeline(QObject):
         the application is going: the one being worked on, until its words
         reached the history, and every one waiting its turn - taken out of
         the queue, so none of them is started after it has been kept."""
+        # Close this while holding the same gate the effects use. If an effect
+        # already owns it, that effect finishes before shutdown continues; if
+        # shutdown wins, every later result sees the flag and stops at history.
+        with self._effects_lock:
+            self._quitting.set()
         with self._jobs_lock:
+            # A command already inside the assistant can honour this while the
+            # application is on its way out. Set both because the latest job
+            # may still be waiting behind the current one.
+            self._stop.set()
+            self._latest_stop.set()
             waiting = [job[0] for job in self._jobs]
             self._jobs.clear()
             current = self._current
@@ -345,16 +360,20 @@ class Pipeline(QObject):
             # only copy of them, and a quit has nothing of this run to keep.
             self._current = None
 
-            with _paste_lock:
-                previous = paste.read_clipboard() if conf["restore_clipboard"] else None
-                paste.copy(text)
+            with self._effects_lock:
+                if self._quitting.is_set():
+                    return
+                with _paste_lock:
+                    previous = (paste.read_clipboard()
+                                if conf["restore_clipboard"] else None)
+                    paste.copy(text)
 
-                if wants_paste:
-                    self.stage.emit(t("Pasting…"))
-                    paste.press(paste_shortcut)
-                    # Only when the clipboard still holds what we copied:
-                    # paste.restore looks before it puts anything back.
-                    paste.restore(previous, text)
+                    if wants_paste:
+                        self.stage.emit(t("Pasting…"))
+                        paste.press(paste_shortcut)
+                        # Only when the clipboard still holds what we copied:
+                        # paste.restore looks before it puts anything back.
+                        paste.restore(previous, text)
 
             self.finished.emit(raw, text, warning)
 
