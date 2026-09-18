@@ -24,9 +24,6 @@ DICTATION, ASK = "dictation", "ask"
 # hour of audio takes minutes, and dictation should not be held hostage to it.
 MEETING = "meeting"
 M_IDLE, M_RECORDING, M_WORKING = "idle", "recording", "working"
-# Not a state the meeting is ever in, but the answer a request gets while
-# the microphone is being asked: idle would be wrong.
-M_STARTING = "starting"
 
 
 def _cancelled():
@@ -67,11 +64,7 @@ class RunState:
         # no other, now that dictations queue and end in their own time.
         self.current = {}
         self.queued = []
-        # Whether a microphone probe is out answering for a meeting start,
-        # so a second start behind it cannot put a second probe - or a
-        # second recorder - on the same microphone.
-        self.meeting_probing = False
-        # A probe answered into a shutdown must be dropped, not obeyed.
+        # A meeting start arriving during shutdown must be dropped, not obeyed.
         self.quitting = False
         self.meeting_base = ""
         # The base of the run the working state is about, so a finished or
@@ -236,13 +229,6 @@ class RunState:
 
     # ---- the meeting --------------------------------------------------------
 
-    @property
-    def meeting_answer(self):
-        """The meeting's state as a request is told it: a start is under
-        way for as long as the microphone is being asked, and the state
-        has not moved yet."""
-        return M_STARTING if self.meeting_probing else self.meeting_state
-
     def _move_meeting(self, state):
         self.meeting_state = state
         if state != M_WORKING:
@@ -251,25 +237,6 @@ class RunState:
             self.working_base = ""
             self.meeting_message = ""
         self._changed(MEETING, state)
-
-    def probed(self):
-        """The microphone has answered. True when the meeting may start on
-        it; False when the answer is stale - the state moved on by another
-        road while the microphone was asked, or the instance is on its way
-        out - with whoever waited told so."""
-        self.meeting_probing = False
-        if self.quitting or self.meeting_state != M_IDLE:
-            self.settle(MEETING, {
-                "ok": False, "state": self.meeting_state,
-                "error": ("nothing was started; dikte is quitting"
-                          if self.quitting else
-                          f"nothing was started; meeting is {self.meeting_state}")})
-            return False
-        return True
-
-    def meeting_refused(self, message):
-        """The microphone was there, and carrying nothing."""
-        self.settle(MEETING, {"ok": False, "state": M_IDLE, "error": message})
 
     def meeting_started(self, base):
         self.meeting_base = base

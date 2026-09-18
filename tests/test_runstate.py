@@ -12,7 +12,7 @@ they are: rules, with no tray icon in the way.
 import unittest
 
 from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,
-                      M_STARTING, M_WORKING, MEETING, RECORDING, RunState)
+                      M_WORKING, MEETING, RECORDING, RunState)
 
 
 def taken():
@@ -520,57 +520,6 @@ class WhoWaits(unittest.TestCase):
 
 
 class StartingAMeeting(unittest.TestCase):
-    """The microphone is asked on a thread before the hour is given to it,
-    and the state does not move until it has answered."""
-
-    def test_a_request_while_the_microphone_is_asked_hears_starting(self):
-        runs = RunState()
-        self.assertEqual(runs.meeting_answer, M_IDLE)
-        runs.meeting_probing = True
-        self.assertEqual(runs.meeting_answer, M_STARTING)
-        self.assertEqual(runs.meeting_state, M_IDLE, "idle would be wrong to say")
-
-    def test_the_microphone_s_answer_starts_the_meeting_it_was_asked_for(self):
-        runs = RunState()
-        runs.meeting_probing = True
-        self.assertTrue(runs.probed())
-        self.assertFalse(runs.meeting_probing)
-
-    def test_an_answer_after_the_meeting_started_another_way_is_stale(self):
-        """A second start under it is the recorder's way of losing the
-        first hour; whoever waited is told what happened instead."""
-        runs = RunState()
-        replies = []
-        runs.meeting_probing = True
-        runs.answer(MEETING, M_IDLE, M_STARTING, True, replies.append)
-        runs.meeting_started("20260907-100000")
-        self.assertFalse(runs.probed())
-        self.assertEqual(replies, [{
-            "ok": False, "state": "recording",
-            "error": "nothing was started; meeting is recording"}])
-
-    def test_an_answer_into_a_quit_is_dropped(self):
-        runs = RunState()
-        replies = []
-        runs.meeting_probing = True
-        runs.answer(MEETING, M_IDLE, M_STARTING, True, replies.append)
-        runs.quitting = True
-        self.assertFalse(runs.probed())
-        self.assertEqual(replies, [{"ok": False, "state": "idle",
-                                    "error": "nothing was started; dikte is quitting"}])
-
-    def test_a_dead_microphone_s_refusal_reaches_who_waited(self):
-        runs = RunState()
-        replies = []
-        runs.meeting_probing = True
-        runs.answer(MEETING, M_IDLE, M_STARTING, True, replies.append)
-        runs.probed()
-        runs.meeting_refused("The microphone is coming through as silence")
-        self.assertEqual(runs.meeting_state, M_IDLE)
-        self.assertEqual(replies, [{
-            "ok": False, "state": "idle",
-            "error": "The microphone is coming through as silence"}])
-
     def test_a_started_meeting_records_under_its_base(self):
         told = Told()
         runs = RunState(changed=told)

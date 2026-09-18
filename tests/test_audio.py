@@ -1912,6 +1912,38 @@ class MeetingToWav(DikteTest):
         self.assertEqual([name for name in os.listdir(os.path.dirname(path))],
                          ["meeting.wav"])
 
+    def test_a_silent_microphone_warns_while_the_far_side_keeps_recording(self):
+        recorder = audio.MeetingRecorder()
+        warnings, stopped, failures = [], [], []
+        recorder.warned.connect(warnings.append)
+        recorder.stopped.connect(lambda *args: stopped.append(args))
+        recorder.failed.connect(failures.append)
+        path = str(self.path("meetings", "remote-only.wav"))
+        data = stereo(silence(11.0), tone(11.0))
+        with self.capture_patches(FakeProcess(data)):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            _app.processEvents()
+            self.assertEqual(len(warnings), 1,
+                             "the warning waited until the meeting ended")
+            recorder.stop()
+        self.assertEqual(failures, [])
+        self.assertEqual(len(stopped), 1)
+        self.assertTrue(os.path.exists(path))
+        self.assertIn("still being recorded", warnings[0])
+
+    def test_a_live_microphone_does_not_raise_the_silence_warning(self):
+        recorder = audio.MeetingRecorder()
+        warnings = []
+        recorder.warned.connect(warnings.append)
+        path = str(self.path("meetings", "both-sides.wav"))
+        with self.capture_patches(FakeProcess(stereo(tone(11.0), tone(11.0)))):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            _app.processEvents()
+            recorder.stop()
+        self.assertEqual(warnings, [])
+
     def test_the_recording_only_lands_once_it_is_closed(self):
         recorder = audio.MeetingRecorder()
         path = str(self.path("meetings", "meeting.wav"))

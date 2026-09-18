@@ -921,12 +921,12 @@ TR = {
     "Settings → Meeting.":
         "Hangi ses çıkışının kaydedileceği anlaşılamadı. Ayarlar → Toplantı "
         "sekmesinden seç.",
-    "The microphone is coming through as silence, so the meeting was not "
-    "started. Check the mute key, the headset, and Settings → Meeting, "
-    "then try again.":
-        "Mikrofon sessizlik olarak geliyor, bu yüzden toplantı "
-        "başlatılmadı. Sessizlik tuşunu, kulaklığı ve Ayarlar → Toplantı'yı "
-        "kontrol et, sonra yeniden dene.",
+    "The meeting microphone has delivered almost no signal for {seconds} "
+    "seconds. The meeting is still being recorded, including the other side. "
+    "Check mute and Settings → Meeting.":
+        "Toplantı mikrofonundan {seconds} saniyedir neredeyse hiç sinyal "
+        "gelmiyor. Karşı taraf dahil toplantı kaydedilmeye devam ediyor. "
+        "Sessizlik ayarını ve Ayarlar → Toplantı'yı kontrol et.",
     "Nothing was recorded: {error}": "Hiçbir şey kaydedilmedi: {error}",
     "Transcribing {side}: {index}/{count}…":
         "{side} yazıya çevriliyor: {index}/{count}…",

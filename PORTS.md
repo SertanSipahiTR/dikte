@@ -5,6 +5,27 @@ with where it came from, why it came, what changed on the way, and the tests
 that hold it here. Written so that a later merge or a later port knows what
 is shared and what has grown apart.
 
+## meeting microphone warning — record first, warn without blocking
+
+- **Source:** upstream `v2.0.0` (`b6a15fd`), `dikte/app.py:965-990` and
+  `dikte/audio.py:332-604`. Upstream opens the actual meeting devices without
+  asking for speech first. For split-device capture it counts exact zeroes in
+  the microphone channel; after a recording of at least ten seconds that is
+  more than half empty, it keeps the far-side recording and emits a warning.
+- **Why:** this line's 0.8-second preflight mistook a quiet user for a dead
+  device and refused a valid meeting. It also sampled only the microphone, so
+  the other participants could already be speaking and still be discarded.
+- **Adapted:** the hard preflight and its `starting` state are removed. This
+  line's recorder already receives interleaved stereo on every platform, so it
+  counts exact zeroes in the left/microphone channel for both Windows WASAPI
+  and PulseAudio. The one warning arrives after ten seconds **while recording
+  continues**, rather than after the meeting has ended. Real device-open
+  failures remain blocking and travel through `MeetingRecorder.failed`.
+- **Held here by:** `tests/test_dikte.py::MeetingsStartWithoutSpeech`,
+  `MeetingStartRequests`, `MeetingAudioWarnings`, and
+  `tests/test_audio.py::MeetingToWav` (remote-only audio warns but is kept;
+  a live microphone does not warn).
+
 ## home_ui.py — the main window
 
 - **Source:** upstream `v2.0.0` (`b6a15fd`), `dikte/home_ui.py` - the mode

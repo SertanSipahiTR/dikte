@@ -3,8 +3,8 @@
 The rules of the runs - which state is which, who holds the microphone, who
 waits on what - are RunState's and tested in test_runstate with nothing
 else in the way. What is tested here is the wiring around them: that a
-start the recorder refused shows no indicator, that the meeting asks the
-microphone on a thread and starts the recorder with the right target, that
+start the recorder refused shows no indicator, that a meeting starts the
+recorder with the right target without requiring speech first, that
 the tray and the socket say what the machines are doing. Every Dikte here
 is built the way run_app builds one, on a real config and fake machines.
 """
@@ -38,10 +38,6 @@ from i18n import t
 from overlay import Overlay
 from runstate import DICTATION, RunState
 from tests.support import DikteTest, linux_only, tone, windows_only
-
-ALIVE = audio.MicProbe(-6.0, -25.0, True)
-DEAD = audio.MicProbe(-11.2, -55.0, False)
-
 
 def fake_parts(**real):
     """The machines a Dikte is wired to, each a Mock unless a real one is
@@ -223,8 +219,7 @@ class MeetingsNeedTimes(DikteTest):
     def start(self, app):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
                 mock.patch.object(dikte.Dikte, "_prewarm_for_recording"), \
-                threads_that_run_inline(), \
-                mock.patch.object(audio, "mic_probe", return_value=ALIVE):
+                threads_that_run_inline():
             app.start_meeting()
         return report
 
@@ -337,17 +332,8 @@ class MeetingsNeedTimes(DikteTest):
             self.assertTrue(app.meeting_recorder.start.called)
 
 
-class MeetingsNeedAMicrophone(DikteTest):
-    """Whether the microphone is carrying anything, asked before the hour.
-
-    A meeting was once recorded for thirteen minutes with the microphone
-    muted at the operating system: the file came back three quarters
-    digital zeros, and that was found out with the minutes, when nothing
-    could be done about it. Timestamps and keys are already asked about at
-    the start; this is the audio leg of the same asking. A probe that
-    cannot answer is not a refusal - a meeting that cannot start for a
-    real reason says so itself, through the start that fails.
-    """
+class MeetingsStartWithoutSpeech(DikteTest):
+    """Opening the real devices is the start check; a quiet room is valid."""
 
     def instance(self, meeting_mic="Mikrofon (Toplantı)", mic="Mikrofon"):
         conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
@@ -357,27 +343,25 @@ class MeetingsNeedAMicrophone(DikteTest):
         app.meeting_recorder.active = True
         return app
 
-    def start(self, app, probe):
+    def start(self, app):
         with mock.patch.object(dikte.Dikte, "_report") as report, \
                 mock.patch.object(dikte.Dikte, "_prewarm_for_recording"), \
-                threads_that_run_inline(), \
-                mock.patch.object(audio, "mic_probe", **probe) as listened:
+                mock.patch.object(audio, "mic_probe",
+                                  side_effect=AssertionError("speech was sampled")) as listened:
             app.start_meeting()
         return report, listened
 
-    def test_a_microphone_coming_through_as_silence_is_refused_before_the_hour(self):
+    def test_a_quiet_microphone_does_not_keep_the_meeting_from_starting(self):
         app = self.instance()
-        report, _ = self.start(app, {"return_value": DEAD})
-        report.assert_called_once()
-        said = report.call_args.args[0]
-        self.assertIn("silence", said)
-        self.assertIn("meeting was not started", said)
-        self.assertFalse(app.meeting_recorder.start.called, "it recorded anyway")
-        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
+        report, listened = self.start(app)
+        self.assertFalse(report.called)
+        listened.assert_not_called()
+        app.meeting_recorder.start.assert_called_once()
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
 
-    def test_a_healthy_microphone_starts_the_meeting_as_it_always_did(self):
+    def test_the_chosen_meeting_microphone_is_opened_by_the_recorder(self):
         app = self.instance()
-        report, _ = self.start(app, {"return_value": ALIVE})
+        report, _ = self.start(app)
         self.assertFalse(report.called)
         app.meeting_recorder.start.assert_called_once()
         started = app.meeting_recorder.start.call_args.args
@@ -386,46 +370,24 @@ class MeetingsNeedAMicrophone(DikteTest):
         app.overlay.show_meeting.assert_called_once()
         self.assertTrue(app.meeting_ticker.isActive())
 
-    def test_the_probe_listens_to_the_microphone_the_meeting_would_record(self):
-        app = self.instance()
-        _, listened = self.start(app, {"return_value": ALIVE})
-        listened.assert_called_once_with("Mikrofon (Toplantı)")
-
-    def test_without_a_meeting_microphone_it_listens_to_the_dictation_one(self):
+    def test_without_a_meeting_microphone_the_recorder_uses_the_dictation_one(self):
         app = self.instance(meeting_mic="")
-        _, listened = self.start(app, {"return_value": ALIVE})
-        listened.assert_called_once_with("Mikrofon")
-
-    def test_a_probe_that_could_not_listen_is_not_a_refusal(self):
-        """A device that would not answer the probe is a matter for the
-        start that follows, which has failures and words of its own; being
-        told nothing is not being told the microphone is dead."""
-        app = self.instance()
-        report, _ = self.start(app, {"side_effect": OSError("no such device")})
-        self.assertFalse(report.called)
-        app.meeting_recorder.start.assert_called_once()
+        self.start(app)
+        self.assertEqual(app.meeting_recorder.start.call_args.args[1], "Mikrofon")
 
     def test_a_recorder_that_would_not_start_leaves_the_meeting_idle(self):
         """The meeting recorder says what went wrong through `failed`; the
         start is not taken for a meeting on top of that."""
         app = self.instance()
         app.meeting_recorder.active = False
-        report, _ = self.start(app, {"return_value": ALIVE})
+        report, _ = self.start(app)
         app.meeting_recorder.start.assert_called_once()
         self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
         self.assertFalse(app.overlay.show_meeting.called)
 
 
-class TheProbeRunsOffTheInterfaceThread(DikteTest):
-    """The microphone probe is the one part of starting a meeting that
-    takes as long as it listens, and the first meeting of the day pays
-    the soundcard and numpy imports on top of that. Run where
-    start_meeting ran, it held the tray, the overlay and the socket's
-    answers still for the whole of it; now it listens on a thread of its
-    own and hands its answer back through a queued signal, and the
-    meeting starts the moment the microphone has answered - and not one
-    moment before.
-    """
+class MeetingStartRequests(DikteTest):
+    """A meeting moves directly to recording when its devices open."""
 
     def instance(self):
         conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
@@ -436,174 +398,58 @@ class TheProbeRunsOffTheInterfaceThread(DikteTest):
         app.meeting_recorder.active = True
         return app
 
-    def slow_probe(self, answer):
-        """A probe that answers only when the test lets it, and counts
-        what it was asked, so a start can be watched from both sides of
-        the microphone's answer without waiting on time."""
-        answered = threading.Event()
-        asked = []
-
-        def probe(target="", seconds=0.8):
-            asked.append(target)
-            answered.wait(timeout=5)
-            return answer
-
-        return answered, probe, asked
-
-    @contextlib.contextmanager
-    def starting(self, probe):
-        """start_meeting's patches held open for as long as the test
-        needs them, with the probe's thread left real but remembered, so
-        the moment before the microphone answers stands still until the
-        test lets it move."""
-        real_thread = threading.Thread
-        made = []
-
-        def thread(target, daemon=False):
-            started = real_thread(target=target, daemon=daemon)
-            made.append(started)
-            return started
-
-        with contextlib.ExitStack() as stack:
-            report = stack.enter_context(
-                mock.patch.object(dikte.Dikte, "_report"))
-            stack.enter_context(
-                mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
-            stack.enter_context(
-                mock.patch.object(dikte.threading, "Thread", thread))
-            stack.enter_context(
-                mock.patch.object(audio, "mic_probe", side_effect=probe))
-            yield report, made
-
-    def let_it_answer(self, answered, made):
-        """Let the probe answer, wait its thread out, and hand the
-        queued answer over to the thread it was aimed at."""
-        answered.set()
-        for thread in made:
-            thread.join(timeout=5)
-        QApplication.instance().processEvents()
-
-    def test_the_start_returns_before_the_microphone_has_answered(self):
+    def test_a_second_start_does_not_open_a_second_recorder(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(ALIVE)
-        with self.starting(probe) as (report, made):
-            app.start_meeting()
-            self.assertFalse(app.meeting_recorder.start.called,
-                             "the meeting began before the microphone answered")
-            self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
-            self.let_it_answer(answered, made)
-            app.meeting_recorder.start.assert_called_once()
-            self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
-            self.assertFalse(report.called)
-
-    def answer_arriving_late(self, meanwhile, end_state):
-        """A start under a probe that answers only after the world has
-        moved: whatever moved must be left exactly as it was, with no
-        meeting started and nothing said about it."""
-        app = self.instance()
-        answered, probe, _ = self.slow_probe(ALIVE)
-        with self.starting(probe) as (report, made):
-            app.start_meeting()
-            meanwhile(app)
-            self.let_it_answer(answered, made)
-            self.assertFalse(app.meeting_recorder.start.called,
-                             "a stale answer started a meeting")
-            self.assertFalse(report.called,
-                             "a stale answer was spoken of as news")
-            self.assertEqual(app.runs.meeting_state, end_state)
-
-    def test_a_probe_answered_after_the_meeting_started_another_way_starts_nothing(self):
-        """A stale probe must not start a meeting: the meeting may have
-        been started by another road while the microphone was being
-        asked, and a second start under it is the recorder's way of
-        losing the first hour."""
-        self.answer_arriving_late(
-            lambda app: setattr(app.runs, "meeting_state", dikte.M_RECORDING),
-            dikte.M_RECORDING)
-
-    def test_a_probe_answered_after_a_quit_starts_nothing(self):
-        """The instance may be on its way out while the microphone is
-        being asked, and a meeting begun by an answer nobody waited for
-        anymore is one started into a shutdown."""
-        self.answer_arriving_late(lambda app: setattr(app.runs, "quitting", True),
-                                  dikte.M_IDLE)
-
-    def test_a_second_start_while_the_probe_listens_puts_no_second_probe_on_it(self):
-        app = self.instance()
-        answered, probe, asked = self.slow_probe(ALIVE)
-        with self.starting(probe) as (_report, made):
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
             app.start_meeting()
             app.start_meeting()
-            self.let_it_answer(answered, made)
-        self.assertEqual(len(made), 1,
-                         "a second probe was put on the microphone")
-        self.assertEqual(len(asked), 1,
-                         "the microphone was asked twice")
         app.meeting_recorder.start.assert_called_once()
 
-    def test_a_request_that_waits_is_kept_until_the_microphone_has_answered(self):
-        """`dikte meeting start --wait` read the state straight after the
-        start and found it idle - the probe was still listening - so it was
-        told nothing was started, and the meeting began a second later
-        with nobody waiting on it."""
+    def test_a_request_that_waits_is_kept_until_the_meeting_ends(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(ALIVE)
         replies = []
-        with self.starting(probe) as (_report, made):
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
             app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
-            self.assertEqual(replies, [], "answered before the microphone had")
-            self.let_it_answer(answered, made)
-            app.meeting_recorder.start.assert_called_once()
+        app.meeting_recorder.start.assert_called_once()
         self.assertEqual(replies, [], "answered before the meeting had ended")
         self.assertEqual(app.runs.waiters, {(dikte.MEETING, 0): [replies.append]})
 
-    def test_a_request_that_does_not_wait_is_told_the_start_is_under_way(self):
+    def test_a_request_that_does_not_wait_is_told_it_is_recording(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(ALIVE)
         replies = []
-        with self.starting(probe) as (_report, made):
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
             app.handle({"cmd": "meeting-start"}, replies.append)
-            self.assertEqual(replies, [{"ok": True, "state": "starting"}])
-            self.let_it_answer(answered, made)
+        self.assertEqual(replies, [{"ok": True, "state": "recording"}])
 
-    def test_a_waiting_request_hears_the_microphone_s_refusal(self):
+    def test_a_start_during_quit_opens_nothing(self):
         app = self.instance()
-        answered, probe, _ = self.slow_probe(DEAD)
-        replies = []
-        with self.starting(probe) as (_report, made):
-            app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
-            self.let_it_answer(answered, made)
-        self.assertEqual(len(replies), 1)
-        self.assertFalse(replies[0]["ok"])
-        self.assertIn("silence", replies[0]["error"])
-        self.assertEqual(app.runs.waiters, {})
+        app.runs.quitting = True
+        app.start_meeting()
+        self.assertFalse(app.meeting_recorder.start.called)
 
-    def test_a_waiting_request_is_let_go_when_the_answer_arrives_too_late(self):
-        app = self.instance()
-        answered, probe, _ = self.slow_probe(ALIVE)
-        replies = []
-        with self.starting(probe) as (_report, made):
-            app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
-            app.runs.quitting = True
-            self.let_it_answer(answered, made)
-        self.assertEqual(len(replies), 1)
-        self.assertFalse(replies[0]["ok"])
-        self.assertEqual(app.runs.waiters, {})
-
-    def test_a_refusal_from_the_settings_answers_before_any_probe_is_started(self):
-        """The questions that cost nothing - the provider's timestamps,
-        the keys, the binary - are answered where they always were: at
-        once, before any thread is put on the microphone. A refusal is
-        not the place to go listening."""
+    def test_a_refusal_from_the_settings_opens_no_recorder(self):
         app = self.instance()
         app.conf["transcribe_provider"] = "google"
         app.conf["google_api_key"] = "a-key"
-        _answered, probe, asked = self.slow_probe(ALIVE)
-        with self.starting(probe) as (report, made):
+        with mock.patch.object(dikte.Dikte, "_report") as report:
             app.start_meeting()
             report.assert_called_once()
-        self.assertEqual(made, [], "a probe was put on the microphone anyway")
-        self.assertEqual(asked, [])
+        self.assertFalse(app.meeting_recorder.start.called)
+
+
+class MeetingAudioWarnings(DikteTest):
+
+    def test_a_low_microphone_warning_does_not_stop_the_meeting(self):
+        app = built(self.config())
+        app.runs.meeting_started("20260918-120000")
+        app._on_meeting_warning("The microphone is almost silent")
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
+        app.tray.showMessage.assert_called_once()
+        title, message, icon, timeout = app.tray.showMessage.call_args.args
+        self.assertEqual(title, "Dikte")
+        self.assertIn("almost silent", message)
+        self.assertEqual(icon, QSystemTrayIcon.MessageIcon.Warning)
+        self.assertEqual(timeout, 12000)
 
 
 class WhenTheRecorderRefuses(DikteTest):
@@ -1388,8 +1234,6 @@ class SpeculativeWarmup(DikteTest):
             for patch in (mock.patch.object(dikte.ggml, "whisper", whisper),
                           mock.patch.object(dikte.ggml, "llm", llm),
                           mock.patch.object(dikte.Dikte, "_report"),
-                          mock.patch.object(audio, "mic_probe",
-                                            return_value=ALIVE),
                           threads_that_run_inline()):
                 stack.enter_context(patch)
             getattr(app, method)()

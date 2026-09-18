@@ -178,29 +178,6 @@ def serve(server, handle, bus):
     server.newConnection.connect(on_connection)
 
 
-class _ProbeSignal(QObject):
-    """The probe thread's one way home.
-
-    The probe is the better part of a second of listening, and the
-    first meeting of the day pays the soundcard and numpy imports on
-    top of that; run on the interface thread it held the tray, the
-    overlay and the socket's answers still for the whole of it. So it
-    runs on a thread of its own, which cannot touch Qt - all it does is
-    emit, and the queued connection lands the answer on the thread the
-    meeting is then started from, or not.
-    """
-
-    probed = pyqtSignal(object)
-
-    def __init__(self, arrived, parent=None):
-        super().__init__(parent)
-        self._arrived = arrived
-        self.probed.connect(self._carry)
-
-    def _carry(self, answer):
-        self._arrived(answer)
-
-
 # The machines the application is wired to. Built for real by build_parts,
 # and by the tests out of fakes, so that a Dikte is always built the one
 # way run_app builds it rather than out of __new__ and a bag of attributes.
@@ -212,6 +189,7 @@ Parts = collections.namedtuple(
 def build_parts(conf):
     """The real ones: the two indicators, the recorders, the pipelines, the
     shortcut listener and the tray icon."""
+    threading.Thread(target=audio.prewarm_meeting, daemon=True).start()
     overlay = Overlay(conf["overlay_corner"], screen_name=conf["overlay_screen"],
                       theme_name=conf["ui_theme"])
     return Parts(
@@ -268,10 +246,6 @@ class Dikte:
         # start the listener again and undo the promise the tray showed.
         self._listener_retired = False
         self._tray_connected = False
-        # The relay carrying a running probe's answer, held here because
-        # an unreferenced QObject is collected with its queued answer still
-        # in it - and the meeting would then quietly never start.
-        self._probe_signal = None
         # What a subscriber is told, carried over from the worker threads the
         # events start in and written only on this one.
         self.bus = EventBus()
@@ -314,6 +288,7 @@ class Dikte:
         self.meeting_recorder.levels.connect(self._on_meeting_levels)
         self.meeting_recorder.stopped.connect(self._on_meeting_recorded)
         self.meeting_recorder.died.connect(self._on_meeting_died)
+        self.meeting_recorder.warned.connect(self._on_meeting_warning)
         self.meeting_recorder.failed.connect(self._on_meeting_error)
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
@@ -731,12 +706,7 @@ class Dikte:
             self.start_meeting()
         else:
             self.stop_meeting()
-        # A start is under way for as long as the microphone is being asked
-        # (see start_meeting), and the state has not moved yet: a request
-        # that waits is kept for the answer rather than told nothing was
-        # started, and one that does not is told what is happening.
-        runs.answer(MEETING, before, runs.meeting_answer, request.get("wait"),
-                    reply)
+        runs.answer(MEETING, before, runs.meeting_state, request.get("wait"), reply)
 
     def _auto_stop(self, run):
         """The end of a `record --seconds`, if that recording is still the one."""
@@ -1044,10 +1014,7 @@ class Dikte:
             self.stop_meeting()
 
     def start_meeting(self):
-        # A probe already out for a start keeps its place: a second press
-        # while it listens must not put a second probe, or a second
-        # recorder, on the same microphone.
-        if self.runs.meeting_state != M_IDLE or self.runs.meeting_probing:
+        if self.runs.meeting_state != M_IDLE or self.runs.quitting:
             return
         # Asked here rather than found out at the end. A meeting is written up
         # by who said what and when, so a provider that answers without times
@@ -1084,51 +1051,11 @@ class Dikte:
                 "OpenRouter clean up instead, under Settings → API and "
                 "models.", binary=binary), self.overlay)
             return
-        # The last thing asked before the hour is given to it: whether the
-        # microphone is carrying anything at all. One muted at the operating
-        # system records digital silence happily for as long as the meeting
-        # runs - a real recording, found out to be an empty one only with
-        # the minutes. A fraction of a second of the mic the meeting would
-        # use answers beforehand. A probe that merely errors says nothing
-        # either way, so it is stepped over: a meeting that cannot start
-        # for a real reason will say so in its own words when it tries.
-        # The grab takes as long as it listens and the first meeting pays
-        # the soundcard imports besides, so it runs on a thread of its own
-        # and the answer comes back through a queued signal: the tray, the
-        # overlay and the socket's answers stay live while the microphone
-        # is being asked, and the meeting starts the moment it has
-        # answered - and not one moment before.
-        self.runs.meeting_probing = True
-        target = self.conf["meeting_mic_target"] or self.conf["mic_target"]
-        signal = self._probe_signal = _ProbeSignal(self._on_mic_probed)
-
-        def listen():
-            try:
-                probe = audio.mic_probe(target)
-            except OSError:
-                probe = None
-            signal.probed.emit(probe)
-
-        threading.Thread(target=listen, daemon=True).start()
-
-    def _on_mic_probed(self, probe):
-        """The microphone's answer, carried back to the interface thread;
-        the meeting is started here, or refused here, or dropped here."""
-        self._probe_signal = None  # carried; the relay may go
-        # A stale answer must not start a meeting: while the microphone
-        # was being asked, the state moved on by another road or the
-        # whole instance is on its way out, and either way this answer
-        # is about a start that is no longer anybody's to make.
-        if not self.runs.probed():
-            return
-        if probe is not None and not probe.ok:
-            message = t(
-                "The microphone is coming through as silence, so the "
-                "meeting was not started. Check the mute key, the headset, "
-                "and Settings → Meeting, then try again.")
-            self._report(message, self.overlay)
-            self.runs.meeting_refused(message)
-            return
+        # Opening the actual meeting devices is the readiness check. Silence is
+        # a valid beginning: the user may be listening, and the right channel
+        # may already contain everyone else. The recorder reports a device that
+        # cannot be opened; low microphone signal is warned about without
+        # throwing the meeting away.
         base = meeting.new_base()
         _, wav_path = cfg.meeting_paths(base)
         self.meeting_recorder.start(
@@ -1258,6 +1185,11 @@ class Dikte:
         # told its waiting request the meeting's error, with the dictation's
         # own run still going underneath.
         self._report(message, self.overlay)
+
+    def _on_meeting_warning(self, message):
+        """The recording continues; make the audio concern visible once."""
+        self.tray.showMessage(
+            "Dikte", message, QSystemTrayIcon.MessageIcon.Warning, 12000)
 
     def _on_listener_error(self, message):
         """The shortcut listener could not run, or was refused a key. Said

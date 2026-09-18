@@ -35,6 +35,13 @@ CHUNK_FRAMES = 1024
 CHUNK_BYTES = CHUNK_FRAMES * SAMPLE_WIDTH * CHANNELS
 CHUNK_LATENCY_MS = round(CHUNK_FRAMES / RATE * 1000)
 MIN_FRAMES = int(RATE * 0.25)
+# Exact zeroes are stronger evidence than a quiet room: a live microphone has
+# a noise floor, while a muted or stalled channel commonly hands over zeroes.
+# The warning is deliberately non-blocking; the far side of the meeting is
+# still valuable, and nobody should have to speak at the instant recording
+# starts merely to prove that a device exists.
+QUIET_MIC_SECONDS = 10
+QUIET_MIC_SHARE = 0.5
 
 
 def _interrupt_linux(proc):
@@ -668,6 +675,17 @@ def _meeting_libraries():
     return card
 
 
+def prewarm_meeting():
+    """Pay the lazy Windows audio imports before a meeting button needs them."""
+    if sys.platform != "win32":
+        return
+    try:
+        _meeting_libraries()
+    except OSError:
+        # The real start owns the user-facing error. Prewarming is only latency.
+        pass
+
+
 def _open_capture_windows(mic_target, system_target):
     """The two streams a meeting is recorded from, wrapped as one process."""
     card = _meeting_libraries()
@@ -859,6 +877,7 @@ class MeetingRecorder(QObject):
     levels = pyqtSignal(float, float)      # mine, theirs
     stopped = pyqtSignal(str, float)       # wav path, duration (s)
     died = pyqtSignal()                    # ffmpeg quit on its own
+    warned = pyqtSignal(str)               # recording continues; check the mic
     failed = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -870,6 +889,8 @@ class MeetingRecorder(QObject):
         self._path = ""
         self._tmp = ""
         self._frames = 0
+        self._mic_zero_frames = 0
+        self._mic_warning_sent = False
         self._cancelled = False
         self._stopping = False
         self._lock = threading.Lock()
@@ -949,6 +970,8 @@ class MeetingRecorder(QObject):
 
         self._path = path
         self._frames = 0
+        self._mic_zero_frames = 0
+        self._mic_warning_sent = False
         self._cancelled = False
         self._stopping = False
         self._max_frames = int(max_seconds * RATE)
@@ -964,13 +987,27 @@ class MeetingRecorder(QObject):
                 if not chunk:
                     break
                 mine, theirs = stereo_levels(chunk)
+                mic_zero_frames = _left_zero_samples(chunk)
                 with self._lock:
                     if self._wav is None:
                         break
                     self._wav.writeframes(chunk)
                     self._frames += len(chunk) // (SAMPLE_WIDTH * 2)
+                    self._mic_zero_frames += mic_zero_frames
                     too_long = self._frames >= self._max_frames
+                    warn = (not self._mic_warning_sent
+                            and self._frames >= RATE * QUIET_MIC_SECONDS
+                            and self._mic_zero_frames / self._frames
+                            > QUIET_MIC_SHARE)
+                    if warn:
+                        self._mic_warning_sent = True
                 self.levels.emit(mine, theirs)
+                if warn:
+                    self.warned.emit(t(
+                        "The meeting microphone has delivered almost no signal "
+                        "for {seconds} seconds. The meeting is still being "
+                        "recorded, including the other side. Check mute and "
+                        "Settings → Meeting.", seconds=QUIET_MIC_SECONDS))
                 if too_long:
                     self._terminate()
                     break
@@ -1109,6 +1146,16 @@ def stereo_levels(chunk):
     samples.frombytes(chunk[:usable])
     left, right = samples[0::2], samples[1::2]
     return _peak(left), _peak(right)
+
+
+def _left_zero_samples(chunk):
+    """Exact zero samples in the meeting microphone's left channel."""
+    samples = array.array("h")
+    usable = len(chunk) - (len(chunk) % 4)
+    if usable <= 0:
+        return 0
+    samples.frombytes(chunk[:usable])
+    return sum(sample == 0 for sample in samples[0::2])
 
 
 def _peak(samples):
