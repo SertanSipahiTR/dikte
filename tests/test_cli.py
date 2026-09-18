@@ -431,6 +431,29 @@ class Doctor(DikteTest):
         self.assertIn("OpenRouter key, cleaning up on some/model",
                       self.run_doctor(as_json=False, cleanup_model="some/model"))
 
+    def test_hosted_cleanup_reports_its_own_key(self):
+        for provider, setting, label in (
+                ("google", "google_api_key", "Google AI Studio"),
+                ("zai", "zai_api_key", "Z.ai")):
+            with self.subTest(provider=provider):
+                reply = self.run_doctor(cleanup_provider=provider,
+                                        **{setting: "test-key"})
+                self.assertTrue(reply["cleanup"]["key"])
+                self.assertIn(f"{label} key", self.run_doctor(
+                    as_json=False, cleanup_provider=provider,
+                    **{setting: "test-key"}))
+
+    def test_local_transcription_is_readiness_not_a_missing_key(self):
+        with mock.patch.object(cfg.Config, "local_whisper_ready", return_value=True):
+            reply = self.run_doctor(transcribe_provider="local",
+                                    local_model="ggml-large.bin")
+            said = self.run_doctor(as_json=False, transcribe_provider="local",
+                                   local_model="ggml-large.bin")
+        self.assertIsNone(reply["transcription"]["key"])
+        self.assertTrue(reply["transcription"]["ready"])
+        self.assertIn("Local whisper ready", said)
+        self.assertNotIn("Local whisper key", said)
+
     def test_only_programs_this_platform_could_have_are_looked_for(self):
         """Every line here is a tick or a cross, and a cross against a program
         that does not exist on the platform reads as something to go and fix."""

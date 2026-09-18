@@ -528,6 +528,14 @@ class StartingAMeeting(unittest.TestCase):
         self.assertEqual(runs.meeting_base, "20260907-100000")
         self.assertEqual(told.moves, [(MEETING, M_RECORDING)])
 
+    def test_each_meeting_has_a_run_number_of_its_own(self):
+        runs = RunState()
+        runs.meeting_started("20260907-100000")
+        first = runs.current[MEETING]
+        runs.meeting_ended({"ok": True})
+        runs.meeting_started("20260907-110000")
+        self.assertNotEqual(runs.current[MEETING], first)
+
 
 class EndingAMeeting(unittest.TestCase):
 

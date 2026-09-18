@@ -5,7 +5,26 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.5.0] — 2026-09-19
+
+### Fixed
+- Meeting stop waiters are registered before a synchronous recorder failure
+  can finish the run, and every meeting has its own run identity.
+- History and meeting-index transactions are locked across processes; rewrites
+  use private, unique, flushed temporary files and atomic replacement.
+- Losing either Windows WASAPI channel ends the capture visibly instead of
+  silently filling the missing side with zeroes.
+- Meeting start checks transcription readiness without requiring speech.
+  Complete WAV files missing from the index, including valid `.wav.tmp` files,
+  are discovered and repaired when Minutes is opened.
+- `dikte doctor` reports local transcription readiness and each cleanup
+  provider's own credential.
+- Cleanup CLIs run in disposable empty directories. Windowed and local-model
+  logs are created with owner-only permissions.
+- Windows packaging has a pinned build toolchain, CLI and GUI smoke tests,
+  build provenance with SHA-256 hashes, safe shortcut quoting and an independent
+  fork installer identity. Linux installation checks meeting dependencies and
+  quotes Desktop Entry paths.
 
 ### Added
 - A main window (the home): it opens with the application and shows what

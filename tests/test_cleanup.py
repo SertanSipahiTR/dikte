@@ -33,6 +33,7 @@ class Call(list):
     """The argument list a run was given, with what went in beside it."""
     stdin = None
     system_prompt = None
+    cwd = None
 
 
 def fake_run(stdout="", code=0, stderr="", last_message=""):
@@ -42,6 +43,7 @@ def fake_run(stdout="", code=0, stderr="", last_message=""):
     def run(cmd, **kwargs):
         call = Call(cmd)
         call.stdin = kwargs.get("input")
+        call.cwd = kwargs.get("cwd")
         # Gone once the run is over, so read here, where the program would.
         if "--system-prompt-file" in cmd:
             with open(cmd[cmd.index("--system-prompt-file") + 1],
@@ -422,6 +424,9 @@ class Antigravity(DikteTest):
         self.assertIn("--new-project", cmd)
         self.assertIn("--disable-slash-commands", cmd)
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "text")
+        self.assertNotEqual(cmd.cwd, os.path.expanduser("~"))
+        self.assertFalse(os.path.exists(cmd.cwd),
+                         "the isolated cleanup directory was left behind")
 
     def test_it_is_not_left_to_give_up_before_the_caller_does(self):
         _, cmd = self.run_cleanup(stdout="Book it.")

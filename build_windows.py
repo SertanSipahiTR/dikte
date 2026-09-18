@@ -32,12 +32,14 @@ looks for it.
 import argparse
 import gzip
 import hashlib
+import json
 import os
 import pathlib
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import urllib.request
 
 import hub
@@ -140,7 +142,7 @@ def check_executables(dist):
 
 
 def check_runtime(dist):
-    """Start the console build once so missing DLLs cannot ship unnoticed."""
+    """Start both entry points so missing DLLs and Qt plugins cannot ship."""
     dist = pathlib.Path(dist)
     cli = dist / "dikte-cli.exe"
     try:
@@ -155,6 +157,25 @@ def check_runtime(dist):
         detail = (completed.stderr or completed.stdout).strip()
         raise SystemExit(
             f"{cli.name} started with exit code {completed.returncode}"
+            + (f":\n{detail}" if detail else "")
+        )
+    gui = dist / "Dikte.exe"
+    with tempfile.TemporaryDirectory(prefix="dikte-build-smoke-") as state:
+        environment = os.environ.copy()
+        environment.update({"APPDATA": state, "LOCALAPPDATA": state,
+                            "QT_QPA_PLATFORM": "offscreen"})
+        try:
+            completed = subprocess.run(
+                [str(gui), "--gui-smoke"], cwd=dist, capture_output=True,
+                text=True, encoding="utf-8", errors="replace", timeout=30,
+                creationflags=spawn.NO_WINDOW, env=environment,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise SystemExit(f"{gui.name} could not start: {error}") from error
+    if completed.returncode:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise SystemExit(
+            f"{gui.name} GUI smoke test exited with {completed.returncode}"
             + (f":\n{detail}" if detail else "")
         )
 
@@ -207,11 +228,11 @@ VSVersionInfo(
   kids=[
     StringFileInfo([
       StringTable('040904B0', [
-        StringStruct('CompanyName', 'Yusuf Ipek'),
+        StringStruct('CompanyName', 'Sertan Sipahi'),
         StringStruct('FileDescription', 'Dikte: press the shortcut, talk, and it types'),
         StringStruct('FileVersion', '{version}'),
         StringStruct('InternalName', 'Dikte'),
-        StringStruct('LegalCopyright', 'Yusuf Ipek, GNU General Public License 3'),
+        StringStruct('LegalCopyright', 'Sertan Sipahi and Yusuf Ipek, GNU General Public License 3'),
         StringStruct('OriginalFilename', 'Dikte.exe'),
         StringStruct('ProductName', 'Dikte'),
         StringStruct('ProductVersion', '{version}'),
@@ -232,6 +253,43 @@ def copy_license(dist):
     installed program says so in a file of its own."""
     target = pathlib.Path(dist) / "LICENSE"
     shutil.copy2(HERE / "LICENSE", target)
+    return target
+
+
+def source_revision():
+    """The exact source state a binary came from."""
+    commit = os.environ.get("GITHUB_SHA", "").strip()
+    try:
+        if not commit:
+            commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=HERE, check=True,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", creationflags=spawn.NO_WINDOW,
+            ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "status", "--porcelain"], cwd=HERE, check=True,
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", creationflags=spawn.NO_WINDOW,
+        ).stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        return commit or "unknown", None
+    return commit or "unknown", dirty
+
+
+def write_manifest(dist, version):
+    """Write auditable source provenance and SHA-256 for shipped files."""
+    dist = pathlib.Path(dist)
+    commit, dirty = source_revision()
+    files = {}
+    for path in sorted(p for p in dist.rglob("*") if p.is_file()
+                       and p.name != "build-manifest.json"):
+        files[path.relative_to(dist).as_posix()] = hashlib.sha256(
+            path.read_bytes()).hexdigest()
+    manifest = {"version": version, "source_commit": commit,
+                "source_dirty": dirty, "files": files}
+    target = dist / "build-manifest.json"
+    target.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                      encoding="utf-8")
     return target
 
 
@@ -281,13 +339,14 @@ def make_shortcut(target, arguments="", working=None, icon=None):
             / "Microsoft" / "Windows" / "Start Menu" / "Programs")
     menu.mkdir(parents=True, exist_ok=True)
     link = menu / "Dikte.lnk"
+    quote = lambda value: str(value).replace("'", "''")
     script = (
         "$s = (New-Object -ComObject WScript.Shell)"
-        f".CreateShortcut('{link}');"
-        f"$s.TargetPath = '{target}';"
-        f"$s.Arguments = '{arguments}';"
-        f"$s.WorkingDirectory = '{working or target.parent}';"
-        f"$s.IconLocation = '{icon or target}';"
+        f".CreateShortcut('{quote(link)}');"
+        f"$s.TargetPath = '{quote(target)}';"
+        f"$s.Arguments = '{quote(arguments)}';"
+        f"$s.WorkingDirectory = '{quote(working or target.parent)}';"
+        f"$s.IconLocation = '{quote(icon or target)}';"
         "$s.Description = 'Dikte: press the shortcut, talk, and it types';"
         "$s.Save()"
     )
@@ -348,6 +407,9 @@ def main():
     else:
         print("fetching ffmpeg…")
         unpack_ffmpeg(fetch_ffmpeg(BUILD), DIST)
+
+    manifest = write_manifest(DIST, hub.VERSION)
+    print("manifest:", manifest)
 
     size = sum(f.stat().st_size for f in DIST.rglob("*") if f.is_file())
     print(f"built {EXE} and {CLI.name}  ({size / (1 << 20):.0f} MB in {DIST})")

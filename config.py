@@ -1,6 +1,7 @@
 """Settings storage in ~/.config/dikte/config.json"""
 
 import collections
+import contextlib
 import getpass
 import hashlib
 import copy
@@ -9,8 +10,10 @@ import os
 import pathlib
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import wave
 
 import api
 import ggml
@@ -1010,14 +1013,69 @@ def default_assistant_prompt():
 # deletes another. A write that began from rows read before the other's write
 # put the file back the way it was read, and what landed between was gone.
 # One lock over every read and every write; re-entrant, because a delete
-# reads under it. Another process (the command line) is not held by it.
+# reads under it. The on-disk lock extends the same transaction to the CLI
+# and to a second tray process, so neither can replace a snapshot while the
+# other is appending to it.
 _FILES_LOCK = threading.RLock()
+_FILES_LOCK_DEPTH = threading.local()
+
+
+@contextlib.contextmanager
+def _process_files_lock():
+    # Kept independent of make_private_dir(): callers deliberately exercise
+    # failures of a destination directory while the recovery ledger still has
+    # to record the only copy left behind. The lock parent receives the same
+    # POSIX privacy directly.
+    pathlib.Path(DATA_DIR).mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(DATA_DIR, 0o700)
+    path = DATA_DIR / ".records.lock"
+    with open(path, "a+b") as lock:
+        # msvcrt locks a byte range and an empty file is inconsistently
+        # handled across Windows versions. The byte carries no information.
+        lock.seek(0, os.SEEK_END)
+        if lock.tell() == 0:
+            lock.write(b"\0")
+            lock.flush()
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def _locked(fn):
     def held(*args, **kwargs):
         with _FILES_LOCK:
-            return fn(*args, **kwargs)
+            depth = getattr(_FILES_LOCK_DEPTH, "value", 0)
+            if depth:
+                _FILES_LOCK_DEPTH.value = depth + 1
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _FILES_LOCK_DEPTH.value -= 1
+            with _process_files_lock():
+                _FILES_LOCK_DEPTH.value = 1
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _FILES_LOCK_DEPTH.value = 0
     held.__name__ = fn.__name__
     held.__doc__ = fn.__doc__
     return held
@@ -1067,15 +1125,18 @@ def _write_history(lines):
     `lines` are bytes, written as they are: a row nobody asked to change is
     not put through a decoding on its way back."""
     make_private_dir(DATA_DIR)
-    tmp = HISTORY_FILE.with_suffix(".jsonl.tmp")
-    # The replacement carries its own permissions across, so the file that
-    # trimming or deleting leaves behind has to be restricted like the one it
-    # stands in for - and while it is still empty, as with the config.
-    tmp.touch()
-    restrict_to_owner(tmp)
-    with open(tmp, "wb") as fh:
-        fh.writelines(lines)
-    tmp.replace(HISTORY_FILE)
+    fd, name = tempfile.mkstemp(prefix="history-", suffix=".tmp", dir=DATA_DIR)
+    tmp = pathlib.Path(name)
+    try:
+        os.close(fd)
+        restrict_to_owner(tmp)
+        with open(tmp, "wb") as fh:
+            fh.writelines(lines)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, HISTORY_FILE)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @_locked
@@ -1160,7 +1221,65 @@ def _base_is_a_name(base):
 
 @_locked
 def read_meetings():
-    """Newest last."""
+    """Newest last, including complete recordings an interrupted index missed."""
+    rows = _read_meeting_rows()
+    known = {row["base"] for row in rows}
+    recovered = []
+
+    # A recording can be complete while its final rename or the following
+    # index replace was briefly held by a scanner. A valid temporary WAV is
+    # safe to promote on the next read; an invalid one is left untouched for
+    # manual inspection rather than advertised as retryable audio.
+    try:
+        temporary = list(MEETINGS_DIR.glob("*.wav.tmp"))
+    except OSError:
+        temporary = []
+    for tmp in temporary:
+        final = tmp.with_suffix("")
+        if final.exists() or _wav_duration(tmp) is None:
+            continue
+        try:
+            os.replace(tmp, final)
+        except OSError:
+            continue
+
+    try:
+        recordings = list(MEETINGS_DIR.glob("*.wav"))
+    except OSError:
+        recordings = []
+    for wav_path in recordings:
+        base = wav_path.stem
+        if base in known or not _base_is_a_name(base):
+            continue
+        duration = _wav_duration(wav_path)
+        if duration is None:
+            continue
+        if (len(base) >= 13 and base[:8].isdigit() and base[8] == "-"
+                and base[9:13].isdigit()):
+            stamp = (f"{base[:4]}-{base[4:6]}-{base[6:8]} "
+                     f"{base[9:11]}:{base[11:13]}")
+        else:
+            stamp = time.strftime("%Y-%m-%d %H:%M",
+                                  time.localtime(wav_path.stat().st_mtime))
+        recovered.append({
+            "base": base, "ts": stamp, "title": "",
+            "duration": round(duration, 1), "status": "recorded",
+            "error": "", "model": "",
+        })
+        known.add(base)
+    if recovered:
+        rows.extend(recovered)
+        rows.sort(key=lambda row: row.get("ts", ""))
+        try:
+            _write_meetings(rows)
+        except OSError:
+            # Discovery is still useful: Minutes can show the recording and
+            # another read will retry persistence once the file is writable.
+            pass
+    return rows
+
+
+def _read_meeting_rows():
     try:
         # The home reads this as the application starts: a title saved back
         # in another encoding costs its letter, not the start.
@@ -1179,17 +1298,34 @@ def read_meetings():
     return out
 
 
+def _wav_duration(path):
+    try:
+        with wave.open(str(path), "rb") as recording:
+            rate = recording.getframerate()
+            if rate <= 0:
+                return None
+            return recording.getnframes() / rate
+    except (OSError, EOFError, wave.Error):
+        return None
+
+
 def _write_meetings(rows):
     make_private_dir(DATA_DIR)
-    tmp = MEETINGS_FILE.with_suffix(".jsonl.tmp")
-    # Restricted while still empty, as the history and the config are: the
-    # rows say who met whom and where the recording of it is sitting.
-    tmp.touch()
-    restrict_to_owner(tmp)
-    with open(tmp, "w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    tmp.replace(MEETINGS_FILE)
+    fd, name = tempfile.mkstemp(prefix="meetings-", suffix=".tmp", dir=DATA_DIR)
+    tmp = pathlib.Path(name)
+    try:
+        os.close(fd)
+        # Restricted while still empty, as the history and the config are:
+        # the rows say who met whom and where the recording is sitting.
+        restrict_to_owner(tmp)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, MEETINGS_FILE)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 @_locked

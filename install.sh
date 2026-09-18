@@ -22,7 +22,10 @@ echo "────────────────"
 
 # 1. Dependencies ----------------------------------------------------------
 missing=()
-audio_cmds=(ffmpeg)
+# ffmpeg records meetings from PulseAudio and pactl discovers the monitor
+# source. Dictation can use parec or pw-record, but that alone is not a
+# successful meeting installation.
+audio_cmds=(ffmpeg pactl)
 if command -v parec >/dev/null || command -v pw-record >/dev/null; then
   :
 else
@@ -41,7 +44,7 @@ python3 -c 'import PyQt6.QtWidgets' 2>/dev/null || missing+=("python-pyqt6")
 if ((${#missing[@]})); then
   warn "Missing: ${missing[*]}"
   say  "Ubuntu X11:    sudo apt install pulseaudio-utils xclip xdotool ffmpeg"
-  say  "Arch Wayland:  sudo pacman -S --needed pipewire-audio wl-clipboard ydotool ffmpeg python-pyqt6"
+  say  "Arch Wayland:  sudo pacman -S --needed pipewire-audio libpulse wl-clipboard ydotool ffmpeg python-pyqt6"
   echo
 else
   ok "All dependencies present"
@@ -73,7 +76,7 @@ cat > "$APP_DIR/dikte.desktop" <<EOF
 Type=Application
 Name=Dikte
 Comment=Voice dictation: record, transcribe, clean up, paste
-Exec=$PY $DIR/dikte.py
+Exec="$PY" "$DIR/dikte.py"
 Icon=audio-input-microphone
 Categories=Utility;AudioVideo;
 StartupNotify=false
@@ -84,7 +87,7 @@ cat > "$AUTOSTART_DIR/dikte.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Dikte
-Exec=$PY $DIR/dikte.py
+Exec="$PY" "$DIR/dikte.py"
 Icon=audio-input-microphone
 X-GNOME-Autostart-enabled=true
 StartupNotify=false

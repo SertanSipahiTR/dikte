@@ -1,0 +1,2 @@
+# Reproducible Windows packaging toolchain. Install after requirements.txt.
+pyinstaller==6.21.0

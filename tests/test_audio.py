@@ -1778,6 +1778,10 @@ class LoopbackCapture(DikteTest):
             self.closed = True
             return False
 
+    class FailingStream(FakeStream):
+        def record(self, numframes=None):
+            raise OSError("the speaker device disappeared")
+
     def tone(self, value, frames):
         import numpy
         return numpy.full((frames, 1), value, dtype="float32")
@@ -1843,6 +1847,20 @@ class LoopbackCapture(DikteTest):
         cap.terminate()
         self.assertEqual(cap.wait(timeout=5), 0)
         self.assertIsNotNone(cap.poll())
+
+    def test_losing_the_speaker_channel_ends_the_capture_as_a_failure(self):
+        """Continuing with a zero-filled right channel fabricates a healthy
+        meeting after the output device has disappeared. The recorder must
+        see an unexpected end and warn while the meeting is still in progress.
+        """
+        cap = audio._LoopbackCapture(self.FakeStream([]), self.FailingStream([]))
+        self.addCleanup(cap.kill)
+        deadline = time.time() + 2
+        while cap.poll() is None and time.time() < deadline:
+            time.sleep(.01)
+        self.assertEqual(cap.poll(), 1)
+        self.assertIn("speaker device disappeared", cap.error)
+        self.assertEqual(cap.stdout.read(1024), b"")
 
 
 class MeetingToWav(DikteTest):

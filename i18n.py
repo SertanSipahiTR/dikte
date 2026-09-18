@@ -877,6 +877,12 @@ TR = {
     "Dikte: the meeting is written up": "Dikte: tutanak hazır",
     "Meeting failed: {error}": "Toplantı başarısız: {error}",
     "Dikte: the meeting could not be written up": "Dikte: tutanak çıkarılamadı",
+    "Meeting index failed: {error}": "Toplantı dizini yazılamadı: {error}",
+    "Dikte: the recording needs recovery": "Dikte: kaydın kurtarılması gerekiyor",
+    "{error}\n\nThe recording is safe at {path}. Dikte will add it automatically "
+    "when Settings → Minutes is opened again.":
+        "{error}\n\nKayıt {path} konumunda güvende. Ayarlar → Tutanaklar yeniden "
+        "açıldığında Dikte kaydı otomatik olarak ekleyecek.",
     "{error}\n\nThe recording has been kept. Settings → Minutes can try again.":
         "{error}\n\nSes kaydı duruyor. Ayarlar → Tutanaklar üzerinden yeniden "
         "denenebilir.",
@@ -897,6 +903,12 @@ TR = {
         "söylediğini ayırt etmek için toplantının onlara ihtiyacı vardır. Kayda "
         "başlamadan önce Ayarlar → API ve modeller altından başka bir sağlayıcı "
         "seç.",
+    "{service} is not ready to transcribe the meeting. Add its API key, or "
+    "install and download the configured local model, under Settings → API "
+    "and models before recording.":
+        "{service} toplantıyı yazıya dökmeye hazır değil. Kayda başlamadan önce "
+        "Ayarlar → API ve modeller bölümünden API anahtarını ekle veya "
+        "yapılandırılmış yerel modeli kurup indir.",
     "Recording a meeting needs the soundcard library. Install it with: "
     "pip install soundcard":
         "Toplantı kaydı için soundcard kitaplığı gerekir. Şöyle kur: "

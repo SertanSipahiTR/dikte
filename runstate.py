@@ -239,6 +239,12 @@ class RunState:
         self._changed(MEETING, state)
 
     def meeting_started(self, base):
+        # Meetings need run ids for the same reason queued dictations do: a
+        # synchronous stop failure can finish before the socket request gets
+        # back from stop(), and a later meeting must never answer that older
+        # request.  The id is assigned only once the recorder really started.
+        self.run_id += 1
+        self.current[MEETING] = self.run_id
         self.meeting_base = base
         self._move_meeting(M_RECORDING)
 
@@ -284,6 +290,17 @@ class RunState:
 
     # ---- who waits ----------------------------------------------------------
 
+    def wait(self, kind, reply, run=None):
+        """Register a reply before an operation that may finish synchronously.
+
+        Returns the run chosen, primarily so a caller that abandons the
+        operation can identify exactly the registration it made.
+        """
+        if run is None:
+            run = self.current.get(kind, 0)
+        self.waiters.setdefault((kind, run), []).append(reply)
+        return run
+
     def answer(self, kind, before, after, wait, reply):
         """Reply now, or once the run this request set going is over."""
         if not wait:
@@ -295,7 +312,7 @@ class RunState:
             reply({"ok": False, "state": after,
                    "error": f"nothing was started; {kind} is {after}"})
         else:
-            self.waiters.setdefault((kind, self.current.get(kind, 0)), []).append(reply)
+            self.wait(kind, reply)
 
     def settle(self, kind, payload, run=None):
         """Tell whoever was waiting on this run how it ended: the run named,

@@ -239,6 +239,14 @@ class MeetingsNeedTimes(DikteTest):
         self.assertTrue(app.meeting_recorder.start.called)
         self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
 
+    def test_a_transcriber_that_is_not_ready_is_turned_down_before_the_hour(self):
+        app = self.instance("groq")
+        app.conf["groq_api_key"] = ""
+        report = self.start(app)
+        report.assert_called_once()
+        self.assertFalse(app.meeting_recorder.start.called)
+        self.assertIn("Groq", report.call_args.args[0])
+
     def test_the_minutes_needing_a_key_is_said_before_the_hour_as_well(self):
         """On OpenRouter the write-up is an OpenRouter job, deliberately:
         what cleans a transcript can be a small model on this machine, and
@@ -412,7 +420,26 @@ class MeetingStartRequests(DikteTest):
             app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
         app.meeting_recorder.start.assert_called_once()
         self.assertEqual(replies, [], "answered before the meeting had ended")
-        self.assertEqual(app.runs.waiters, {(dikte.MEETING, 0): [replies.append]})
+        run = app.runs.current[dikte.MEETING]
+        self.assertEqual(app.runs.waiters,
+                         {(dikte.MEETING, run): [replies.append]})
+
+    def test_a_waiting_stop_hears_a_recorder_failure_that_arrives_inside_stop(self):
+        """The recorder can fail before stop_meeting() returns.  The request
+        must already be waiting then, or the failure is settled into nobody
+        and the terminal waits on a meeting that is already idle."""
+        app = self.instance()
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.start_meeting()
+        app.meeting_recorder.stop.side_effect = (
+            lambda: app._on_meeting_error("Recording too short"))
+        replies = []
+
+        app.handle({"cmd": "meeting-stop", "wait": True}, replies.append)
+
+        self.assertEqual(replies, [{"ok": False,
+                                    "error": "Recording too short"}])
+        self.assertEqual(app.runs.waiters, {})
 
     def test_a_request_that_does_not_wait_is_told_it_is_recording(self):
         app = self.instance()
@@ -450,6 +477,22 @@ class MeetingAudioWarnings(DikteTest):
         self.assertIn("almost silent", message)
         self.assertEqual(icon, QSystemTrayIcon.MessageIcon.Warning)
         self.assertEqual(timeout, 12000)
+
+
+class MeetingIndexRecovery(DikteTest):
+    def test_an_index_write_failure_names_the_audio_and_the_recovery(self):
+        app = built(self.config())
+        base = "20260919-120000"
+        app.runs.meeting_started(base)
+        app.runs.stop_meeting()
+        wav = str(cfg.MEETINGS_DIR / f"{base}.wav")
+        with mock.patch.object(cfg, "save_meeting", side_effect=OSError("busy")):
+            app._on_meeting_recorded(wav, 60.0)
+        self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
+        message = app.tray.showMessage.call_args.args[1]
+        self.assertIn(wav, message)
+        self.assertIn("automatically", message)
+        self.assertNotIn("try again", message)
 
 
 class WhenTheRecorderRefuses(DikteTest):
@@ -1081,6 +1124,14 @@ class RunningWithoutAConsole(DikteTest):
         self.assertIs(dikte.sys.stderr, before)
         self.assertFalse((cfg.DATA_DIR / "dikte.log").exists())
 
+    def test_the_windowed_log_is_restricted_before_it_is_written(self):
+        with mock.patch.object(dikte.sys, "stderr", None), \
+                mock.patch.object(dikte.sys, "stdout", None), \
+                mock.patch.object(cfg, "restrict_to_owner") as restrict:
+            dikte.log_when_windowed()
+            self.addCleanup(dikte.sys.stderr.close)
+        restrict.assert_called_once_with(cfg.DATA_DIR / "dikte.log")
+
 
 class TheIndicatorsSettings(DikteTest):
     def test_a_save_moves_both_indicators(self):
@@ -1234,6 +1285,8 @@ class SpeculativeWarmup(DikteTest):
             for patch in (mock.patch.object(dikte.ggml, "whisper", whisper),
                           mock.patch.object(dikte.ggml, "llm", llm),
                           mock.patch.object(dikte.Dikte, "_report"),
+                          mock.patch.object(app.conf, "transcribe_ready",
+                                            return_value=True),
                           threads_that_run_inline()):
                 stack.enter_context(patch)
             getattr(app, method)()

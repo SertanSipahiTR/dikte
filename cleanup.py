@@ -444,9 +444,10 @@ def _run(cmd, cwd, input, timeout):
 def _output(cmd, timeout, service, body):
     """Run cmd with body on its stdin to the end and return what it printed.
 
-    It runs in the home directory rather than wherever the agent is pointed: a
-    project's instructions have opinions about how text should be written, and
-    none of them are about this transcript.
+    It runs in a fresh empty directory rather than a project or the home
+    directory. That keeps project instructions, repositories and ordinary
+    personal files outside the cleanup CLI's working context; the directory is
+    removed with anything the provider happened to create in it.
     """
     binary = cmd[0]
     found = shutil.which(binary)
@@ -460,7 +461,8 @@ def _output(cmd, timeout, service, body):
     # for is still a file it refuses to start.
     cmd = [found, *cmd[1:]]
     try:
-        done = _run(cmd, cwd=os.path.expanduser("~"), input=body, timeout=timeout)
+        with tempfile.TemporaryDirectory(prefix="dikte-cleanup-") as working:
+            done = _run(cmd, cwd=working, input=body, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise CleanupError(t("{service} did not finish within {seconds} seconds.",
                              service=service, seconds=timeout)) from None

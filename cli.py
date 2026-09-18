@@ -803,21 +803,30 @@ def cmd_doctor(opts):
     programs = {name: shutil.which(name) or "" for name in wanted if name}
     target = conf.transcribe_target()
     cleaner = cleanup.provider(conf)
+    cleaner_info = cleanup.CLEANERS[cleaner]
+    transcription_ready = conf.transcribe_ready()
+    transcription_key = (None if target.provider == "local"
+                         else bool(target.api_key))
+    cleanup_key = (bool(conf.api_key(cleaner_info.key))
+                   if cleaner_info.key else None)
     checks = {
         "programs": programs,
         "transcription": {"provider": target.provider, "model": target.model,
-                          "key": bool(target.api_key)},
+                          "key": transcription_key,
+                          "ready": transcription_ready},
         "cleanup": {"enabled": conf["cleanup_enabled"], "provider": cleaner,
                     "model": cleanup.model(conf),
-                    "key": bool(conf.openrouter_key())},
+                    "key": cleanup_key},
         "agent": {"provider": assistant.provider(conf),
                   "directory": assistant.working_dir(conf)},
         "running": ipc.send("status") is not None,
     }
     program = cleanup.executable(cleaner)
-    if cleaner == "openrouter":
-        cleaning_up = (f"{'✓' if conf.openrouter_key() else '✗'} OpenRouter key, "
-                       f"cleaning up on {conf['cleanup_model']}")
+    if cleaner_info.key:
+        # The model setting is provider-specific even though OpenRouter's
+        # historical name is still cleanup_model.
+        cleaning_up = (f"{'✓' if cleanup_key else '✗'} {cleaner_info.label} key, "
+                       f"cleaning up on {cleanup.model(conf)}")
     elif program:
         # A CLI needs no key, so what is checked is the program.
         cleaning_up = (f"{'✓' if programs[program] else '✗'} {program}, "
@@ -833,8 +842,11 @@ def cmd_doctor(opts):
     lines = [f"{'✓' if path else '✗'} {name:14} {path or 'not on your PATH'}"
              for name, path in programs.items()]
     lines += [
-        f"{'✓' if target.api_key else '✗'} {target.service} key, transcribing on "
-        f"{target.model}",
+        ((f"{'✓' if transcription_ready else '✗'} {target.service} ready, "
+          f"transcribing on {target.model}")
+         if target.provider == "local" else
+         (f"{'✓' if transcription_ready else '✗'} {target.service} key, "
+          f"transcribing on {target.model}")),
         cleaning_up,
         f"{'✓' if checks['running'] else '·'} application "
         + ("running" if checks["running"] else "not running"),

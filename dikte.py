@@ -700,13 +700,24 @@ class Dikte:
     def _meeting_request(self, cmd, request, reply):
         runs = self.runs
         before = runs.meeting_state
+        # MeetingRecorder.stop() closes the streams and emits stopped/failed
+        # before it returns.  A waiting stop therefore has to be registered
+        # before the call: registering afterwards can put a waiter onto a run
+        # that is already idle, where only a later meeting could find it.
+        waits_on_stop = (bool(request.get("wait"))
+                         and before == M_RECORDING
+                         and cmd in ("meeting", "meeting-stop"))
+        if waits_on_stop:
+            runs.wait(MEETING, reply)
         if cmd == "meeting":
             self.toggle_meeting()
         elif cmd == "meeting-start":
             self.start_meeting()
         else:
             self.stop_meeting()
-        runs.answer(MEETING, before, runs.meeting_state, request.get("wait"), reply)
+        if not waits_on_stop:
+            runs.answer(MEETING, before, runs.meeting_state,
+                        request.get("wait"), reply)
 
     def _auto_stop(self, run):
         """The end of a `record --seconds`, if that recording is still the one."""
@@ -1021,6 +1032,13 @@ class Dikte:
         # cannot finish one - and the refusal used to arrive after the hour
         # had already been sat through, in a message about subtitles.
         target = self.conf.transcribe_target()
+        if not self.conf.transcribe_ready():
+            self._report(t(
+                "{service} is not ready to transcribe the meeting. Add its API "
+                "key, or install and download the configured local model, under "
+                "Settings → API and models before recording.",
+                service=target.service), self.overlay)
+            return
         if not api.gives_timestamps(target.provider):
             self._report(t(
                 "{service} returns the words without timestamps, and a meeting "
@@ -1119,7 +1137,7 @@ class Dikte:
         try:
             cfg.save_meeting(entry)
         except OSError as exc:
-            self._on_meeting_failed(entry["base"], str(exc))
+            self._on_meeting_index_failed(entry["base"], path, str(exc))
             return
         # On the way out there is no time to write anything up; the recording is
         # on disk and listed, and the Minutes tab can pick it up next time.
@@ -1172,6 +1190,25 @@ class Dikte:
             t("{error}\n\nThe recording has been kept. Settings → Minutes can "
               "try again.", error=error),
             QSystemTrayIcon.MessageIcon.Warning, 12000,
+        )
+
+    def _on_meeting_index_failed(self, base, path, error):
+        """The WAV landed but its Minutes row did not.
+
+        A later Minutes read scans complete WAV files and repairs the index;
+        this message names the durable copy and that real recovery path rather
+        than promising a retry against a row that does not exist yet.
+        """
+        if not self.runs.meeting_over(base, {"ok": False, "base": base,
+                                             "error": error, "path": path}):
+            return
+        self.overlay.show_error(t("Meeting index failed: {error}", error=error))
+        self.tray.showMessage(
+            t("Dikte: the recording needs recovery"),
+            t("{error}\n\nThe recording is safe at {path}. Dikte will add it "
+              "automatically when Settings → Minutes is opened again.",
+              error=error, path=path),
+            QSystemTrayIcon.MessageIcon.Warning, 15000,
         )
 
     def _on_meeting_error(self, message):
@@ -1643,8 +1680,11 @@ def log_when_windowed():
     if sys.stderr is not None:
         return
     try:
-        cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.make_private_dir(cfg.DATA_DIR)
         log = cfg.DATA_DIR / "dikte.log"
+        if not log.exists():
+            log.touch()
+            cfg.restrict_to_owner(log)
         mode = "w" if log.exists() and log.stat().st_size > 1_000_000 else "a"
         handle = open(log, mode, encoding="utf-8", errors="replace", buffering=1)
     except OSError:
@@ -1668,12 +1708,35 @@ def main():
     cfg.prune_recoveries()
     paths.sweep_temp()
     argv = sys.argv[1:]
+    if argv == ["--gui-smoke"]:
+        return gui_smoke()
     # Anything typed at a terminal is the command line's business, including
     # --help and the verbs that only need a message sent. It comes back here
     # with --gui when it turns out there is no instance to send one to.
     if "--gui" not in argv:
         return cli.run(argv)
     return run_app([arg for arg in argv if arg != "--gui"])
+
+
+def gui_smoke():
+    """Bounded packaged-GUI check used by the Windows release build.
+
+    It loads the platform plugin, creates a top-level window and renders the
+    shipped icon without claiming the live application's IPC name or touching
+    audio devices.
+    """
+    from PyQt6.QtWidgets import QWidget
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Dikte")
+    app.setWindowIcon(trayicon.application())
+    window = QWidget()
+    window.setWindowTitle("Dikte build smoke test")
+    window.show()
+    app.processEvents()
+    window.close()
+    app.processEvents()
+    return 0
 
 
 def _shutdown_signals():

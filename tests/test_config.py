@@ -13,9 +13,11 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import threading
 import time
 import unittest
+import wave
 from unittest import mock
 
 import api
@@ -732,6 +734,67 @@ class History(DikteTest):
             appender.join(5)
         self.assertEqual([row["text"] for row in cfg.read_history()], ["new"])
 
+    def test_another_process_cannot_append_inside_a_delete_transaction(self):
+        """The tray application and ``dikte-cli`` edit the same journal.
+
+        Pausing the deleting process after its read makes the old lost-update
+        window deterministic: the appending process must wait until the whole
+        read/change/replace transaction has finished.
+        """
+        cfg.append_history(self.entry("old"))
+        data = str(cfg.DATA_DIR)
+        old = repr(self.entry("old"))
+        common = (
+            "import pathlib,sys,time\n"
+            "import config as cfg\n"
+            "p=pathlib.Path(sys.argv[1])\n"
+            "cfg.DATA_DIR=p\n"
+            "cfg.HISTORY_FILE=p/'history.jsonl'\n"
+            "cfg.MEETINGS_FILE=p/'meetings.jsonl'\n"
+        )
+        delete_code = common + (
+            "real=cfg._write_history\n"
+            "def slow(lines):\n"
+            "    (p/'delete-ready').write_text('ready')\n"
+            "    limit=time.time()+10\n"
+            "    while not (p/'delete-release').exists():\n"
+            "        if time.time()>limit: raise TimeoutError('release')\n"
+            "        time.sleep(.01)\n"
+            "    real(lines)\n"
+            "cfg._write_history=slow\n"
+            f"cfg.delete_history([{old}])\n"
+        )
+        append_code = common + (
+            "(p/'append-ready').write_text('ready')\n"
+            f"cfg.append_history({self.entry('new')!r})\n"
+            "(p/'append-done').write_text('done')\n"
+        )
+        deleter = subprocess.Popen([sys.executable, "-c", delete_code, data],
+                                   cwd=pathlib.Path(__file__).parents[1])
+        appender = None
+        try:
+            ready = cfg.DATA_DIR / "delete-ready"
+            deadline = time.time() + 5
+            while not ready.exists() and time.time() < deadline:
+                time.sleep(.01)
+            self.assertTrue(ready.exists(), "the deleting process did not reach the write")
+            appender = subprocess.Popen([sys.executable, "-c", append_code, data],
+                                        cwd=pathlib.Path(__file__).parents[1])
+            append_ready = cfg.DATA_DIR / "append-ready"
+            deadline = time.time() + 5
+            while not append_ready.exists() and time.time() < deadline:
+                time.sleep(.01)
+            self.assertTrue(append_ready.exists(), "the appending process did not start")
+            time.sleep(.2)
+            self.assertFalse((cfg.DATA_DIR / "append-done").exists(),
+                             "the other process entered the delete transaction")
+        finally:
+            (cfg.DATA_DIR / "delete-release").write_text("release")
+            deleter.wait(5)
+            if appender is not None:
+                appender.wait(5)
+        self.assertEqual([row["text"] for row in cfg.read_history()], ["new"])
+
     def test_trimming_a_file_that_is_already_short_enough(self):
         cfg.append_history(self.entry("only one"))
         cfg.trim_history(200)
@@ -837,6 +900,38 @@ class Meetings(DikteTest):
 
     def test_nothing_recorded_yet(self):
         self.assertEqual(cfg.read_meetings(), [])
+
+    def orphan_wav(self, name):
+        cfg.MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
+        path = cfg.MEETINGS_DIR / name
+        with wave.open(str(path), "wb") as wav:
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\0" * 16000 * 2 * 2)
+        return path
+
+    def test_a_recording_missing_from_the_index_is_recovered(self):
+        self.orphan_wav("20260919-120000.wav")
+        rows = cfg.read_meetings()
+        self.assertEqual([row["base"] for row in rows], ["20260919-120000"])
+        self.assertEqual(rows[0]["status"], "recorded")
+        self.assertAlmostEqual(rows[0]["duration"], 1.0)
+
+    def test_a_complete_temporary_recording_is_renamed_and_recovered(self):
+        tmp = self.orphan_wav("20260919-120001.wav.tmp")
+        rows = cfg.read_meetings()
+        recovered = cfg.MEETINGS_DIR / "20260919-120001.wav"
+        self.assertFalse(tmp.exists())
+        self.assertTrue(recovered.exists())
+        self.assertEqual([row["base"] for row in rows], ["20260919-120001"])
+
+    def test_an_invalid_temporary_recording_is_left_for_manual_recovery(self):
+        cfg.MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = cfg.MEETINGS_DIR / "20260919-120002.wav.tmp"
+        tmp.write_bytes(b"not a wave")
+        self.assertEqual(cfg.read_meetings(), [])
+        self.assertTrue(tmp.exists())
 
     def test_the_document_and_the_recording_share_a_stem(self):
         doc, wav = cfg.meeting_paths("20260801-100000")

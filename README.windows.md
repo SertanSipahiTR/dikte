@@ -9,9 +9,12 @@ and pasted where your cursor is.
 administrator is asked for, and puts down a Start Menu entry, a `dikte`
 command for any terminal and, unless you untick it, a start at sign-in. It
 carries its own ffmpeg, so nothing else has to be installed. It is signed with
-no certificate, so SmartScreen offers only **Don't run** until you press
-**More info**. Add/Remove Programs uninstalls it and leaves your settings and
-dictations alone.
+a release certificate before public distribution. A locally built unsigned
+copy may trigger SmartScreen or endpoint protection; use it only for local
+testing. Add/Remove Programs uninstalls it and leaves your settings and
+dictations alone. This fork installs under `Dikte-sertansipahitr`, so it does not
+overwrite an upstream installation, while both intentionally share the
+existing Dikte settings and data directories during migration.
 
 From a checkout instead, with Python 3.11+ and ffmpeg on the PATH
 (`winget install Gyan.FFmpeg`):
@@ -26,6 +29,7 @@ python build_windows.py --no-build --shortcut   # or a Start Menu entry for the 
 
 ```powershell
 winget install JRSoftware.InnoSetup
+pip install -r requirements.txt -r requirements-build.txt
 python build_windows.py --setup            # dist\Dikte-<version>-x64-setup.exe
 ```
 
@@ -34,7 +38,11 @@ python build_windows.py --setup            # dist\Dikte-<version>-x64-setup.exe
 command), checks that the two really are two, downloads a pinned ffmpeg
 release and checks it against the checksum in the script, and hands the
 result to Inno Setup with `dikte.iss`. Without `--setup` it stops at
-`dist\Dikte`, which runs as it is.
+`dist\Dikte`, which runs as it is. The build is refused if either the CLI or a
+minimal Qt window cannot start. `dist\Dikte\build-manifest.json` records the
+source commit, dirty-tree state and SHA-256 of every shipped file. A release
+candidate must be built from a clean tagged commit and its executables and
+setup must be Authenticode-signed before publication.
 
 ## First run
 

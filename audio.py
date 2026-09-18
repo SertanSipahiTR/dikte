@@ -481,6 +481,7 @@ class _LoopbackCapture:
         self._stop = threading.Event()
         self._done = threading.Event()
         self.returncode = None
+        self.error = ""
         self.stderr = None
         self.stdout = _CaptureReader(self)
         # One thread each, and not for tidiness. Asking a stream for what it
@@ -517,8 +518,16 @@ class _LoopbackCapture:
                     # frames out; the speaker side only fills its own buffer.
                     if index == 0:
                         self._pair_up()
-        except Exception:      # noqa: BLE001 - a device that went away ends it
-            pass
+        except Exception as exc:  # noqa: BLE001 - backends raise their own types
+            # Either half disappearing invalidates the stereo contract. In
+            # particular, silently losing loopback used to leave an apparently
+            # healthy WAV whose remote channel was zero from that moment on.
+            with self._arrived:
+                self.error = str(exc)
+                self.returncode = 1
+                self._stop.set()
+                self._done.set()
+                self._arrived.notify_all()
         finally:
             if index == 0:
                 # Without the microphone there is no clock and no recording.
@@ -586,7 +595,8 @@ class _LoopbackCapture:
     def terminate(self):
         self._stop.set()
         self._done.wait(timeout=2)
-        self.returncode = 0
+        if self.returncode is None:
+            self.returncode = 0
 
     kill = terminate
 

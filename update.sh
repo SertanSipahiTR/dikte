@@ -30,14 +30,24 @@ git rev-parse --git-dir >/dev/null 2>&1 \
   || die "$DIR is not a git checkout; update by downloading the source again"
 
 before="$(git rev-parse HEAD)"
+release_remote="${DIKTE_UPDATE_REMOTE:-}"
+release_branch="${DIKTE_UPDATE_BRANCH:-}"
 
 # 2. Is there anything to come? ---------------------------------------------
 # Asked before anything else is complained about: an unfinished afternoon in
 # the working tree is nobody's problem on a day when nothing has been
 # published. Fetching leaves the working tree alone.
-git fetch --quiet || die "Could not reach the remote."
-upstream="$(git rev-parse '@{u}' 2>/dev/null)" \
-  || die "This branch is not tracking a remote one; pull by hand."
+if [[ -n "$release_remote" || -n "$release_branch" ]]; then
+  [[ -n "$release_remote" && -n "$release_branch" ]] \
+    || die "Set both DIKTE_UPDATE_REMOTE and DIKTE_UPDATE_BRANCH."
+  git fetch --quiet "$release_remote" "$release_branch" \
+    || die "Could not fetch $release_remote/$release_branch."
+  upstream="$(git rev-parse FETCH_HEAD)"
+else
+  git fetch --quiet || die "Could not reach the remote."
+  upstream="$(git rev-parse '@{u}' 2>/dev/null)" \
+    || die "This branch has no release upstream. Set DIKTE_UPDATE_REMOTE and DIKTE_UPDATE_BRANCH."
+fi
 
 if [[ "$before" == "$upstream" ]]; then
   echo
@@ -62,7 +72,7 @@ fi
 # brought them, so this touches no network.
 # advice off: git's suggestion is a merge or a rebase, and which of those you
 # want is the sentence below, not a wall of hints.
-if ! merge_log="$(git -c advice.diverging=false merge --ff-only '@{u}' 2>&1)"; then
+if ! merge_log="$(git -c advice.diverging=false merge --ff-only "$upstream" 2>&1)"; then
   printf '%s\n' "$merge_log" | sed 's/^/    /'
   say "Your branch has commits the remote does not. To put them on top of the"
   say "update instead:  git pull --rebase"

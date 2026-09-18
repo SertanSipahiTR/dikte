@@ -44,6 +44,7 @@ or put [ffmpeg](https://ffmpeg.org/) on the PATH and run the checkout:
 ```powershell
 pip install -r requirements.txt
 python dikte.py                       # or build the setup (needs Inno Setup):
+pip install -r requirements-build.txt
 python build_windows.py --setup       # dist\Dikte-<version>-x64-setup.exe
 ```
 
@@ -62,6 +63,14 @@ there the first time this one starts.
 two global shortcuts, whose keys are its two arguments. `./update.sh` pulls and
 puts all of that back, keeping the keys you chose; `./uninstall.sh` takes it away
 again and leaves your settings and dictations alone unless you pass `--purge`.
+On a fork branch without tracking, choose the release channel explicitly:
+
+```sh
+DIKTE_UPDATE_REMOTE=fork DIKTE_UPDATE_BRANCH=release ./update.sh
+```
+
+Both variables are required together. The updater fetches and fast-forwards to
+that exact remote branch; it never merges the upstream project implicitly.
 
 Speech to text and cleanup each pick a provider in the settings window. Speech
 to text runs here by default, on a model of your own; cleanup defaults to

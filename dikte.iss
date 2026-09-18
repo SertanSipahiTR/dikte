@@ -21,12 +21,14 @@
 [Setup]
 ; The identifier Add/Remove Programs files this under, and what an update
 ; recognises the older installation by. It never changes.
-AppId=io.github.yusufipk.dikte
+AppId=io.github.sertansipahitr.dikte
 AppName=Dikte
 AppVersion={#Version}
-AppPublisher=Yusuf Ipek
-AppSupportURL=https://github.com/yusufipk/dikte
-DefaultDirName={localappdata}\Programs\Dikte
+AppPublisher=Sertan Sipahi
+; A separate directory keeps this fork from overwriting an installed upstream
+; build. Settings and recordings deliberately keep the established Dikte data
+; namespace so an existing user does not lose their history during migration.
+DefaultDirName={localappdata}\Programs\Dikte-sertansipahitr
 DefaultGroupName=Dikte
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest

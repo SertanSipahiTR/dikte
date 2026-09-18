@@ -10,6 +10,7 @@ the two really are two.
 import ast
 import gzip
 import hashlib
+import json
 import pathlib
 import shutil
 import struct
@@ -115,10 +116,11 @@ class RuntimeSmokeTest(unittest.TestCase):
         with mock.patch.object(build_windows.subprocess, "run",
                                return_value=completed) as run:
             build_windows.check_runtime(root)
-        command = run.call_args.args[0]
-        self.assertEqual(command, [str(cli), "--help"])
-        self.assertEqual(run.call_args.kwargs["cwd"], root)
-        self.assertTrue(run.call_args.kwargs["capture_output"])
+        self.assertEqual(run.call_args_list[0].args[0], [str(cli), "--help"])
+        self.assertEqual(run.call_args_list[1].args[0],
+                         [str(root / "Dikte.exe"), "--gui-smoke"])
+        self.assertEqual(run.call_args_list[0].kwargs["cwd"], root)
+        self.assertTrue(run.call_args_list[0].kwargs["capture_output"])
 
     def test_a_build_that_cannot_start_is_refused_with_its_error(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-smoke-"))
@@ -216,6 +218,41 @@ class TheVersionResource(unittest.TestCase):
         self.assertTrue(icons, "no icons beside the modules")
 
 
+class ReproducibleBuildInputs(unittest.TestCase):
+    def test_pyinstaller_is_pinned_separately_from_runtime_packages(self):
+        build = (SOURCE_DIR / "requirements-build.txt").read_text(encoding="utf-8")
+        runtime = (SOURCE_DIR / "requirements.txt").read_text(encoding="utf-8")
+        self.assertRegex(build, r"(?m)^pyinstaller==[0-9.]+$")
+        self.assertNotIn("pyinstaller", runtime.lower())
+
+    def test_the_manifest_names_version_commit_and_file_hashes(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-manifest-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "Dikte.exe").write_bytes(b"gui")
+        with mock.patch.object(build_windows, "source_revision",
+                               return_value=("abc123", False)):
+            path = build_windows.write_manifest(root, "1.5.0")
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["version"], "1.5.0")
+        self.assertEqual(manifest["source_commit"], "abc123")
+        self.assertFalse(manifest["source_dirty"])
+        self.assertRegex(manifest["files"]["Dikte.exe"], r"^[0-9a-f]{64}$")
+
+
+class ShortcutQuoting(unittest.TestCase):
+    def test_an_apostrophe_in_a_path_cannot_end_the_powershell_string(self):
+        root = pathlib.Path(tempfile.mkdtemp(prefix="dikte's-shortcut-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        appdata = root / "AppData"
+        target = root / "Dikte's build" / "Dikte.exe"
+        with mock.patch.dict(build_windows.os.environ, {"APPDATA": str(appdata)}), \
+                mock.patch.object(build_windows.subprocess, "run") as run:
+            build_windows.make_shortcut(target)
+        script = run.call_args.args[0][-1]
+        self.assertIn("Dikte''s build", script)
+        self.assertNotIn("Dikte's build", script.replace("Dikte''s build", ""))
+
+
 class TheSetupProgram(unittest.TestCase):
     """What the Inno Setup script promises, read rather than compiled."""
 
@@ -251,6 +288,11 @@ class TheSetupProgram(unittest.TestCase):
 
     def test_it_has_one_identity_an_update_recognises(self):
         self.assertRegex(self.script, r"(?m)^AppId=\S+")
+
+    def test_the_fork_does_not_replace_the_upstream_installation(self):
+        self.assertIn("AppId=io.github.sertansipahitr.dikte", self.script)
+        self.assertIn("AppPublisher=Sertan Sipahi", self.script)
+        self.assertNotIn("AppSupportURL=https://github.com/yusufipk/dikte", self.script)
 
 
 if __name__ == "__main__":

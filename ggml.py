@@ -1212,7 +1212,14 @@ class Server:
             port = _free_port()
             log = DATA_DIR / f"{self.program.name}-server.log"
             try:
-                log.parent.mkdir(parents=True, exist_ok=True)
+                # Imported here to avoid the module-level config → ggml cycle.
+                # Server output may contain model prompts or failure details,
+                # so it gets the same owner-only treatment as history.
+                import config as cfg
+                cfg.make_private_dir(log.parent)
+                if not log.exists():
+                    log.touch()
+                    cfg.restrict_to_owner(log)
                 sink = open(log, "wb")
             except OSError as exc:
                 raise LocalError(t("Could not start {name}: {error}",
