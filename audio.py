@@ -456,6 +456,11 @@ def recording_command(target=""):
 # second is under a syllable, and letting the pile grow instead would put the
 # two halves of the meeting minutes apart by the end of it.
 MAX_DRIFT_FRAMES = RATE // 10
+CAPTURE_RETRY_SECONDS = 0.5
+CAPTURE_RECOVERY_SECONDS = 12.0
+CAPTURE_MAX_ATTEMPTS = 8
+CAPTURE_STALL_SECONDS = 2.0
+CAPTURE_DEVICE_CHECK_SECONDS = 1.0
 
 
 class _LoopbackCapture:
@@ -473,7 +478,8 @@ class _LoopbackCapture:
     left to build a pile that never finds a partner.
     """
 
-    def __init__(self, mic_stream, system_stream):
+    def __init__(self, mic_stream, system_stream, *, factories=None,
+                 device_checks=None):
         self._buffers = [bytearray(), bytearray()]
         self._out = bytearray()
         self._lock = threading.Lock()
@@ -484,6 +490,19 @@ class _LoopbackCapture:
         self.error = ""
         self.stderr = None
         self.stdout = _CaptureReader(self)
+        self._factories = factories
+        self._device_checks = device_checks or (None, None)
+        self._started = time.monotonic()
+        self._last_data = [self._started, self._started]
+        self._last_return = [self._started, self._started]
+        self._issues = []
+        self._open_issues = [None, None]
+        self._status_events = collections.deque()
+        self.status_callback = None
+        self._clock_frames = 0
+        self._segments = [collections.deque(), collections.deque()]
+        self._next_frames = [None, None]
+        self._last_clock = self._started
         # One thread each, and not for tidiness. Asking a stream for what it
         # has waits until it has some, and a turn spent waiting on one of them
         # is a turn the other spends overflowing: read in one thread the two
@@ -495,12 +514,167 @@ class _LoopbackCapture:
         ]
         for thread in self._threads:
             thread.start()
+        if factories is not None:
+            self._clock_thread = threading.Thread(target=self._clock,
+                                                  daemon=True)
+            self._threads.append(self._clock_thread)
+            self._clock_thread.start()
+
+    @property
+    def capture_issues(self):
+        with self._lock:
+            return [dict(issue) for issue in self._issues]
+
+    def _status(self, state, message):
+        self._status_events.append((state, message))
+        self._arrived.notify_all()
+
+    def _dispatch_status(self):
+        with self._lock:
+            events = list(self._status_events)
+            self._status_events.clear()
+        if self.status_callback is not None:
+            for state, message in events:
+                self.status_callback(state, message)
+
+    def _begin_issue(self, index, reason, since=None, observed=None):
+        now = time.monotonic()
+        with self._arrived:
+            if self._stop.is_set() or self._open_issues[index] is not None:
+                return
+            if observed is not None:
+                source, value = observed
+                if (self._last_data if source == "data" else self._last_return)[index] != value:
+                    return
+            issue = {"channel": "microphone" if index == 0 else "system",
+                     "start": max(0.0, (now if since is None else since)
+                                  - self._started),
+                     "end": None, "reason": reason}
+            self._issues.append(issue)
+            self._open_issues[index] = issue
+            self._next_frames[index] = None
+            self._status("recovering", t(
+                "{channel} disconnected. Reconnecting; available audio "
+                "is still being saved. ({error})",
+                channel=t("Microphone") if index == 0 else t("Speaker output"),
+                error=reason))
+        print(f"Meeting capture: {issue['channel']}: {reason}", file=sys.stderr)
+
+    def _recovered(self, index):
+        with self._arrived:
+            issue = self._open_issues[index]
+            if issue is None or self._stop.is_set():
+                return
+            issue["end"] = max(issue["start"], time.monotonic() - self._started)
+            self._open_issues[index] = None
+            if not any(self._open_issues):
+                self._status("recording", t(
+                    "Audio devices reconnected. Recording continues; the "
+                    "interruption is marked in the meeting."))
+
+    def _fail(self, index, reason, issue=None):
+        with self._arrived:
+            if self._stop.is_set() or (issue is not None and self._open_issues[index] is not issue):
+                return
+            self.error = t("{channel} could not reconnect: {error}",
+                           channel=t("Microphone") if index == 0 else t("Speaker output"),
+                           error=reason)
+            self.returncode = 1
+            self._status("failed", self.error)
+            self._stop.set()
+        print(f"Meeting capture failed: {self.error}", file=sys.stderr)
+
+    def _clock(self):
+        """Keep both channels on wall time while either endpoint is recovering."""
+        try:
+            while not self._stop.wait(0.02):
+                now = time.monotonic()
+                if now - self._last_clock > CAPTURE_RECOVERY_SECONDS:
+                    # Resuming after sleep must not allocate the entire missing
+                    # hour in RAM. End at the last known capture time instead.
+                    self._begin_issue(0, t("The audio device stopped responding."),
+                                      since=self._last_clock)
+                    self._fail(0, t("The audio device stopped responding."))
+                    break
+                self._last_clock = now
+                with self._lock:
+                    last_mic = self._last_data[0]
+                    last_return = list(self._last_return)
+                    issues = list(self._open_issues)
+                if now - last_mic >= CAPTURE_STALL_SECONDS:
+                    self._begin_issue(0, t("The microphone stopped delivering audio."),
+                                      since=last_mic, observed=("data", last_mic))
+                for index in (0, 1):
+                    if now - last_return[index] >= CAPTURE_STALL_SECONDS:
+                        self._begin_issue(index, t("The audio device stopped responding."),
+                                          since=last_return[index],
+                                          observed=("return", last_return[index]))
+                    issue = issues[index]
+                    if issue is not None and now - self._started - issue["start"] >= CAPTURE_RECOVERY_SECONDS:
+                        self._fail(index, issue["reason"], issue=issue)
+                self._mix_clock(now, final=False)
+        except Exception as exc:  # noqa: BLE001 - a mixer failure must wake its reader
+            self._fail(0, str(exc) or type(exc).__name__)
+        finally:
+            try:
+                self._mix_clock(min(time.monotonic(), self._last_clock + 0.05),
+                                final=True)
+            finally:
+                with self._arrived:
+                    end = self._clock_frames / RATE
+                    for issue in self._open_issues:
+                        if issue is not None:
+                            issue["start"] = min(issue["start"], end)
+                            issue["end"] = end
+                    self._done.set()
+                    self._arrived.notify_all()
+
+    def _mix_clock(self, now, final):
+        # A short common buffer absorbs scheduler jitter. Missing samples are
+        # silence on that channel only; they never shorten the meeting.
+        due = max(0, int((now - self._started) * RATE)
+                  - (0 if final else MAX_DRIFT_FRAMES))
+        if not final:
+            due -= due % CHUNK_FRAMES
+        with self._arrived:
+            while self._clock_frames < due:
+                frames = min(CHUNK_FRAMES, due - self._clock_frames)
+                end = self._clock_frames + frames
+                channels = []
+                for segments in self._segments:
+                    data = bytearray(frames * SAMPLE_WIDTH)
+                    while segments:
+                        start, block = segments[0]
+                        block_end = start + len(block) // SAMPLE_WIDTH
+                        if start >= end:
+                            break
+                        first = max(start, self._clock_frames)
+                        last = min(end, block_end)
+                        if last > first:
+                            data[(first - self._clock_frames) * SAMPLE_WIDTH:
+                                 (last - self._clock_frames) * SAMPLE_WIDTH] = block[
+                                     (first - start) * SAMPLE_WIDTH:
+                                     (last - start) * SAMPLE_WIDTH]
+                        if block_end <= end:
+                            segments.popleft()
+                        else:
+                            break
+                    channels.append(data)
+                self._out += _interleave(*channels)
+                self._clock_frames = end
+            self._arrived.notify_all()
 
     def backlog_frames(self):
         with self._lock:
+            if self._factories is not None:
+                return max(sum(len(block) // SAMPLE_WIDTH for _, block in parts)
+                           for parts in self._segments)
             return max(len(b) for b in self._buffers) // SAMPLE_WIDTH
 
     def _drain(self, index, stream):
+        if self._factories is not None:
+            self._drain_recovering(index)
+            return
         try:
             with stream:
                 while not self._stop.is_set():
@@ -534,6 +708,83 @@ class _LoopbackCapture:
                 self._done.set()
                 with self._arrived:
                     self._arrived.notify_all()
+
+    def _drain_recovering(self, index):
+        attempts = 0
+        while not self._stop.is_set():
+            try:
+                stream, device_id = self._factories[index]()
+                if self._stop.is_set():
+                    # Enter/exit on the owning thread also releases a recorder
+                    # created just as Stop was pressed.
+                    with stream:
+                        pass
+                    return
+                with stream:
+                    last_check = time.monotonic()
+                    while not self._stop.is_set():
+                        block = stream.record(numframes=None)
+                        now = time.monotonic()
+                        with self._lock:
+                            self._last_return[index] = now
+                        if self._stop.is_set():
+                            return
+                        check = self._device_checks[index]
+                        if check is not None and now - last_check >= CAPTURE_DEVICE_CHECK_SECONDS:
+                            last_check = now
+                            if check() != device_id:
+                                raise OSError(t("The default audio device changed."))
+                        if len(block):
+                            data = _to_s16(block)
+                            with self._lock:
+                                if self._stop.is_set():
+                                    return
+                                self._last_data[index] = now
+                                frames = len(data) // SAMPLE_WIDTH
+                                start = self._next_frames[index]
+                                if start is None or start < self._clock_frames:
+                                    start = int((now - self._started) * RATE) - frames
+                                if start < self._clock_frames:
+                                    skipped = min(frames, self._clock_frames - start)
+                                    data = data[skipped * SAMPLE_WIDTH:]
+                                    frames -= skipped
+                                    start += skipped
+                                if data:
+                                    self._segments[index].append((start, data))
+                                self._next_frames[index] = start + frames
+                                # At most a few hardware blocks may lead the
+                                # clock. Drop excess drift, keeping frame positions.
+                                limit = self._clock_frames + MAX_DRIFT_FRAMES + CHUNK_FRAMES * 2
+                                while (self._segments[index]
+                                       and self._segments[index][-1][0] > limit):
+                                    self._segments[index].pop()
+                                    if self._segments[index]:
+                                        tail_start, tail = self._segments[index][-1]
+                                        self._next_frames[index] = tail_start + len(tail) // SAMPLE_WIDTH
+                                    else:
+                                        self._next_frames[index] = None
+                            attempts = 0
+                            self._recovered(index)
+                        elif index == 0 and now - self._last_data[0] >= CAPTURE_STALL_SECONDS:
+                            raise OSError(t("The microphone stopped delivering audio."))
+                        else:
+                            if index == 1:
+                                # An idle loopback legitimately returns no
+                                # packets; a successful read proves it is open.
+                                self._recovered(index)
+                                attempts = 0
+                            self._stop.wait(0.005)
+            except Exception as exc:  # noqa: BLE001 - WASAPI/COM errors vary
+                if self._stop.is_set():
+                    return
+                reason = str(exc) or type(exc).__name__
+                self._begin_issue(index, reason)
+                attempts += 1
+                if attempts >= CAPTURE_MAX_ATTEMPTS:
+                    self._fail(index, reason)
+                    return
+                if self._stop.wait(CAPTURE_RETRY_SECONDS):
+                    return
 
     def _pair_up(self):
         """Move what the microphone has into the interleaved output.
@@ -580,12 +831,16 @@ class _LoopbackCapture:
 
     def _read(self, count):
         """`count` bytes, or fewer once the capture is over."""
-        with self._arrived:
-            while len(self._out) < count and not self._done.is_set():
+        while True:
+            self._dispatch_status()
+            with self._arrived:
+                if len(self._out) >= count or self._done.is_set():
+                    data = bytes(self._out[:count])
+                    del self._out[:count]
+                    break
                 self._arrived.wait(timeout=0.1)
-            data = bytes(self._out[:count])
-            del self._out[:count]
-            return data
+        self._dispatch_status()
+        return data
 
     # --- the questions a process is asked ---------------------------------
 
@@ -594,6 +849,8 @@ class _LoopbackCapture:
 
     def terminate(self):
         self._stop.set()
+        with self._arrived:
+            self._arrived.notify_all()
         self._done.wait(timeout=2)
         if self.returncode is None:
             self.returncode = 0
@@ -602,9 +859,10 @@ class _LoopbackCapture:
 
     def wait(self, timeout=None):
         self._stop.set()
-        self._done.wait(timeout=timeout)
+        deadline = time.monotonic() + (2 if timeout is None else timeout)
+        self._done.wait(timeout=max(0, deadline - time.monotonic()))
         for thread in self._threads:
-            thread.join(timeout=timeout)
+            thread.join(timeout=max(0, deadline - time.monotonic()))
         self.returncode = 0 if self.returncode is None else self.returncode
         return self.returncode
 
@@ -699,20 +957,43 @@ def prewarm_meeting():
 def _open_capture_windows(mic_target, system_target):
     """The two streams a meeting is recorded from, wrapped as one process."""
     card = _meeting_libraries()
-    speaker = system_target or default_monitor()
-    if not speaker:
-        raise OSError(t("Could not work out which speaker output to record. "
-                        "Pick one in Settings → Meeting."))
+
+    def identity(device):
+        device_id = getattr(device, "id", None)
+        return device_id if isinstance(device_id, str) and device_id else device.name
+
+    def default_output():
+        speaker = card.default_speaker()
+        if speaker is None:
+            raise OSError(t("Could not work out which speaker output to record. "
+                            "Pick one in Settings → Meeting."))
+        return identity(speaker)
+
     try:
-        loopback = card.get_microphone(speaker, include_loopback=True)
+        loopback = card.get_microphone(system_target or default_output(),
+                                      include_loopback=True)
         microphone = (card.get_microphone(_wasapi_name(mic_target))
                       if mic_target else card.default_microphone())
+        mic_id, system_id = identity(microphone), identity(loopback)
     except Exception as exc:      # noqa: BLE001 - the library raises its own
         raise OSError(str(exc)) from exc
-    opened = [device.recorder(samplerate=RATE, channels=1,
-                              blocksize=CHUNK_FRAMES)
-              for device in (microphone, loopback)]
-    return _LoopbackCapture(*opened)
+
+    def open_microphone():
+        device = (card.get_microphone(mic_id) if mic_target
+                  else card.default_microphone())
+        return device.recorder(samplerate=RATE, channels=1,
+                               blocksize=CHUNK_FRAMES), identity(device)
+
+    def open_system():
+        device = card.get_microphone(system_id if system_target else default_output(),
+                                     include_loopback=True)
+        return device.recorder(samplerate=RATE, channels=1,
+                               blocksize=CHUNK_FRAMES), identity(device)
+
+    return _LoopbackCapture(
+        None, None, factories=(open_microphone, open_system),
+        device_checks=(None if mic_target else lambda: identity(card.default_microphone()),
+                       None if system_target else default_output))
 
 
 def _to_s16(block):
@@ -889,6 +1170,8 @@ class MeetingRecorder(QObject):
     died = pyqtSignal()                    # ffmpeg quit on its own
     warned = pyqtSignal(str)               # recording continues; check the mic
     failed = pyqtSignal(str)
+    settled = pyqtSignal(str)              # the reserved final path may be released
+    capture_status = pyqtSignal(str, str)  # recovering, recording, or failed
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -900,18 +1183,27 @@ class MeetingRecorder(QObject):
         self._tmp = ""
         self._frames = 0
         self._mic_zero_frames = 0
+        self._mic_window = collections.deque()
+        self._mic_window_frames = 0
         self._mic_warning_sent = False
         self._cancelled = False
         self._stopping = False
         self._lock = threading.Lock()
+        self._finisher = None
+        self._landed = None
+        self.capture_issues = []
+        self.failure_reason = ""
 
     @property
     def active(self):
-        return self._thread is not None and self._thread.is_alive()
+        return ((self._thread is not None and self._thread.is_alive())
+                or (self._finisher is not None and self._finisher.is_alive()))
 
     def start(self, path, mic_target="", system_target="", max_seconds=14400):
-        if self.active:
-            return
+        if self._proc is not None or self.active:
+            return False
+        self.capture_issues = []
+        self.failure_reason = ""
         # Said here rather than left to the missing device below, which reads
         # as a setting somebody forgot to fill in. There is no device to pick:
         # what a meeting needs is the sound going to the speakers, and nothing
@@ -920,13 +1212,13 @@ class MeetingRecorder(QObject):
         if sys.platform != "win32":
             if not shutil.which("ffmpeg"):
                 self.failed.emit(t("ffmpeg not found. Install it to record a meeting."))
-                return
+                return False
             if not system_target:
                 system_target = default_monitor()
             if not system_target:
                 self.failed.emit(t("Could not work out which speaker output to "
                                    "record. Pick one in Settings → Meeting."))
-                return
+                return False
 
         merge = (
             "[0:a]aresample={rate}:async=1,aformat=sample_fmts=s16:channel_layouts=mono[m];"
@@ -976,17 +1268,38 @@ class MeetingRecorder(QObject):
             except OSError:
                 pass
             self.failed.emit(t("Could not start recording: {error}", error=exc))
-            return
+            return False
 
         self._path = path
         self._frames = 0
         self._mic_zero_frames = 0
+        self._mic_window.clear()
+        self._mic_window_frames = 0
         self._mic_warning_sent = False
         self._cancelled = False
         self._stopping = False
+        self._landed = None
         self._max_frames = int(max_seconds * RATE)
+        if isinstance(self._proc, _LoopbackCapture):
+            self._proc.status_callback = self._capture_status
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
+        return True
+
+    def _capture_status(self, state, message):
+        if self._stopping or self._cancelled:
+            return
+        self._remember_capture()
+        if state == "failed":
+            self.failure_reason = message
+        self.capture_status.emit(state, message)
+
+    def _remember_capture(self):
+        proc = self._proc
+        if isinstance(proc, _LoopbackCapture):
+            self.capture_issues = proc.capture_issues
+            if proc.error:
+                self.failure_reason = proc.error
 
     def _pump(self):
         stdout = self._proc.stdout
@@ -1002,13 +1315,24 @@ class MeetingRecorder(QObject):
                     if self._wav is None:
                         break
                     self._wav.writeframes(chunk)
-                    self._frames += len(chunk) // (SAMPLE_WIDTH * 2)
+                    frames = len(chunk) // (SAMPLE_WIDTH * 2)
+                    self._frames += frames
+                    self._mic_window.append((frames, mic_zero_frames))
+                    self._mic_window_frames += frames
                     self._mic_zero_frames += mic_zero_frames
+                    window = RATE * QUIET_MIC_SECONDS
+                    while (self._mic_window
+                           and self._mic_window_frames - self._mic_window[0][0] >= window):
+                        old_frames, old_zeroes = self._mic_window.popleft()
+                        self._mic_window_frames -= old_frames
+                        self._mic_zero_frames -= old_zeroes
                     too_long = self._frames >= self._max_frames
+                    zero_share = self._mic_zero_frames / max(1, self._mic_window_frames)
+                    if (self._mic_window_frames >= window and zero_share < 0.1):
+                        self._mic_warning_sent = False
                     warn = (not self._mic_warning_sent
-                            and self._frames >= RATE * QUIET_MIC_SECONDS
-                            and self._mic_zero_frames / self._frames
-                            > QUIET_MIC_SHARE)
+                            and self._mic_window_frames >= window
+                            and zero_share > QUIET_MIC_SHARE)
                     if warn:
                         self._mic_warning_sent = True
                 self.levels.emit(mine, theirs)
@@ -1021,12 +1345,16 @@ class MeetingRecorder(QObject):
                 if too_long:
                     self._terminate()
                     break
-        except (OSError, ValueError, wave.Error):
-            pass
+        except (OSError, ValueError, wave.Error) as exc:
+            self.failure_reason = str(exc) or type(exc).__name__
+            print(f"Meeting capture failed: {self.failure_reason}", file=sys.stderr)
+            if not self._stopping:
+                self.capture_status.emit("failed", self.failure_reason)
         # Nobody asked it to end: the sound device went away, or ffmpeg fell
         # over. An hour into a meeting that has to be said out loud rather than
         # discovered afterwards.
         if not self._stopping:
+            self._remember_capture()
             self.died.emit()
 
     def _terminate(self):
@@ -1055,6 +1383,8 @@ class MeetingRecorder(QObject):
                 pass
 
     def _error_tail(self):
+        if self.failure_reason:
+            return self.failure_reason
         if self._log is None:
             return ""
         try:
@@ -1070,6 +1400,7 @@ class MeetingRecorder(QObject):
         if self._thread:
             self._thread.join(timeout=3)
         self._thread = None
+        self._remember_capture()
         code = self._proc.poll() if self._proc else 0
         self._proc = None
         self._close_file()
@@ -1077,22 +1408,50 @@ class MeetingRecorder(QObject):
 
     def cancel(self):
         self._cancelled = True
-        self._finish_process()
-        self._drop_log()
-        try:
-            os.unlink(self._tmp)
-        except OSError:
-            pass
+        self._begin_finish()
 
     def stop(self):
-        if not self._proc:
+        self._begin_finish()
+
+    def _begin_finish(self):
+        if not self._proc or (self._finisher is not None
+                              and self._finisher.is_alive()):
             return
+        # Only this assignment runs on the Qt thread. Process waits, pump
+        # joins and WAV finalization happen off it.
+        self._stopping = True
+        self._finisher = threading.Thread(target=self._finish_and_notify,
+                                          daemon=True)
+        self._finisher.start()
+
+    def _finish_and_notify(self):
+        try:
+            self._finish()
+        finally:
+            self.settled.emit(self._path)
+
+    def wait_finished(self, timeout=8):
+        """Bounded quit-time wait for the audio file to close and take its name."""
+        finisher = self._finisher
+        if finisher is not None:
+            finisher.join(timeout=timeout)
+        return finisher is None or not finisher.is_alive()
+
+    def take_landed(self):
+        landed, self._landed = self._landed, None
+        return landed
+
+    def _finish(self):
         # The count is read after the join: the pump thread is still appending
         # the last blocks up to the moment it ends.
         code = self._finish_process()
         frames = self._frames
         if self._cancelled:
             self._drop_log()
+            try:
+                os.unlink(self._tmp)
+            except OSError:
+                pass
             return
 
         # SIGINT is how the recording ends, and ffmpeg reports being interrupted
@@ -1124,6 +1483,7 @@ class MeetingRecorder(QObject):
                                "The audio is at {path}",
                                error=exc, path=self._tmp))
             return
+        self._landed = (self._path, frames / RATE)
         self.stopped.emit(self._path, frames / RATE)
 
     def _drop_log(self):

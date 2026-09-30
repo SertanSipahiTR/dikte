@@ -24,8 +24,10 @@ import config as cfg
 import theme
 import ggml
 import hotkey
+import meeting
 import overlay as overlay_module
 import settings_api
+import settings_minutes
 import settings_profiles
 import settings_shortcuts
 import settings_ui
@@ -134,6 +136,60 @@ CHANGED = {
     "profiles": [{"match": "*teams*", "language": "tr",
                   "paste_shortcut": "ctrl+shift+v", "rules": "Keep it informal."}],
 }
+
+
+class MinutesRecordingWarnings(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.conf = self.config()
+        self.base = "20260930-120000"
+        self.worker = meeting.MeetingPipeline(self.conf)
+        self.tab = settings_minutes.MinutesTab(self.conf, self.worker)
+        self.addCleanup(self.tab.deleteLater)
+        self.addCleanup(self.tab.close)
+
+    def test_completed_minutes_still_show_partial_recording_after_reload(self):
+        row = dict(meeting.new_entry(self.base, 120), status="done",
+                   title="Kickoff", recording_issues=[{
+                       "channel": "system", "start": 30, "end": 35,
+                       "reason": "device changed",
+                   }])
+        cfg.save_meeting(row)
+        self.tab.load()
+        self.assertIn("Recording gaps", self.tab.minutes_list.item(0).text())
+        self.assertFalse(self.tab.minutes_warning.isHidden())
+        self.assertIn("System audio: 00:30 - 00:35", self.tab.minutes_warning.text())
+        self.assertFalse(self.tab.minutes_retry.isEnabled())
+        self.tab._on_minutes_progress(self.base, "Writing the minutes")
+        self.tab._on_minutes_finished(self.base, "Kickoff")
+        self.assertEqual(self.tab.minutes_status.text(), "Done: Kickoff")
+        self.assertIn("Some audio is missing.", self.tab.minutes_warning.text())
+        self.assertFalse(self.tab.minutes_warning.isHidden())
+
+    def test_warning_remains_with_no_document_and_pipeline_failure(self):
+        row = dict(meeting.new_entry(self.base, 120), recording_error="capture failed")
+        cfg.save_meeting(row)
+        self.tab.load()
+        self.assertTrue(self.tab.minutes_retry.isEnabled())
+        self.tab._on_minutes_failed(self.base, "service unavailable")
+        self.assertEqual(self.tab.minutes_status.text(), "Failed: service unavailable")
+        self.assertIn("Recording interrupted", self.tab.minutes_list.item(0).text())
+        self.assertIn("capture failed", self.tab.minutes_warning.text())
+        self.assertFalse(self.tab.minutes_warning.isHidden())
+
+    def test_selecting_a_complete_recording_clears_the_previous_warning(self):
+        cfg.save_meeting(dict(meeting.new_entry(self.base, 120),
+                              recording_error="capture failed"))
+        self.tab.load()
+        self.assertFalse(self.tab.minutes_warning.isHidden())
+        cfg.save_meeting(dict(meeting.new_entry("20260930-130000", 60), status="done"))
+        self.tab.load()
+        self.tab.minutes_list.setCurrentRow(0)
+        self.assertTrue(self.tab.minutes_warning.isHidden())
+        self.assertEqual(self.tab.minutes_warning.text(), "")
+        cfg.delete_meetings([self.base, "20260930-130000"])
+        self.tab.load()
+        self.assertTrue(self.tab.minutes_warning.isHidden())
 
 
 class Settings(DikteTest):

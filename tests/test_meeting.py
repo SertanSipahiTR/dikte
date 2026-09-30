@@ -9,6 +9,10 @@ after the transcription and must not pay for it twice.
 import array
 import contextlib
 import getpass
+import pathlib
+import subprocess
+import sys
+import threading
 import unittest
 import wave
 from unittest import mock
@@ -234,6 +238,43 @@ class Document(DikteTest):
     def test_the_marker_is_a_comment_so_it_never_renders(self):
         self.assertTrue(meeting.TRANSCRIPT_MARKER.startswith("<!--"))
 
+    def test_recording_gaps_are_prominent_but_never_part_of_the_transcript(self):
+        transcript = "[00:00] Me: hello"
+        notice = meeting.recording_notice({"recording_issues": [{
+            "channel": "system", "start": 65.0, "end": 70.0,
+            "reason": "device changed",
+        }]})
+        text = meeting.build_document("Kickoff", "now", 120, "Agreed.",
+                                      transcript, notice)
+        self.assertIn("> **Recording gaps**", text)
+        self.assertIn("System audio: 01:05 - 01:10 (device changed)", text)
+        self.assertLess(text.index("Recording gaps"), text.index("Agreed."))
+        self.assertEqual(meeting.read_transcript(text), transcript)
+
+    def test_an_open_gap_and_terminal_error_are_explained(self):
+        notice = meeting.recording_notice({
+            "recording_error": "capture stopped",
+            "recording_issues": [{"channel": "microphone", "start": 3,
+                                  "end": None, "reason": "device lost"}],
+        })
+        self.assertTrue(notice.startswith("Recording interrupted"))
+        self.assertIn("Recording stopped: capture stopped", notice)
+        self.assertIn("Microphone: 00:03 - end of recording", notice)
+
+    def test_unrecognised_issue_metadata_still_warns_without_breaking_the_view(self):
+        for issues in ({"future": True}, [None], [
+                {"channel": [], "start": "bad", "end": float("inf")}]):
+            with self.subTest(issues=issues):
+                notice = meeting.recording_notice({"recording_issues": issues})
+                self.assertIn("Some audio is missing.", notice)
+        self.assertEqual(meeting.recording_notice({}), "")
+
+    def test_diagnostics_cannot_be_mistaken_for_the_transcript_marker(self):
+        transcript = "[00:00] Me: hello"
+        notice = meeting.recording_notice({"recording_error": meeting.TRANSCRIPT_MARKER})
+        text = meeting.build_document("Kickoff", "now", 60, "", transcript, notice)
+        self.assertEqual(meeting.read_transcript(text), transcript)
+
     def test_the_length_reads_as_minutes_under_an_hour(self):
         self.assertEqual(meeting.length_label(0), "0 min")
         self.assertEqual(meeting.length_label(3540), "59 min")
@@ -248,9 +289,10 @@ class Document(DikteTest):
         self.assertIn("dk", meeting.length_label(600))
 
 
-class Entry(unittest.TestCase):
+class Entry(DikteTest):
     def test_the_stem_is_a_sortable_timestamp(self):
         base = meeting.new_base()
+        self.addCleanup(meeting.release_base, base)
         self.assertEqual(len(base), 15)
         self.assertEqual(base[8], "-")
 
@@ -260,6 +302,145 @@ class Entry(unittest.TestCase):
         self.assertEqual(entry["ts"], "2026-08-01 14:30")
         self.assertEqual(entry["duration"], 125.4)
         self.assertEqual(entry["status"], "recorded")
+
+    def test_a_second_meeting_in_the_same_second_gets_a_new_name(self):
+        with mock.patch.object(meeting.time, "strftime", return_value="20260801-143000"):
+            first = meeting.new_base()
+            second = meeting.new_base()
+        self.addCleanup(meeting.release_base, first)
+        self.addCleanup(meeting.release_base, second)
+        self.assertEqual((first, second),
+                         ("20260801-143000", "20260801-143000-001"))
+        self.assertTrue(cfg.meeting_claim_path(first).exists())
+        self.assertTrue(cfg.meeting_claim_path(second).exists())
+        self.assertFalse(cfg.meeting_paths(first)[1].exists())
+        self.assertEqual(meeting.new_entry(second, 1)["ts"], "2026-08-01 14:30")
+
+    def test_existing_document_temp_file_and_index_are_never_reused(self):
+        stamp = "20260801-143000"
+        cfg.make_private_dir(cfg.MEETINGS_DIR)
+        cfg.meeting_paths(stamp)[0].write_text("old document")
+        cfg.meeting_paths(stamp + "-001")[0].with_suffix(".md.tmp").touch()
+        cfg.save_meeting(meeting.new_entry(stamp + "-002", 1))
+        with mock.patch.object(meeting.time, "strftime", return_value=stamp):
+            base = meeting.new_base()
+        self.addCleanup(meeting.release_base, base)
+        self.assertEqual(base, stamp + "-003")
+        self.assertEqual(cfg.meeting_paths(stamp)[0].read_text(), "old document")
+
+    def test_concurrent_allocations_are_distinct(self):
+        names = []
+        barrier = threading.Barrier(8)
+        def reserve():
+            barrier.wait()
+            names.append(meeting.new_base())
+        with mock.patch.object(meeting.time, "strftime", return_value="20260801-143000"):
+            threads = [threading.Thread(target=reserve) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+        self.assertEqual(len(set(names)), 8)
+        self.assertEqual(len(names), 8)
+        for base in names:
+            self.addCleanup(meeting.release_base, base)
+
+    def test_release_discards_only_an_unused_reservation(self):
+        base = meeting.new_base()
+        wav = cfg.meeting_paths(base)[1]
+        meeting.release_base(base)
+        self.assertFalse(wav.exists())
+        self.assertFalse(cfg.meeting_claim_path(base).exists())
+        wav.write_bytes(b"RIFF")
+        meeting.release_base(base)
+        self.assertEqual(wav.read_bytes(), b"RIFF")
+
+    def test_release_still_closes_claim_if_records_lock_is_inaccessible(self):
+        base = meeting.new_base()
+        with mock.patch.object(cfg, "_process_files_lock",
+                               side_effect=OSError("disk unavailable")):
+            meeting.release_base(base)
+        self.assertFalse(cfg.meeting_claim_path(base).exists())
+
+    def test_discovery_leaves_a_live_recorders_valid_temp_alone(self):
+        base = meeting.new_base()
+        self.addCleanup(meeting.release_base, base)
+        tmp = cfg.meeting_paths(base)[1].with_suffix(".wav.tmp")
+        make_wav(tmp, stereo(speech(1), speech(1)), channels=2)
+        self.addCleanup(tmp.unlink, missing_ok=True)
+        self.assertEqual(cfg.read_meetings(), [])
+        self.assertTrue(tmp.exists())
+        self.assertFalse(cfg.meeting_paths(base)[1].exists())
+        self.assertTrue(cfg.meeting_claim_busy(base))
+
+    def test_discovery_waits_for_final_recording_metadata_before_offering_audio(self):
+        base = meeting.new_base()
+        self.addCleanup(meeting.release_base, base)
+        wav_path = cfg.meeting_paths(base)[1]
+        make_wav(wav_path, stereo(speech(1), speech(1)), channels=2)
+        self.assertEqual(cfg.read_meetings(), [])
+        entry = meeting.new_entry(base, 1)
+        entry["recording_issues"] = [
+            {"channel": "microphone", "start": 0.2, "end": 0.5,
+             "reason": "device changed"}]
+        cfg.save_meeting(entry)
+        self.assertEqual(cfg.read_meetings(), [entry])
+        meeting.release_base(base)
+        self.assertEqual(cfg.read_meetings(), [entry])
+
+    def test_discovery_finds_a_final_recording_after_its_claim_is_released(self):
+        base = meeting.new_base()
+        self.addCleanup(meeting.release_base, base)
+        wav_path = cfg.meeting_paths(base)[1]
+        make_wav(wav_path, stereo(speech(1), speech(1)), channels=2)
+        self.assertEqual(cfg.read_meetings(), [])
+        meeting.release_base(base)
+        rows = cfg.read_meetings()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["base"], base)
+
+    def test_discovery_promotes_a_finished_temp_after_recorder_crash(self):
+        script = """
+import pathlib, sys, wave
+import config as cfg
+import meeting
+cfg.DATA_DIR = pathlib.Path(sys.argv[1])
+cfg.MEETINGS_DIR = pathlib.Path(sys.argv[2])
+cfg.MEETINGS_FILE = cfg.DATA_DIR / 'meetings.jsonl'
+cfg._restrict_windows = lambda path: None
+base = meeting.new_base()
+tmp = cfg.meeting_paths(base)[1].with_suffix('.wav.tmp')
+with wave.open(str(tmp), 'wb') as wav:
+    wav.setnchannels(2)
+    wav.setsampwidth(2)
+    wav.setframerate(16000)
+    wav.writeframes(b'\\0' * 64000)
+print(base)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(cfg.DATA_DIR),
+             str(cfg.MEETINGS_DIR)],
+            cwd=pathlib.Path(__file__).parents[1], capture_output=True,
+            text=True, check=True, timeout=10)
+        base = result.stdout.strip()
+        final = cfg.meeting_paths(base)[1]
+        self.assertFalse(final.exists())
+        self.assertTrue(final.with_suffix(".wav.tmp").exists())
+        rows = cfg.read_meetings()
+        self.assertEqual([row["base"] for row in rows], [base])
+        self.assertTrue(final.exists())
+        self.assertFalse(final.with_suffix(".wav.tmp").exists())
+
+    def test_failed_final_rename_can_recover_without_restart(self):
+        base = meeting.new_base()
+        final = cfg.meeting_paths(base)[1]
+        tmp = final.with_suffix(".wav.tmp")
+        make_wav(tmp, stereo(speech(1), speech(1)), channels=2)
+        # The recorder is settled but its rename lost to a transient scanner.
+        meeting.release_base(base)
+        self.assertFalse(cfg.meeting_claim_busy(base))
+        self.assertEqual([row["base"] for row in cfg.read_meetings()], [base])
+        self.assertTrue(final.exists())
 
 
 class TrimmingBeforeUpload(DikteTest):
@@ -681,6 +862,46 @@ class Pipeline(DikteTest):
         self.conf["meeting_keep_audio"] = True
         self.run_pipeline()
         self.assertTrue(self.wav.exists())
+
+    def test_a_successful_write_up_keeps_audio_with_recording_gaps(self):
+        issues = [{"channel": "system", "start": 0.5, "end": 1.0,
+                   "reason": "device changed"}]
+        cfg.update_meeting(self.base, recording_issues=issues)
+        self.conf["meeting_keep_audio"] = False
+        done, failures = self.run_pipeline()
+        self.assertEqual(failures, [])
+        self.assertTrue(done)
+        self.assertTrue(self.wav.exists())
+        row = cfg.read_meetings()[0]
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["recording_issues"], issues)
+        self.assertIn("Recording gaps", self.doc.read_text(encoding="utf-8"))
+
+    def test_a_successful_write_up_keeps_an_interrupted_recording(self):
+        cfg.update_meeting(self.base, recording_error="No capture devices remain")
+        self.conf["meeting_keep_audio"] = False
+        self.run_pipeline()
+        self.assertTrue(self.wav.exists())
+        row = cfg.read_meetings()[0]
+        self.assertEqual(row["recording_error"], "No capture devices remain")
+        self.assertIn("Recording interrupted", self.doc.read_text(encoding="utf-8"))
+
+    def test_retry_preserves_recording_warning_without_sending_it_to_the_model(self):
+        self.conf["meeting_cleanup"] = False
+        cfg.update_meeting(self.base, recording_error="capture failed")
+        self.run_pipeline(cleanup_fails=True)
+        stored = meeting.read_transcript(self.doc.read_text(encoding="utf-8"))
+        self.assertNotIn("capture failed", stored)
+        with mock.patch.object(api, "transcribe_segments") as transcribe, \
+                mock.patch.object(api, "cleanup", return_value="# Kickoff\n\nAgreed.") as minutes:
+            meeting.MeetingPipeline(self.conf)._work(cfg.read_meetings()[0])
+        transcribe.assert_not_called()
+        self.assertEqual(minutes.call_args.args[0], stored)
+        self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+        self.assertTrue(self.wav.exists())
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertIn("Recording stopped: capture failed", text)
+        self.assertEqual(meeting.read_transcript(text), stored)
 
     def test_a_failed_run_keeps_the_audio_whatever_the_setting_says(self):
         """It is the only copy of the meeting, and a retry starts from it."""

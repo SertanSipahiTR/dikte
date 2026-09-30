@@ -178,6 +178,64 @@ class TheHome(DikteTest):
         self.assertEqual(window.minutes_tab.minutes_list.count(), 1)
         self.assertTrue(window.meeting_status.text())
 
+    def test_meeting_recovery_and_interruption_remain_visible_until_acknowledged(self):
+        app, window = self.home()
+        app.runs.meeting_started("20260930-120000")
+        app.meeting_elapsed.restart()
+        window.show_mode("meeting")
+        app._on_meeting_capture_status("recovering", "Reconnecting microphone")
+        window.refresh()
+        self.assertIn(t("Reconnecting audio"), window.meeting_status.text())
+        self.assertFalse(window.meeting_warning.isHidden())
+        self.assertTrue(window.meeting_acknowledge.isHidden())
+        with mock.patch.object(app, "_show_meeting_interruption"):
+            app._on_meeting_capture_status("failed", "Audio stopped")
+        app.runs.stop_meeting()
+        app.runs.meeting_over("20260930-120000", {"ok": True})
+        window.refresh()
+        self.assertEqual(window.meeting_status.text(), t("Recording interrupted"))
+        self.assertEqual(window.meeting_warning.text(), "Audio stopped")
+        self.assertFalse(window.meeting_warning.isHidden())
+        self.assertFalse(window.meeting_acknowledge.isHidden())
+        window.meeting_acknowledge.click()
+        self.assertTrue(window.meeting_warning.isHidden())
+        self.assertEqual(app.runs.meeting_recording_error, "Audio stopped")
+
+    def test_stopping_or_discarding_during_recovery_does_not_claim_to_record(self):
+        for discard in (False, True):
+            with self.subTest(discard=discard):
+                app, window = self.home()
+                app.runs.meeting_started("20260930-120000")
+                app.meeting_elapsed.restart()
+                window.show_mode("meeting")
+                app._on_meeting_capture_status("recovering", "Reconnecting microphone")
+                window.meeting_cancel.click() if discard else window.meeting_button.click()
+                window.refresh()
+                self.assertEqual(app.runs.meeting_capture_state, "stopped")
+                self.assertNotIn("Reconnecting", window.meeting_warning.text())
+                self.assertIn("Recording ended", window.meeting_warning.text())
+                self.assertFalse(window.meeting_acknowledge.isHidden())
+                window.meeting_acknowledge.click()
+                self.assertTrue(window.meeting_warning.isHidden())
+
+    def test_minutes_reload_keeps_the_meeting_being_read(self):
+        _, window = self.home()
+        for base, title in (("20260910-120000", "First"),
+                            ("20260910-130000", "Second")):
+            cfg.save_meeting({"base": base, "ts": base, "title": title,
+                              "duration": 60.0, "status": "done",
+                              "error": "", "model": ""})
+            doc, _ = cfg.meeting_paths(base)
+            doc.parent.mkdir(parents=True, exist_ok=True)
+            doc.write_text(f"Minutes for {title}", encoding="utf-8")
+        window.show_mode("meeting")
+        tab = window.minutes_tab
+        tab.minutes_list.setCurrentRow(1)  # older meeting
+        self.assertIn("First", tab.minutes_view.toPlainText())
+        tab._on_minutes_finished("20260910-130000", "Second")
+        self.assertEqual(tab._selected_meeting()["base"], "20260910-120000")
+        self.assertIn("First", tab.minutes_view.toPlainText())
+
     def test_a_save_tells_the_home_window(self):
         """The settings Save reaches the home: the file tab's checkboxes
         follow what was saved - they are what the next run reads, and a

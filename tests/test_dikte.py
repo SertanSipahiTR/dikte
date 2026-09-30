@@ -51,6 +51,9 @@ def fake_parts(**real):
             parts[name].unfinished.return_value = []
     if "recorder" not in real:
         parts["recorder"].take_landed.return_value = None
+    if "meeting_recorder" not in real:
+        parts["meeting_recorder"].capture_issues = []
+        parts["meeting_recorder"].failure_reason = ""
     return dikte.Parts(**parts)
 
 
@@ -413,6 +416,22 @@ class MeetingStartRequests(DikteTest):
             app.start_meeting()
         app.meeting_recorder.start.assert_called_once()
 
+    def test_reservation_failure_answers_without_opening_recorder(self):
+        for command in ("meeting", "meeting-start"):
+            with self.subTest(command=command):
+                app = self.instance()
+                replies = []
+                with mock.patch.object(meeting, "new_base",
+                                       side_effect=OSError("disk full")), \
+                        mock.patch.object(dikte.Dikte, "_report") as report:
+                    app.handle({"cmd": command, "wait": True}, replies.append)
+                self.assertEqual(len(replies), 1)
+                self.assertFalse(replies[0]["ok"])
+                self.assertIn("disk full", replies[0]["error"])
+                self.assertEqual(app.runs.meeting_state, dikte.M_IDLE)
+                app.meeting_recorder.start.assert_not_called()
+                report.assert_called_once()
+
     def test_a_request_that_waits_is_kept_until_the_meeting_ends(self):
         app = self.instance()
         replies = []
@@ -441,6 +460,19 @@ class MeetingStartRequests(DikteTest):
                                     "error": "Recording too short"}])
         self.assertEqual(app.runs.waiters, {})
 
+    def test_cancelled_writeup_does_not_restart_from_late_audio_signal(self):
+        app = self.instance()
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.start_meeting()
+        base = app.runs.meeting_base
+        app.stop_meeting()
+        app.cancel_meeting_work()
+        _, wav_path = cfg.meeting_paths(base)
+        with mock.patch.object(cfg, "save_meeting") as saved:
+            app._on_meeting_recorded(str(wav_path), 1.0)
+        self.assertEqual(saved.call_args.args[0]["base"], base)
+        app.meetings.run.assert_not_called()
+
     def test_a_request_that_does_not_wait_is_told_it_is_recording(self):
         app = self.instance()
         replies = []
@@ -465,6 +497,68 @@ class MeetingStartRequests(DikteTest):
 
 
 class MeetingAudioWarnings(DikteTest):
+
+    def test_capture_status_is_connected_to_the_controller(self):
+        app = built(self.config())
+        app.meeting_recorder.capture_status.connect.assert_called_once_with(
+            app._on_meeting_capture_status)
+
+    def test_recovery_stays_visible_without_stopping_the_meeting(self):
+        app = built(self.config())
+        app.runs.meeting_started("20260930-120000")
+        app._on_meeting_capture_status("recovering", "Reconnecting microphone")
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
+        app.meeting_recorder.stop.assert_not_called()
+        app._on_meeting_capture_status("recording", "Audio restored; gap marked")
+        self.assertEqual(app.runs.meeting_warning, "Audio restored; gap marked")
+        self.assertFalse(app.runs.meeting_warning_acknowledged)
+        self.assertIsNone(app._meeting_alert)
+
+    def test_device_death_persists_details_and_never_announces_complete_audio(self):
+        app = built(self.config())
+        base = "20260930-120000"
+        app.runs.meeting_started(base)
+        app.meeting_recorder.failure_reason = "Microphone unavailable"
+        issue = {"channel": "microphone", "start": 60.0,
+                 "end": None, "reason": "Device disappeared"}
+        app.meeting_recorder.capture_issues = [issue]
+        with mock.patch.object(app.app, "beep") as beep:
+            app._on_meeting_capture_status("failed", "Microphone unavailable")
+            alert = app._meeting_alert
+            self.addCleanup(app.acknowledge_meeting_warning)
+            self.assertFalse(alert.isModal())
+            self.assertTrue(alert.isVisible())
+            app._on_meeting_died()
+            beep.assert_called_once()
+        self.assertEqual(app.runs.meeting_state, dikte.M_WORKING)
+        app.meeting_recorder.stop.assert_called_once()
+        with mock.patch.object(cfg, "save_meeting") as saved:
+            app._on_meeting_recorded(str(cfg.MEETINGS_DIR / f"{base}.wav"), 60.0)
+        entry = saved.call_args.args[0]
+        self.assertEqual(entry["recording_error"], "Microphone unavailable")
+        self.assertEqual(entry["recording_issues"], [issue])
+        issue["reason"] = "changed after save"
+        self.assertEqual(entry["recording_issues"][0]["reason"], "Device disappeared")
+        app._on_meeting_finished(base, "Partial meeting")
+        app.overlay.show_done.assert_not_called()
+        self.assertTrue(alert.isVisible())
+        self.assertFalse(app.runs.meeting_warning_acknowledged)
+        self.assertIn("saved part", app.tray.showMessage.call_args.args[1])
+        alert.accept()
+        self.assertIsNone(app._meeting_alert)
+        self.assertTrue(app.runs.meeting_warning_acknowledged)
+        self.assertEqual(app.runs.meeting_recording_error, "Microphone unavailable")
+
+    def test_interruption_does_not_replace_a_dictation_indicator(self):
+        app = built(self.config())
+        app.runs.meeting_started("20260930-120000")
+        app.runs.state = dikte.RECORDING
+        app.meeting_recorder.failure_reason = "Device unavailable"
+        with mock.patch.object(app, "_show_meeting_interruption"):
+            app._on_meeting_died()
+        app.overlay.show_busy.assert_not_called()
+        app.overlay.show_error.assert_not_called()
+        self.assertEqual(app.runs.state, dikte.RECORDING)
 
     def test_a_low_microphone_warning_does_not_stop_the_meeting(self):
         app = built(self.config())
@@ -1688,7 +1782,9 @@ class ErrorsOfTheOtherMachines(DikteTest):
         self.assertEqual(self.dictation_told, [])
         self.assertEqual(len(self.meeting_told), 1)
         self.assertFalse(self.meeting_told[0]["ok"])
-        report.assert_called_once()
+        report.assert_not_called()
+        self.assertEqual(app.tray.showMessage.call_args.args[1],
+                         "the sound device went away")
 
     def test_a_listener_that_failed_leaves_the_dictation_alone(self):
         app = self.instance()
@@ -1993,6 +2089,99 @@ class QuittingWhileTheStopFinishes(DikteTest):
         landed = app.pipeline.keep_recording.call_args.args[0]
         self.addCleanup(lambda: os.path.exists(landed) and os.unlink(landed))
         self.assertTrue(os.path.exists(landed))
+
+
+class QuittingDuringAMeeting(DikteTest):
+    def test_shutdown_waits_for_closed_wav_and_indexes_it(self):
+        from tests.test_audio import SlowToLeaveProcess
+        from tests.support import stereo, tone
+
+        proc = SlowToLeaveProcess(stereo(tone(1.0), tone(1.0)))
+        recorder = audio.MeetingRecorder()
+        base = meeting.new_base()
+        _, wav_path = cfg.meeting_paths(base)
+        with contextlib.ExitStack() as stack:
+            if sys.platform == "win32":
+                stack.enter_context(mock.patch.object(
+                    audio, "_open_capture_windows", return_value=proc))
+            else:
+                stack.enter_context(mock.patch.object(audio.shutil, "which",
+                                                      return_value="ffmpeg"))
+                stack.enter_context(mock.patch.object(
+                    subprocess, "Popen", return_value=proc))
+            self.assertTrue(recorder.start(str(wav_path), "mic", "speakers"))
+            recorder._thread.join(timeout=5)
+            app = built(self.config(), meeting_recorder=recorder)
+            app.runs.meeting_started(base)
+            release = threading.Timer(0.2, proc.released.set)
+            release.start()
+            with mock.patch.object(dikte.ggml, "stop_all"):
+                app.shutdown()
+            release.join(timeout=5)
+        self.assertTrue(wav_path.exists())
+        self.assertEqual([row["base"] for row in cfg.read_meetings()], [base])
+        self.assertFalse(cfg.meeting_claim_path(base).exists())
+
+    def test_cancel_then_shutdown_waits_and_discards_audio(self):
+        from tests.test_audio import SlowToLeaveProcess
+        from tests.support import stereo, tone
+
+        proc = SlowToLeaveProcess(stereo(tone(1.0), tone(1.0)))
+        recorder = audio.MeetingRecorder()
+        base = meeting.new_base()
+        _, wav_path = cfg.meeting_paths(base)
+        with contextlib.ExitStack() as stack:
+            if sys.platform == "win32":
+                stack.enter_context(mock.patch.object(
+                    audio, "_open_capture_windows", return_value=proc))
+            else:
+                stack.enter_context(mock.patch.object(audio.shutil, "which",
+                                                      return_value="ffmpeg"))
+                stack.enter_context(mock.patch.object(
+                    subprocess, "Popen", return_value=proc))
+            self.assertTrue(recorder.start(str(wav_path), "mic", "speakers"))
+            recorder._thread.join(timeout=5)
+            app = built(self.config(), meeting_recorder=recorder)
+            app.runs.meeting_started(base)
+            app.cancel_meeting()
+            self.assertTrue(recorder._finisher.is_alive())
+            release = threading.Timer(0.2, proc.released.set)
+            release.start()
+            with mock.patch.object(dikte.ggml, "stop_all"):
+                app.shutdown()
+            release.join(timeout=5)
+        self.assertFalse(recorder._finisher.is_alive())
+        self.assertFalse(wav_path.exists())
+        self.assertFalse(wav_path.with_suffix(".wav.tmp").exists())
+        self.assertFalse(any(row["base"] == base for row in cfg.read_meetings()))
+        self.assertFalse(cfg.meeting_claim_path(base).exists())
+
+    def test_cancel_completion_releases_claim_on_qt_thread(self):
+        from tests.test_audio import FakeProcess
+        from tests.support import stereo, tone
+
+        proc = FakeProcess(stereo(tone(1.0), tone(1.0)))
+        recorder = audio.MeetingRecorder()
+        base = meeting.new_base()
+        _, wav_path = cfg.meeting_paths(base)
+        with contextlib.ExitStack() as stack:
+            if sys.platform == "win32":
+                stack.enter_context(mock.patch.object(
+                    audio, "_open_capture_windows", return_value=proc))
+            else:
+                stack.enter_context(mock.patch.object(audio.shutil, "which",
+                                                      return_value="ffmpeg"))
+                stack.enter_context(mock.patch.object(
+                    subprocess, "Popen", return_value=proc))
+            self.assertTrue(recorder.start(str(wav_path), "mic", "speakers"))
+            recorder._thread.join(timeout=5)
+            app = built(self.config(), meeting_recorder=recorder)
+            app.runs.meeting_started(base)
+            app.cancel_meeting()
+            self.assertTrue(recorder.wait_finished(timeout=5))
+            QApplication.instance().processEvents()
+        self.assertFalse(cfg.meeting_claim_path(base).exists())
+        self.assertFalse(wav_path.exists())
 
 
 class AStopHeardAfterTheQuit(DikteTest):

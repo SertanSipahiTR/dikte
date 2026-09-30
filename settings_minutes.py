@@ -38,6 +38,15 @@ class MinutesTab(Tab):
         self.minutes_status.setWordWrap(True)
         layout.addWidget(self.minutes_status)
 
+        self.minutes_warning = QLabel("")
+        self.minutes_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.minutes_warning.setWordWrap(True)
+        warning_font = self.minutes_warning.font()
+        warning_font.setBold(True)
+        self.minutes_warning.setFont(warning_font)
+        self.minutes_warning.hide()
+        layout.addWidget(self.minutes_warning)
+
         self.minutes_view = QPlainTextEdit()
         self.minutes_view.setReadOnly(True)
         self.minutes_view.setPlaceholderText(t("Pick a meeting to read it."))
@@ -81,7 +90,10 @@ class MinutesTab(Tab):
         """Nothing here is a setting: the tab reads the index and acts on it."""
         return {}
 
-    def _load_minutes(self):
+    def _load_minutes(self, preferred_base=None):
+        selected = self._selected_meeting()
+        selected_base = selected.get("base") if selected else None
+        self.minutes_list.blockSignals(True)
         self.minutes_list.clear()
         for row in reversed(cfg.read_meetings()):
             title = row.get("title") or t("Meeting")
@@ -89,12 +101,25 @@ class MinutesTab(Tab):
             state = MEETING_STATUS.get(row.get("status", ""), "")
             if state:
                 head += "  ·  " + t(state)
+            recording_state = meeting.recording_label(row)
+            if recording_state:
+                head += "  ·  " + recording_state
             item = QListWidgetItem(f"{head}\n{title}")
+            item.setToolTip(meeting.recording_notice(row))
             item.setData(Qt.ItemDataRole.UserRole, row)
             self.minutes_list.addItem(item)
-        if not self.minutes_list.count():
-            self.minutes_view.clear()
-            self.minutes_retry.setEnabled(False)
+        count = self.minutes_list.count()
+        target = selected_base or preferred_base
+        chosen = 0 if count else -1
+        if target:
+            for index in range(self.minutes_list.count()):
+                if self.minutes_list.item(index).data(
+                        Qt.ItemDataRole.UserRole).get("base") == target:
+                    chosen = index
+                    break
+        self.minutes_list.setCurrentRow(chosen)
+        self.minutes_list.blockSignals(False)
+        self._show_minutes()
 
     def _selected_meeting(self):
         item = self.minutes_list.currentItem()
@@ -102,6 +127,9 @@ class MinutesTab(Tab):
 
     def _show_minutes(self, *_):
         row = self._selected_meeting()
+        notice = meeting.recording_notice(row or {})
+        self.minutes_warning.setText(notice)
+        self.minutes_warning.setVisible(bool(notice))
         if not row:
             self.minutes_view.clear()
             self.minutes_retry.setEnabled(False)
@@ -151,11 +179,11 @@ class MinutesTab(Tab):
 
     def _on_minutes_finished(self, _base, title):
         self.minutes_status.setText(t("Done: {title}", title=title))
-        self._load_minutes()
+        self._load_minutes(preferred_base=_base)
 
     def _on_minutes_failed(self, _base, error):
         self.minutes_status.setText(t("Failed: {error}", error=error))
-        self._load_minutes()
+        self._load_minutes(preferred_base=_base)
 
     def _confirm(self, question, title):
         answer = QMessageBox.question(

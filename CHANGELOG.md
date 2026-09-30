@@ -5,6 +5,18 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Windows meeting recordings retry disconnected audio devices and follow
+  changes to the default microphone or speaker. The other channel continues
+  recording during recovery, and gaps keep their place on the timeline.
+- A recording that cannot recover raises a persistent interruption warning.
+  Partial recordings remain labelled in Minutes and in the written document;
+  their audio is retained even when completed recordings are normally deleted.
+- Microphone signal warnings use a recent window, so a microphone that goes
+  silent late in a meeting is no longer hidden by earlier healthy audio.
+
 ## [1.5.0] — 2026-09-19
 
 ### Fixed

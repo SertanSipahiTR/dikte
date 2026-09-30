@@ -13,6 +13,8 @@ does not cost the transcription of an hour of audio.
 import array
 import contextlib
 import difflib
+import html
+import math
 import os
 import re
 import shutil
@@ -50,6 +52,10 @@ TURN_GAP = 8.0
 # the block the dictation level meter uses so the silence thresholds mean the
 # same thing here.
 LEVEL_FRAMES = 1024
+
+# Hold each reservation's OS file lock for the whole recording. If the process
+# dies the lock goes away; discovery can then rescue a finished .wav.tmp.
+_CLAIMS = {}
 
 
 class MeetingPipeline(QObject):
@@ -144,7 +150,7 @@ class MeetingPipeline(QObject):
                       else cleanup.model(self.conf))
             cfg.update_meeting(base, status="done", error="", title=title,
                                model=writer)
-            self._discard_audio(wav_path)
+            self._discard_audio(wav_path, entry)
             self.finished.emit(base, title)
 
         except Cancelled:
@@ -327,7 +333,8 @@ class MeetingPipeline(QObject):
         title, body = split_title(minutes)
         title = title or entry.get("title") or t("Meeting")
         text = build_document(
-            title, entry.get("ts", ""), entry.get("duration", 0.0), body, transcript
+            title, entry.get("ts", ""), entry.get("duration", 0.0), body, transcript,
+            recording_notice(entry),
         )
         cfg.make_private_dir(doc_path.parent)
         tmp = doc_path.with_suffix(".md.tmp")
@@ -341,8 +348,8 @@ class MeetingPipeline(QObject):
         tmp.replace(doc_path)
         return title
 
-    def _discard_audio(self, wav_path):
-        if self.conf["meeting_keep_audio"]:
+    def _discard_audio(self, wav_path, entry=None):
+        if self.conf["meeting_keep_audio"] or recording_label(entry or {}):
             return
         try:
             wav_path.unlink(missing_ok=True)
@@ -504,9 +511,58 @@ def split_title(minutes):
     return "", text
 
 
-def build_document(title, when, duration, minutes, transcript):
+def recording_label(entry):
+    """Capture quality is independent of whether the minutes were written."""
+    if entry.get("recording_error"):
+        return t("Recording interrupted")
+    if entry.get("recording_issues"):
+        return t("Recording gaps")
+    return ""
+
+
+def recording_notice(entry):
+    label = recording_label(entry)
+    if not label:
+        return ""
+    lines = [label, t("Some audio is missing. The transcript and minutes cover only the captured audio.")]
+    error = entry.get("recording_error")
+    if error:
+        lines.append(t("Recording stopped: {error}",
+                       error=" ".join(str(error).split())))
+    issues = entry.get("recording_issues")
+    if isinstance(issues, list):
+        channels = {"microphone": t("Microphone"), "system": t("System audio")}
+        for issue in issues[:5]:
+            if not isinstance(issue, dict):
+                continue
+            start = _recording_time(issue.get("start"), t("unknown time"))
+            end = _recording_time(issue.get("end"), t("end of recording"))
+            channel = channels.get(str(issue.get("channel")), t("Audio"))
+            detail = f"{channel}: {start} - {end}"
+            reason = " ".join(str(issue.get("reason") or "").split())
+            if reason:
+                detail += f" ({reason})"
+            lines.append(detail)
+        if len(issues) > 5:
+            lines.append(t("{count} more recording gaps.", count=len(issues) - 5))
+    return "\n".join(lines)
+
+
+def _recording_time(value, fallback):
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return fallback
+    return format_timestamp(value)
+
+
+def build_document(title, when, duration, minutes, transcript, notice=""):
     minutes = (minutes or "").strip()
     parts = [f"# {title}", "", f"*{when} · {length_label(duration)}*", ""]
+    if notice:
+        # Device diagnostics are text, including any markup or transcript marker.
+        lines = html.escape(notice, quote=False).splitlines()
+        parts += [f"> **{lines[0]}**"]
+        parts += [f"> {line}" for line in lines[1:]]
+        parts += [""]
     if minutes:
         parts += [minutes, "", "---", ""]
     parts += [TRANSCRIPT_MARKER, f"## {t('Transcript')}", "", transcript.strip(), ""]
@@ -531,9 +587,59 @@ def length_label(seconds):
     return t("{hours} h {minutes} min", hours=minutes // 60, minutes=minutes % 60)
 
 
+@cfg._locked
 def new_base():
-    """The stem the recording, the document and the index row all share."""
-    return time.strftime("%Y%m%d-%H%M%S")
+    """Reserve a sortable stem without replacing another meeting's files."""
+    cfg.make_private_dir(cfg.MEETINGS_DIR)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    # Discovery in read_meetings() may promote a .wav.tmp. Allocation only
+    # needs the persisted rows; touching a live recorder's temp is unsafe.
+    indexed = {row.get("base") for row in cfg._read_meeting_rows()}
+    for number in range(10000):
+        base = stamp if number == 0 else f"{stamp}-{number:03d}"
+        doc, wav = cfg.meeting_paths(base)
+        if (base in indexed or doc.exists() or
+                doc.with_suffix(".md.tmp").exists() or
+                wav.exists() or wav.with_suffix(".wav.tmp").exists()):
+            continue
+        claim = cfg.meeting_claim_path(base)
+        try:
+            fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except FileExistsError:
+            continue
+        fh = os.fdopen(fd, "r+b")
+        try:
+            fh.write(b"\0")
+            fh.flush()
+            cfg.restrict_to_owner(claim)
+            cfg.lock_meeting_claim(fh)
+        except BaseException:
+            fh.close()
+            claim.unlink(missing_ok=True)
+            raise
+        _CLAIMS[claim] = fh
+        return base
+    raise OSError("Could not reserve a meeting name")
+
+
+def release_base(base):
+    """Release this process's reservation after its recorder has settled."""
+    if not cfg._base_is_a_name(base):
+        return
+    claim = cfg.meeting_claim_path(base)
+    # This is process-local cleanup after the recorder has closed. Taking the
+    # cross-process records lock could fail on a full/inaccessible data disk
+    # before we close our own handle, and a Qt settled slot must remain safe.
+    with cfg._FILES_LOCK:
+        fh = _CLAIMS.pop(claim, None)
+    if fh is None:
+        return  # another process owns it, or its process crashed
+    with contextlib.suppress(OSError):
+        cfg.unlock_meeting_claim(fh)
+    with contextlib.suppress(OSError):
+        fh.close()
+    with contextlib.suppress(OSError):
+        claim.unlink(missing_ok=True)
 
 
 def new_entry(base, duration):

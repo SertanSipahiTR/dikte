@@ -71,6 +71,11 @@ class RunState:
         # a failure arriving from any other run can be told from the real one.
         self.working_base = ""
         self.meeting_message = ""
+        self.meeting_capture_state = "idle"
+        self.meeting_capture_message = ""
+        self.meeting_warning = ""
+        self.meeting_warning_acknowledged = True
+        self.meeting_recording_error = ""
         # Whether the recording is held: not taking sound in, the microphone
         # still this run's. Not a state of its own - the run is recording
         # all the while - so it is a flag, cleared by the moves of the run
@@ -230,6 +235,17 @@ class RunState:
     # ---- the meeting --------------------------------------------------------
 
     def _move_meeting(self, state):
+        if state != M_RECORDING and self.meeting_capture_state != "failed":
+            if self.meeting_capture_state == "recovering":
+                self.meeting_warning = (
+                    "Recording ended while audio was reconnecting. "
+                    "Some audio may be missing.")
+            elif self.meeting_capture_state == "recording" and self.meeting_warning:
+                self.meeting_warning = (
+                    "Recording ended with audio interruptions. "
+                    "Some audio may be missing.")
+            self.meeting_capture_state = "stopped"
+            self.meeting_capture_message = ""
         self.meeting_state = state
         if state != M_WORKING:
             # No run is being waited on anymore, so there is no base left
@@ -246,7 +262,33 @@ class RunState:
         self.run_id += 1
         self.current[MEETING] = self.run_id
         self.meeting_base = base
+        self.meeting_capture_state = "recording"
+        self.meeting_capture_message = ""
+        self.meeting_warning = ""
+        self.meeting_warning_acknowledged = True
+        self.meeting_recording_error = ""
         self._move_meeting(M_RECORDING)
+
+    def meeting_capture_changed(self, state, message):
+        """Capture health survives the independent write-up state machine."""
+        if self.meeting_state != M_RECORDING:
+            return False
+        if state not in ("recording", "recovering", "failed"):
+            return False
+        previous = self.meeting_capture_state
+        self.meeting_capture_state = state
+        self.meeting_capture_message = message
+        if state != "recording" or previous == "recovering":
+            self.meeting_warning = message
+            self.meeting_warning_acknowledged = False
+        if state == "failed":
+            self.meeting_recording_error = message
+        self._changed(MEETING, self.meeting_state)
+        return True
+
+    def acknowledge_meeting_warning(self):
+        self.meeting_warning_acknowledged = True
+        self._changed(MEETING, self.meeting_state)
 
     def stop_meeting(self):
         """The hour is over and the write-up begins: True when there was a

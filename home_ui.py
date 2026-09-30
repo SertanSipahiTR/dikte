@@ -311,6 +311,14 @@ class HomeWindow(QWidget):
         layout.addWidget(self.meeting_status)
         self.meeting_hint = _label("", "muted")
         layout.addWidget(self.meeting_hint)
+        self.meeting_warning = _label("", "warning")
+        warning_font = self.meeting_warning.font()
+        warning_font.setBold(True)
+        self.meeting_warning.setFont(warning_font)
+        layout.addWidget(self.meeting_warning)
+        self.meeting_acknowledge = _button(
+            t("Acknowledge"), self._acknowledge_meeting_warning)
+        layout.addWidget(self.meeting_acknowledge)
         actions = QVBoxLayout()
         self.meeting_button = _button(t("Record a meeting"), self._meeting, "primary")
         self.meeting_cancel = _button(t("Discard the meeting"), self._cancel_meeting)
@@ -590,8 +598,24 @@ class HomeWindow(QWidget):
         if state == M_RECORDING:
             seconds = int(app.meeting_elapsed.elapsed() / 1000)
             title = t("Recording") + f"  {seconds // 60:02d}:{seconds % 60:02d}"
+            if app.runs.meeting_capture_state == "recovering":
+                title = t("Reconnecting audio") + f"  {seconds // 60:02d}:{seconds % 60:02d}"
         elif state == M_WORKING:
             title = t("Writing the meeting up…")
+        if app.runs.meeting_recording_error:
+            title = t("Recording interrupted")
+            if state == M_WORKING:
+                hint = t("Writing up the saved part of the meeting…")
+        warning = app.runs.meeting_warning
+        self.meeting_warning.setMaximumWidth(max(
+            1, self.mode_pages["meeting"].viewport().width()))
+        show_warning = bool(warning) and (
+            not app.runs.meeting_warning_acknowledged
+            or app.runs.meeting_capture_state == "recovering")
+        self.meeting_warning.setText(t(warning))
+        self.meeting_warning.setVisible(show_warning)
+        self.meeting_acknowledge.setVisible(
+            show_warning and app.runs.meeting_capture_state != "recovering")
         self.meeting_status.setText(title)
         self.meeting_hint.setText(hint)
         self.meeting_button.setText(
@@ -600,6 +624,10 @@ class HomeWindow(QWidget):
             else t("Set up transcription"))
         self.meeting_button.setEnabled(state != M_WORKING)
         self.meeting_cancel.setVisible(state == M_RECORDING)
+
+    def _acknowledge_meeting_warning(self):
+        self.controller.acknowledge_meeting_warning()
+        self.refresh()
 
     def _refresh_ask(self, ready):
         app, conf = self.controller, self.conf

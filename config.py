@@ -1204,6 +1204,48 @@ def meeting_paths(base):
     return MEETINGS_DIR / f"{base}.md", MEETINGS_DIR / f"{base}.wav"
 
 
+def meeting_claim_path(base):
+    """A hidden reservation held locked until its recorder settles."""
+    return MEETINGS_DIR / f".{base}.claim"
+
+
+def lock_meeting_claim(fh):
+    fh.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def unlock_meeting_claim(fh):
+    fh.seek(0)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def meeting_claim_busy(base):
+    """A live recorder holds this name, including while its WAV is temporary."""
+    try:
+        with open(meeting_claim_path(base), "r+b") as fh:
+            try:
+                lock_meeting_claim(fh)
+            except OSError:
+                return True
+            unlock_meeting_claim(fh)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # If its lock cannot be inspected, preserve the temporary recording.
+        return True
+    return False
+
+
 def _base_is_a_name(base):
     """Whether a meeting's base is a bare file stem, which is all the
     application ever makes: no separator either way, no drive or stream
@@ -1236,12 +1278,15 @@ def read_meetings():
         temporary = []
     for tmp in temporary:
         final = tmp.with_suffix("")
-        if final.exists() or _wav_duration(tmp) is None:
+        if (final.exists() or meeting_claim_busy(final.stem)
+                or _wav_duration(tmp) is None):
             continue
         try:
             os.replace(tmp, final)
         except OSError:
             continue
+        with contextlib.suppress(OSError):
+            meeting_claim_path(final.stem).unlink(missing_ok=True)
 
     try:
         recordings = list(MEETINGS_DIR.glob("*.wav"))
@@ -1250,6 +1295,10 @@ def read_meetings():
     for wav_path in recordings:
         base = wav_path.stem
         if base in known or not _base_is_a_name(base):
+            continue
+        # The recorder still owns this file until its interruption metadata
+        # is indexed, even after the final WAV rename has completed.
+        if meeting_claim_busy(base):
             continue
         duration = _wav_duration(wav_path)
         if duration is None:

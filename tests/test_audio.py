@@ -20,7 +20,7 @@ import unittest
 import wave
 from unittest import mock
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication
 
 import audio
@@ -641,6 +641,8 @@ class WindowsMeeting(DikteTest):
                         lambda refresh=False: [(stored, "Kulaklık (AirPods Pro)")])
         self.strict_soundcard({"Kulaklık (AirPods Pro)"})
         capture = audio._open_capture_windows(stored, "Speakers")
+        self.addCleanup(capture.wait, 1)
+        self.addCleanup(capture.terminate)
         self.assertIsNotNone(capture)
 
     def test_a_name_soundcard_gave_us_is_still_taken_as_it_is(self):
@@ -650,6 +652,8 @@ class WindowsMeeting(DikteTest):
         self.patch_attr(audio, "list_sources", lambda refresh=False: [])
         self.strict_soundcard({"Kulaklık (AirPods Pro)"})
         capture = audio._open_capture_windows("Kulaklık (AirPods Pro)", "Speakers")
+        self.addCleanup(capture.wait, 1)
+        self.addCleanup(capture.terminate)
         self.assertIsNotNone(capture)
 
     def test_a_microphone_that_is_gone_is_reported_rather_than_guessed_at(self):
@@ -1703,6 +1707,7 @@ class PairingUp(DikteTest):
         made._out = bytearray()
         made._lock = threading.Lock()
         made._arrived = threading.Condition(made._lock)
+        made._factories = None
         return made
 
     def fill(self, cap, mine=0, theirs=0):
@@ -1863,6 +1868,316 @@ class LoopbackCapture(DikteTest):
         self.assertEqual(cap.stdout.read(1024), b"")
 
 
+@windows_only
+class RecoveringLoopback(DikteTest):
+    class Stream:
+        def __init__(self, value, fail_after=None, empty=False, gate=None):
+            self.value = value
+            self.fail_after = fail_after
+            self.empty = empty
+            self.gate = gate
+            self.reads = 0
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.closed = True
+
+        def record(self, numframes=None):
+            import numpy
+            self.reads += 1
+            if self.gate is not None:
+                self.gate.wait(2)
+            else:
+                time.sleep(0.02)
+            if self.fail_after is not None and self.reads > self.fail_after:
+                raise OSError("device invalidated")
+            return numpy.full((0 if self.empty else 320, 1),
+                              self.value, dtype="float32")
+
+    def setUp(self):
+        super().setUp()
+        self.patch_attr(audio, "CAPTURE_RETRY_SECONDS", 0.03)
+        self.patch_attr(audio, "CAPTURE_STALL_SECONDS", 0.15)
+        self.patch_attr(audio, "CAPTURE_RECOVERY_SECONDS", 0.7)
+        self.patch_attr(audio, "CAPTURE_DEVICE_CHECK_SECONDS", 0.04)
+        self.enterContext(mock.patch("sys.stderr", new=io.StringIO()))
+
+    def until(self, predicate, timeout=2):
+        deadline = time.monotonic() + timeout
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(predicate(), "capture did not reach the expected state")
+
+    def capture(self, factories, checks=None):
+        cap = audio._LoopbackCapture(None, None, factories=factories,
+                                     device_checks=checks)
+        self.addCleanup(cap.wait, 1)
+        self.addCleanup(cap.terminate)
+        return cap
+
+    def finish(self, cap):
+        cap.terminate()
+        cap.wait(timeout=1)
+        data = bytearray()
+        while True:
+            block = cap.stdout.read(4096)
+            if not block:
+                break
+            data += block
+        samples = array.array("h")
+        samples.frombytes(data)
+        return samples[0::2], samples[1::2]
+
+    def test_either_channel_reconnects_and_keeps_the_other_on_wall_time(self):
+        for broken in (0, 1):
+            with self.subTest(channel=broken):
+                self.patch_attr(audio, "CAPTURE_RETRY_SECONDS", 0.3)
+                streams = [self.Stream(0.5), self.Stream(-0.5)]
+                streams[broken] = self.Stream(0.5 if broken == 0 else -0.5,
+                                               fail_after=3)
+                healed = self.Stream(0.5 if broken == 0 else -0.5)
+                factories = [mock.Mock(return_value=(stream, str(i)))
+                             for i, stream in enumerate(streams)]
+                factories[broken].side_effect = [(streams[broken], str(broken)),
+                                                  (healed, str(broken))]
+                cap = self.capture(tuple(factories))
+                events = []
+                cap.status_callback = lambda *event: events.append(event)
+                self.until(lambda: cap.capture_issues and
+                           cap.capture_issues[0]["end"] is not None)
+                time.sleep(0.2)
+                left, right = self.finish(cap)
+                self.assertEqual(cap.poll(), 0)
+                issue = cap.capture_issues[0]
+                self.assertEqual(issue["channel"], "microphone" if broken == 0 else "system")
+                self.assertIn("device invalidated", issue["reason"])
+                self.assertGreater(issue["end"] - issue["start"], 0.25)
+                self.assertAlmostEqual(len(left) / audio.RATE,
+                                       time.monotonic() - cap._started, delta=0.08)
+                a = int((issue["start"] + 0.10) * audio.RATE)
+                b = int((issue["end"] - 0.10) * audio.RATE)
+                healthy, missing = ((right, left) if broken == 0 else (left, right))
+                self.assertTrue(any(healthy[a:b]), "healthy channel vanished in the gap")
+                self.assertFalse(any(missing[a:b]), "missing samples were replayed into the gap")
+                self.assertTrue(any(missing[-1600:]), "reopened channel never reached the WAV")
+                self.assertEqual([e[0] for e in events], ["recovering", "recording"])
+                self.assertEqual(factories[broken].call_count, 2)
+
+    def test_idle_loopback_is_valid_while_empty_microphone_is_reopened(self):
+        healthy_mic = self.Stream(0.5)
+        mic = mock.Mock(side_effect=[(self.Stream(0, empty=True), "mic"),
+                                     (healthy_mic, "mic")])
+        speaker = mock.Mock(return_value=(self.Stream(0, empty=True), "speaker"))
+        cap = self.capture((mic, speaker))
+        self.until(lambda: cap.capture_issues and cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(mic.call_count, 2)
+        self.assertEqual(speaker.call_count, 1)
+        self.assertEqual([x["channel"] for x in cap.capture_issues], ["microphone"])
+        self.assertEqual(cap.poll(), 0)
+
+    def test_zero_filled_microphone_frames_are_still_a_live_stream(self):
+        cap = self.capture((lambda: (self.Stream(0), "mic"),
+                            lambda: (self.Stream(0, empty=True), "speaker")))
+        time.sleep(0.3)
+        self.finish(cap)
+        self.assertEqual(cap.capture_issues, [])
+        self.assertEqual(cap.poll(), 0)
+
+    def test_samples_returned_late_are_not_replayed_over_an_already_written_gap(self):
+        class LateStream(self.Stream):
+            def record(self, numframes=None):
+                import numpy
+                if not self.reads:
+                    self.reads += 1
+                    time.sleep(0.3)
+                    return numpy.concatenate((numpy.full((1600, 1), 0.5, dtype="float32"),
+                                              numpy.full((3200, 1), -0.5, dtype="float32")))
+                return super().record(numframes=numframes)
+
+        cap = self.capture((lambda: (LateStream(-0.5), "mic"),
+                            lambda: (self.Stream(0.5), "system")))
+        self.until(lambda: cap.capture_issues and cap.capture_issues[0]["end"] is not None)
+        time.sleep(0.15)
+        left, _ = self.finish(cap)
+        self.assertTrue(any(value < 0 for value in left))
+        self.assertFalse(any(value > 0 for value in left),
+                         "the old first 100 ms was shifted forward into the saved timeline")
+
+    def test_permanent_failure_is_bounded_and_retains_reason(self):
+        failed = mock.Mock(side_effect=OSError("endpoint unavailable"))
+        cap = self.capture((lambda: (self.Stream(0.5), "mic"), failed))
+        events = []
+        cap.status_callback = lambda *event: events.append(event)
+        self.until(lambda: cap.poll() == 1)
+        left, _ = self.finish(cap)
+        self.assertLessEqual(failed.call_count, audio.CAPTURE_MAX_ATTEMPTS)
+        self.assertIn("endpoint unavailable", cap.error)
+        self.assertTrue(any(left))
+        self.assertEqual([e[0] for e in events], ["recovering", "failed"])
+        self.assertIsNotNone(cap.capture_issues[0]["end"])
+
+    def test_blocked_read_is_bounded_without_spawning_abandoned_readers(self):
+        self.patch_attr(audio, "CAPTURE_RECOVERY_SECONDS", 0.35)
+        released = threading.Event()
+        self.addCleanup(released.set)
+        mic = mock.Mock(return_value=(self.Stream(0.5, gate=released), "mic"))
+        cap = self.capture((mic, lambda: (self.Stream(-0.5), "speaker")))
+        self.until(lambda: cap.poll() == 1)
+        self.assertEqual(mic.call_count, 1)
+        frames = cap._clock_frames
+        released.set()
+        _, right = self.finish(cap)
+        self.assertTrue(any(right))
+        self.assertEqual(cap._clock_frames, frames)
+        self.assertIn("microphone", cap.capture_issues[0]["channel"])
+
+    def test_stop_interrupts_retry_and_cannot_reopen_afterwards(self):
+        self.patch_attr(audio, "CAPTURE_RETRY_SECONDS", 2)
+        failed = mock.Mock(side_effect=OSError("gone"))
+        cap = self.capture((failed, lambda: (self.Stream(-0.5), "speaker")))
+        self.until(lambda: bool(cap.capture_issues))
+        started = time.monotonic()
+        self.finish(cap)
+        self.assertLess(time.monotonic() - started, 0.3)
+        self.assertEqual(failed.call_count, 1)
+        self.assertFalse(any(thread.is_alive() for thread in cap._threads))
+
+    def test_both_sources_must_recover_before_recording_status_returns(self):
+        mic = mock.Mock(side_effect=[(self.Stream(0.5, fail_after=0), "mic"),
+                                     OSError("still resetting"),
+                                     (self.Stream(0.5), "mic")])
+        system = mock.Mock(side_effect=[(self.Stream(0, fail_after=0), "system"),
+                                        (self.Stream(0, empty=True), "system")])
+        cap = self.capture((mic, system))
+        events = []
+        cap.status_callback = lambda *event: events.append(event)
+        self.until(lambda: len(cap.capture_issues) == 2 and
+                   all(issue["end"] is not None for issue in cap.capture_issues))
+        self.finish(cap)
+        self.assertEqual([e[0] for e in events],
+                         ["recovering", "recovering", "recording"])
+
+    def test_successful_silent_loopback_resets_the_retry_budget(self):
+        self.patch_attr(audio, "CAPTURE_MAX_ATTEMPTS", 2)
+        system = mock.Mock(side_effect=[
+            (self.Stream(0, empty=True, fail_after=1), "system"),
+            (self.Stream(0, empty=True, fail_after=1), "system"),
+            (self.Stream(0, empty=True, fail_after=1), "system"),
+            (self.Stream(0, empty=True), "system")])
+        cap = self.capture((lambda: (self.Stream(0.5), "mic"), system))
+        self.until(lambda: len(cap.capture_issues) == 3 and
+                   cap.capture_issues[-1]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(cap.poll(), 0)
+        self.assertEqual(system.call_count, 4)
+
+    def test_a_healed_issue_cannot_be_failed_by_an_old_watchdog_snapshot(self):
+        cap = self.capture((lambda: (self.Stream(0.5), "mic"),
+                            lambda: (self.Stream(-0.5), "system")))
+        cap._begin_issue(1, "temporary")
+        with cap._lock:
+            old_issue = cap._open_issues[1]
+        cap._recovered(1)
+        cap._fail(1, "temporary", issue=old_issue)
+        self.assertIsNone(cap.poll())
+        self.finish(cap)
+
+    def test_a_fast_source_keeps_queued_frames_ordered_when_drift_is_trimmed(self):
+        class FastStream(self.Stream):
+            def record(self, numframes=None):
+                import numpy
+                self.reads += 1
+                if self.reads > 20:
+                    cap._stop.set()
+                return numpy.full((320, 1), 0.5, dtype="float32")
+
+        stream = FastStream(0.5)
+        with mock.patch.object(threading.Thread, "start"), \
+                mock.patch.object(audio.time, "monotonic", return_value=0.0):
+            cap = audio._LoopbackCapture(None, None, factories=(
+                lambda: (stream, "mic"), lambda: (self.Stream(0), "system")))
+        with mock.patch.object(audio.time, "monotonic", return_value=0.1):
+            cap._drain_recovering(0)
+        segments = list(cap._segments[0])
+        self.assertGreater(len(segments), 1)
+        for (start, block), (following, _) in zip(segments, segments[1:]):
+            self.assertGreaterEqual(following, start + len(block) // audio.SAMPLE_WIDTH)
+        self.assertLessEqual(cap.backlog_frames(),
+                             audio.MAX_DRIFT_FRAMES + audio.CHUNK_FRAMES * 3)
+
+    def test_a_long_clock_jump_ends_without_allocating_the_missing_hour(self):
+        cap = self.capture((lambda: (self.Stream(0.5), "mic"),
+                            lambda: (self.Stream(-0.5), "system")))
+        with cap._lock:
+            cap._last_clock -= 3600
+        self.until(lambda: cap.poll() == 1)
+        left, _ = self.finish(cap)
+        self.assertLess(len(left), audio.RATE)
+        self.assertTrue(cap._done.is_set())
+
+    def test_mixer_exception_unblocks_the_reader_and_reports_failure(self):
+        cap = self.capture((lambda: (self.Stream(0.5), "mic"),
+                            lambda: (self.Stream(-0.5), "system")))
+        original = cap._mix_clock
+        failed = [False]
+
+        def mixer(now, final):
+            if not final and not failed[0]:
+                failed[0] = True
+                raise ValueError("mixer failed")
+            original(now, final)
+
+        cap._mix_clock = mixer
+        self.until(lambda: cap._done.is_set())
+        self.finish(cap)
+        self.assertEqual(cap.poll(), 1)
+        self.assertIn("mixer failed", cap.error)
+
+    def test_default_endpoint_change_reopens_only_that_source(self):
+        current = ["before"]
+        microphone = mock.Mock(side_effect=lambda: (self.Stream(0.5), current[0]))
+        system = mock.Mock(side_effect=lambda: (self.Stream(-0.5), "fixed"))
+        cap = self.capture((microphone, system), (lambda: current[0], None))
+        self.until(lambda: microphone.call_count == 1)
+        current[0] = "after"
+        self.until(lambda: microphone.call_count == 2 and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(system.call_count, 1)
+        self.assertIn("default audio device changed", cap.capture_issues[0]["reason"])
+
+    def test_windows_factories_keep_explicit_ids_and_follow_defaults(self):
+        def device(device_id):
+            made = mock.Mock()
+            made.id = device_id
+            made.name = "same friendly name"
+            return made
+        mic, speaker = device("mic-1"), device("speaker-1")
+        card = mock.Mock()
+        card.default_microphone.return_value = mic
+        card.default_speaker.return_value = speaker
+        card.get_microphone.side_effect = lambda target, **kw: device(target)
+        with mock.patch.object(audio, "_meeting_libraries", return_value=card), \
+                mock.patch.object(audio, "_wasapi_name", side_effect=lambda x: x), \
+                mock.patch.object(audio, "_LoopbackCapture") as capture:
+            audio._open_capture_windows("", "")
+            options = capture.call_args.kwargs
+            card.default_microphone.return_value = device("mic-2")
+            card.default_speaker.return_value = device("speaker-2")
+            self.assertEqual(options["factories"][0]()[1], "mic-2")
+            self.assertEqual(options["factories"][1]()[1], "speaker-2")
+            self.assertEqual(options["device_checks"][0](), "mic-2")
+            audio._open_capture_windows("selected-mic", "selected-speaker")
+            options = capture.call_args.kwargs
+            self.assertEqual(options["factories"][0]()[1], "selected-mic")
+            self.assertEqual(options["factories"][1]()[1], "selected-speaker")
+            self.assertEqual(options["device_checks"], (None, None))
+
+
 class MeetingToWav(DikteTest):
     """The stereo file a meeting lands in.
 
@@ -1896,7 +2211,33 @@ class MeetingToWav(DikteTest):
             recorder.start(path, "a microphone", "some speakers")
             recorder._thread.join(timeout=5)
             recorder.cancel() if cancel else recorder.stop()
+            settle(recorder)
         return recorder, stopped, failures, path
+
+    def test_slow_stop_leaves_qt_free_and_finishes_only_one_run(self):
+        proc = SlowToLeaveProcess(stereo(tone(1.0), tone(1.0)))
+        recorder = audio.MeetingRecorder()
+        stopped = []
+        recorder.stopped.connect(lambda *args: stopped.append(args))
+        path = str(self.path("meetings", "first.wav"))
+        with self.capture_patches(proc):
+            self.assertTrue(recorder.start(path, "mic", "speakers"))
+            recorder._thread.join(timeout=5)
+            began = time.monotonic()
+            recorder.stop()
+            self.assertLess(time.monotonic() - began, 0.2)
+            events = []
+            QTimer.singleShot(0, lambda: events.append("Qt ran"))
+            _app.processEvents()
+            self.assertEqual(events, ["Qt ran"])
+            self.assertEqual(stopped, [])
+            self.assertFalse(recorder.start(str(self.path("meetings", "second.wav")),
+                                            "mic", "speakers"))
+            proc.released.set()
+            settle(recorder)
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(stopped[0][0], path)
+        self.assertFalse(os.path.exists(self.path("meetings", "second.wav")))
 
     def test_a_recording_that_cannot_take_its_name_is_reported_where_it_lies(self):
         """The move onto the real name was the one step nothing guarded: a
@@ -1915,6 +2256,7 @@ class MeetingToWav(DikteTest):
             with mock.patch.object(audio.os, "replace",
                                    side_effect=PermissionError("in use")):
                 recorder.stop()
+                settle(recorder)
         self.assertEqual(stopped, [])
         self.assertEqual(len(failures), 1)
         self.assertIn(path + ".tmp", failures[0])
@@ -1945,6 +2287,7 @@ class MeetingToWav(DikteTest):
             self.assertEqual(len(warnings), 1,
                              "the warning waited until the meeting ended")
             recorder.stop()
+            settle(recorder)
         self.assertEqual(failures, [])
         self.assertEqual(len(stopped), 1)
         self.assertTrue(os.path.exists(path))
@@ -1960,7 +2303,71 @@ class MeetingToWav(DikteTest):
             recorder._thread.join(timeout=5)
             _app.processEvents()
             recorder.stop()
+            settle(recorder)
         self.assertEqual(warnings, [])
+
+    def test_microphone_loss_late_in_a_meeting_uses_the_recent_window(self):
+        recorder = audio.MeetingRecorder()
+        warnings = []
+        recorder.warned.connect(warnings.append)
+        path = str(self.path("meetings", "late-mute.wav"))
+        mine = tone(30.0) + silence(11.0)
+        with self.capture_patches(FakeProcess(stereo(mine, tone(41.0)))):
+            recorder.start(path, "mic", "speakers")
+            recorder._thread.join(timeout=5)
+            _app.processEvents()
+            recorder.stop()
+            settle(recorder)
+        self.assertEqual(len(warnings), 1)
+
+    def test_microphone_warning_rearms_after_healthy_audio(self):
+        recorder = audio.MeetingRecorder()
+        warnings = []
+        recorder.warned.connect(warnings.append)
+        path = str(self.path("meetings", "repeated-mute.wav"))
+        mine = silence(11.0) + tone(20.0) + silence(11.0)
+        with self.capture_patches(FakeProcess(stereo(mine, tone(42.0)))):
+            recorder.start(path, "mic", "speakers")
+            recorder._thread.join(timeout=5)
+            _app.processEvents()
+            recorder.stop()
+            settle(recorder)
+        self.assertEqual(len(warnings), 2)
+
+    @windows_only
+    def test_backend_failure_and_gaps_survive_wav_finalization_until_next_start(self):
+        with mock.patch.object(audio, "CAPTURE_RETRY_SECONDS", 0.01):
+            cap = audio._LoopbackCapture(
+                None, None, factories=(
+                    lambda: (RecoveringLoopback.Stream(0.5), "mic"),
+                    mock.Mock(side_effect=[
+                        (RecoveringLoopback.Stream(-0.5, fail_after=15), "system"),
+                        *[OSError("WASAPI endpoint invalidated") for _ in range(8)]])))
+            self.addCleanup(cap.wait, 1)
+            self.addCleanup(cap.terminate)
+            recorder = audio.MeetingRecorder()
+            events = []
+            recorder.capture_status.connect(lambda *event: events.append(event))
+            path = str(self.path("meetings", "interrupted.wav"))
+            with self.capture_patches(cap):
+                self.assertTrue(recorder.start(path, "mic", "system"))
+                recorder._thread.join(timeout=3)
+                self.assertFalse(recorder._thread.is_alive())
+                recorder.stop()
+                settle(recorder)
+            self.assertTrue(os.path.exists(path))
+            self.assertIn("WASAPI endpoint invalidated", recorder.failure_reason)
+            self.assertEqual(recorder.capture_issues[0]["channel"], "system")
+            self.assertIsNotNone(recorder.capture_issues[0]["end"])
+            self.assertEqual([event[0] for event in events], ["recovering", "failed"])
+            self.assertIn("WASAPI endpoint invalidated", recorder._error_tail())
+            with self.capture_patches(FakeProcess(stereo(tone(1.0), tone(1.0)))):
+                self.assertTrue(recorder.start(str(self.path("meetings", "next.wav"))))
+                self.assertEqual(recorder.capture_issues, [])
+                self.assertEqual(recorder.failure_reason, "")
+                recorder._thread.join(timeout=2)
+                recorder.stop()
+                settle(recorder)
 
     def test_the_recording_only_lands_once_it_is_closed(self):
         recorder = audio.MeetingRecorder()
@@ -1971,6 +2378,7 @@ class MeetingToWav(DikteTest):
                              "the meeting was already at its final name")
             self.assertTrue(os.path.exists(path + ".tmp"))
             recorder.cancel()
+            settle(recorder)
 
     def test_a_cancelled_meeting_leaves_nothing_behind(self):
         _, stopped, failures, path = self.record(

@@ -520,6 +520,34 @@ class WhoWaits(unittest.TestCase):
 
 
 class StartingAMeeting(unittest.TestCase):
+    def test_capture_health_survives_writeup_and_acknowledgement(self):
+        runs = RunState()
+        runs.meeting_started("first")
+        runs.meeting_capture_changed("recovering", "Reconnecting microphone")
+        self.assertEqual(runs.meeting_state, M_RECORDING)
+        self.assertFalse(runs.meeting_warning_acknowledged)
+        runs.meeting_capture_changed("recording", "Audio restored; gap marked")
+        self.assertEqual(runs.meeting_warning, "Audio restored; gap marked")
+        runs.meeting_capture_changed("failed", "Device unavailable")
+        runs.stop_meeting()
+        runs.meeting_over("first", {"ok": True})
+        self.assertEqual(runs.meeting_warning, "Device unavailable")
+        self.assertEqual(runs.meeting_recording_error, "Device unavailable")
+        runs.acknowledge_meeting_warning()
+        self.assertTrue(runs.meeting_warning_acknowledged)
+        self.assertEqual(runs.meeting_recording_error, "Device unavailable")
+        runs.meeting_started("second")
+        self.assertEqual(runs.meeting_capture_state, "recording")
+        self.assertEqual(runs.meeting_warning, "")
+        self.assertEqual(runs.meeting_recording_error, "")
+
+    def test_late_capture_status_does_not_change_a_finished_meeting(self):
+        runs = RunState()
+        runs.meeting_started("first")
+        runs.stop_meeting()
+        self.assertFalse(runs.meeting_capture_changed("recovering", "late"))
+        self.assertEqual(runs.meeting_warning, "")
+
     def test_a_started_meeting_records_under_its_base(self):
         told = Told()
         runs = RunState(changed=told)
@@ -538,6 +566,33 @@ class StartingAMeeting(unittest.TestCase):
 
 
 class EndingAMeeting(unittest.TestCase):
+
+    def test_ending_a_recovered_recording_replaces_the_live_warning(self):
+        for finish in ("stop_meeting", "cancel_meeting"):
+            with self.subTest(finish=finish):
+                runs = RunState()
+                runs.meeting_started("first")
+                runs.meeting_capture_changed("recovering", "Reconnecting")
+                runs.meeting_capture_changed("recording", "Recording continues")
+                self.assertTrue(getattr(runs, finish)())
+                expected = ("Recording ended with audio interruptions. "
+                            "Some audio may be missing.")
+                self.assertEqual(runs.meeting_warning, expected)
+                self.assertEqual(runs.meeting_capture_state, "stopped")
+                self.assertFalse(runs.meeting_warning_acknowledged)
+                if finish == "stop_meeting":
+                    self.assertTrue(runs.meeting_over("first", {"ok": True}))
+                    self.assertEqual(runs.meeting_warning, expected)
+
+    def test_ending_a_recovered_recording_preserves_acknowledgement(self):
+        runs = RunState()
+        runs.meeting_started("first")
+        runs.meeting_capture_changed("recovering", "Reconnecting")
+        runs.meeting_capture_changed("recording", "Recording continues")
+        runs.acknowledge_meeting_warning()
+        runs.stop_meeting()
+        self.assertTrue(runs.meeting_warning_acknowledged)
+        self.assertNotIn("continues", runs.meeting_warning)
 
     def working(self, base="20260907-100000"):
         runs = RunState()

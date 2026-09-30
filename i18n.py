@@ -148,6 +148,8 @@ TR = {
     "Unexpected error: {error}": "Beklenmeyen hata: {error}",
 
     # --- audio / paste errors -----------------------------------------
+    "Could not reserve a meeting recording: {error}":
+        "Toplantı kaydı için yer ayrılamadı: {error}",
     "Could not start recording: {error}": "Kayıt başlatılamadı: {error}",
     "The recording is kept: {path}": "Kayıt saklandı: {path}",
     "The recording is at {path}": "Kayıt şurada: {path}",
@@ -874,6 +876,50 @@ TR = {
     "Dikte: writing the meeting up": "Dikte: tutanak çıkarıyor",
     "Meeting recorded, writing it up…": "Toplantı kaydedildi, tutanak çıkarılıyor…",
     "Meeting written up: {title}": "Tutanak hazır: {title}",
+    "Acknowledge": "Anladım",
+    "Reconnecting audio": "Ses aygıtlarına yeniden bağlanılıyor",
+    "Recording interrupted": "Kayıt kesildi",
+    "Recording gaps": "Kayıtta ses eksikleri var",
+    "Writing up the saved part of the meeting…":
+        "Toplantının kaydedilen bölümünün tutanağı çıkarılıyor…",
+    "Dikte: recording interrupted": "Dikte: kayıt kesildi",
+    "Meeting recording stopped. Audio is no longer being saved.":
+        "Toplantı kaydı durdu. Artık ses kaydedilmiyor.",
+    "Dikte: interrupted meeting written up":
+        "Dikte: kesilen toplantının tutanağı hazır",
+    "The minutes cover only the saved part of the meeting. Recording stopped "
+    "early.\n\n{title}\n{path}":
+        "Tutanak yalnızca toplantının kaydedilen bölümünü kapsıyor. Kayıt "
+        "erken durdu.\n\n{title}\n{path}",
+    "Speaker output": "Hoparlör çıkışı",
+    "System audio": "Sistem sesi",
+    "Audio": "Ses",
+    "{channel} disconnected. Reconnecting; available audio is still being "
+    "saved. ({error})":
+        "{channel} bağlantısı kesildi. Yeniden bağlanılıyor; alınabilen ses "
+        "kaydedilmeye devam ediyor. ({error})",
+    "Recording ended while audio was reconnecting. Some audio may be missing.":
+        "Ses aygıtlarına yeniden bağlanılırken kayıt sonlandırıldı. Sesin "
+        "bir bölümü eksik olabilir.",
+    "Recording ended with audio interruptions. Some audio may be missing.":
+        "Kayıt ses kesintileriyle tamamlandı. Sesin bir bölümü eksik olabilir.",
+    "Audio devices reconnected. Recording continues; the interruption is "
+    "marked in the meeting.":
+        "Ses aygıtlarına yeniden bağlanıldı. Kayıt devam ediyor; kesinti "
+        "toplantı kaydında işaretlendi.",
+    "{channel} could not reconnect: {error}":
+        "{channel} yeniden bağlanamadı: {error}",
+    "The microphone stopped delivering audio.": "Mikrofondan ses akışı durdu.",
+    "The audio device stopped responding.": "Ses aygıtı yanıt vermeyi durdurdu.",
+    "The default audio device changed.": "Varsayılan ses aygıtı değişti.",
+    "Some audio is missing. The transcript and minutes cover only the "
+    "captured audio.":
+        "Sesin bir bölümü eksik. Döküm ve tutanak yalnızca kaydedilen "
+        "sesi kapsıyor.",
+    "Recording stopped: {error}": "Kayıt durdu: {error}",
+    "unknown time": "bilinmeyen zaman",
+    "end of recording": "kayıt sonu",
+    "{count} more recording gaps.": "{count} ses kesintisi daha var.",
     "Dikte: the meeting is written up": "Dikte: tutanak hazır",
     "Meeting failed: {error}": "Toplantı başarısız: {error}",
     "Dikte: the meeting could not be written up": "Dikte: tutanak çıkarılamadı",
