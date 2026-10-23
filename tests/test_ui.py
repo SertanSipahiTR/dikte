@@ -1199,6 +1199,23 @@ class TeamsCardTest(DikteTest):
         timers[0].timeout.emit()
         self.assertFalse(widget.isVisible())
 
+    def test_put_away_hides_any_card_and_silences_its_buttons(self):
+        from PyQt6.QtCore import QTimer
+        widget = self.card()
+        seen = []
+        widget.record_clicked.connect(lambda: seen.append("record"))
+        widget.cancel_clicked.connect(lambda: seen.append("cancel"))
+        widget.recording("Sync")
+        widget.put_away()
+        self.assertFalse(widget.isVisible())
+        self.assertFalse(any(timer.isActive() for timer in widget.findChildren(QTimer)))
+        widget._cancel.click()
+        widget.ask("meeting", "Sync")
+        widget.put_away()
+        self.assertFalse(widget.isVisible())
+        widget._record.click()
+        self.assertEqual(seen, [])
+
     def test_withdraw_hides_a_question(self):
         widget = self.card()
         seen = []

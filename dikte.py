@@ -305,6 +305,9 @@ class Dikte:
         # The recording Teams asked for that has not started yet: its
         # devices are being read, or the last recorder is still letting go.
         self._teams_start = None
+        # The recording the card says has started by itself, by its base:
+        # the card's cancel is for that one and no other.
+        self._card_base = ""
         self._handoff = Handoff()
         # Whether the built-in listener has been retired for this session.
         # The retire writes nothing, so a reload reads the setting back on
@@ -375,7 +378,7 @@ class Dikte:
         self.teams.busy.connect(self._on_teams_busy)
         self.teams_card.record_clicked.connect(lambda: self.teams.answer(True))
         self.teams_card.skip_clicked.connect(lambda: self.teams.answer(False))
-        self.teams_card.cancel_clicked.connect(self.cancel_meeting)
+        self.teams_card.cancel_clicked.connect(self._on_card_cancel)
         self.evdev.triggered.connect(self._on_evdev)
         self.evdev.failed.connect(self._on_listener_error)
         # What a subscriber hears: the runs' progress lines and the meeting's
@@ -1282,9 +1285,12 @@ class Dikte:
         """Teams told that no meeting is being recorded now. One it started
         and did not stop itself - stopped or thrown away by hand, cut short
         by the recorder or the length limit - is over for its meeting too,
-        which is not asked about again."""
-        if self._meeting_source == "teams" and not told_by_teams:
-            self.teams.recording_ended()
+        which is not asked about again. The card that announced it goes:
+        its offer to throw the recording away was for that one alone."""
+        if self._meeting_source == "teams":
+            self.teams_card.put_away()
+            if not told_by_teams:
+                self.teams.recording_ended()
         self._meeting_source = "manual"
         self.teams.set_recording_elsewhere(False)
 
@@ -1367,7 +1373,15 @@ class Dikte:
         # The start reset the recorder to unmuted.
         self._on_teams_mute(request.mute)
         if not request.asked:
+            self._card_base = request.base
             self.teams_card.recording(request.title)
+
+    def _on_card_cancel(self):
+        """The card's "Cancel the recording": only ever the recording it
+        announced, should a click land after that one has ended and another
+        begun."""
+        if self.runs.meeting_recording and self.runs.meeting_base == self._card_base:
+            self.cancel_meeting()
 
     def _on_calendar(self, request, found):
         """The meeting's subject and names from Outlook: for the request's

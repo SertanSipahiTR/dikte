@@ -943,8 +943,8 @@ class TeamsMeetings(DikteTest):
         }
         for name, end in ends.items():
             with self.subTest(end=name):
-                app = self.instance()
-                self.teams_start(app)
+                app = self.instance(teams_meetings="auto")
+                self.teams_start(app, asked=False)
                 end(app)
                 self.assertFalse(app.runs.meeting_recording)
                 app.teams.recording_ended.assert_called_once_with()
@@ -953,6 +953,28 @@ class TeamsMeetings(DikteTest):
         app.start_meeting()
         app.stop_meeting()
         app.teams.recording_ended.assert_not_called()
+
+    def test_the_card_of_an_ended_teams_recording_cannot_cancel_the_next(self):
+        """The card offers to throw the recording away only while there is
+        nothing of value in it: once the recording it announced is over it
+        goes, and a click already on its way throws nothing away."""
+        ends = {
+            "stopped by hand": lambda app: app.stop_meeting(),
+            "stopped by Teams": lambda app: self.emit(app.teams, "stop_requested"),
+        }
+        for name, end in ends.items():
+            with self.subTest(end=name):
+                app = self.instance(teams_meetings="auto")
+                self.teams_start(app, asked=False)
+                end(app)
+                app.teams_card.put_away.assert_called_once_with()
+                _, wav_path = cfg.meeting_paths(app.runs.meeting_base)
+                app._on_meeting_recorded(str(wav_path), 1.0)
+                app._on_meeting_recorder_settled(str(wav_path))
+                app.start_meeting()          # the next one, by hand
+                self.emit(app.teams_card, "cancel_clicked")
+                app.meeting_recorder.cancel.assert_not_called()
+                self.assertTrue(app.runs.meeting_recording)
 
     def test_an_unknown_mute_is_noted_in_the_row(self):
         app = self.instance()

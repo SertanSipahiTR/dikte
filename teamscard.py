@@ -29,7 +29,8 @@ class TeamsCard(QWidget):
     A click hides the card at once and emits its signal once; a click that
     arrives after the card was put away does nothing, so it can never answer
     a newer question. withdraw() puts away a question only: a recording card
-    that is counting down ends on its own timer or on its cancel button.
+    that is counting down ends on its own timer, on its cancel button, or
+    with put_away() once the recording it announced is over.
     """
 
     record_clicked = pyqtSignal()
@@ -75,7 +76,7 @@ class TeamsCard(QWidget):
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.setInterval(AUTO_CARD_SECONDS * 1000)
-        self._hide_timer.timeout.connect(self._put_away)
+        self._hide_timer.timeout.connect(self.put_away)
 
         self.set_theme(theme_name)
 
@@ -135,7 +136,14 @@ class TeamsCard(QWidget):
         """Put a question away (the meeting ended or the answer came from
         elsewhere). A counting-down recording card is left to its own timer."""
         if self._mode == "ask":
-            self._put_away()
+            self.put_away()
+
+    def put_away(self):
+        """Put the card away whatever it shows (the recording it announced
+        has ended); a click that comes after it does nothing."""
+        self._hide_timer.stop()
+        self._mode = None
+        self.hide()
 
     # ---- internals ---------------------------------------------------
 
@@ -150,15 +158,10 @@ class TeamsCard(QWidget):
         self._reposition()
         self.show()
 
-    def _put_away(self):
-        self._hide_timer.stop()
-        self._mode = None
-        self.hide()
-
     def _answer(self, mode, signal):
         if self._mode != mode:
             return
-        self._put_away()
+        self.put_away()
         signal.emit()
 
     def _on_record(self):
