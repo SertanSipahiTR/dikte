@@ -3,9 +3,9 @@ name: windows package candidate
 on:
   # A workflow_dispatch button is unavailable until the workflow exists on
   # the remote default branch. Candidate builds are also reachable by pushing
-  # this development branch or a future codex branch.
+  # main or a future codex branch.
   push:
-    branches: [feature/theme-port, 'codex/**']
+    branches: [main, 'codex/**']
   workflow_dispatch:
 
 jobs:

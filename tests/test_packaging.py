@@ -116,7 +116,7 @@ class ContinuousIntegration(unittest.TestCase):
         triggers = text.split("\njobs:", 1)[0]
         self.assertIn("workflow_dispatch:", triggers)
         self.assertIn("  push:", triggers)
-        self.assertIn("feature/theme-port", triggers)
+        self.assertRegex(triggers, r"branches: \[main\b")
         self.assertIn("codex/**", triggers)
         self.assertIn("python build_windows.py --clean --setup", text)
 

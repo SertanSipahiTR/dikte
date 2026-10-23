@@ -278,6 +278,17 @@ class ReproducibleBuildInputs(unittest.TestCase):
         self.assertFalse(manifest["source_dirty"])
         self.assertRegex(manifest["files"]["Dikte.exe"], r"^[0-9a-f]{64}$")
 
+    def test_only_the_code_decides_whether_the_source_was_dirty(self):
+        """The repository holds the reviews and plans beside src/ as well,
+        and an unsaved report is no change to what the binary was built from."""
+        with mock.patch.dict(build_windows.os.environ, {"GITHUB_SHA": "abc123"}), \
+                mock.patch.object(build_windows.subprocess, "run") as run:
+            run.return_value.stdout = ""
+            build_windows.source_revision()
+        status = run.call_args.args[0]
+        self.assertEqual(status[:3], ["git", "status", "--porcelain"])
+        self.assertEqual(status[-2:], ["--", "."])
+
 
 class ShortcutQuoting(unittest.TestCase):
     def test_an_apostrophe_in_a_path_cannot_end_the_powershell_string(self):

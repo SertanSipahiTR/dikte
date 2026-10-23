@@ -285,7 +285,9 @@ def source_revision():
                 errors="replace", creationflags=spawn.NO_WINDOW,
             ).stdout.strip()
         dirty = bool(subprocess.run(
-            ["git", "status", "--porcelain"], cwd=HERE, check=True,
+            # Only this directory: the repository keeps the reviews and plans
+            # beside the code, and those are not what the binary is built from.
+            ["git", "status", "--porcelain", "--", "."], cwd=HERE, check=True,
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", creationflags=spawn.NO_WINDOW,
         ).stdout.strip())
