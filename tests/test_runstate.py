@@ -674,6 +674,96 @@ class EndingAMeeting(unittest.TestCase):
                                     "error": "the sound device went away"}])
 
 
+class MeetingsInARow(unittest.TestCase):
+    """A meeting can start while the last one is still being written up, and
+    the write-ups go one after the other, each answering its own stop."""
+
+    def ended(self, *bases):
+        runs = RunState()
+        for base in bases:
+            runs.meeting_started(base)
+            runs.stop_meeting()
+        return runs
+
+    def test_a_meeting_can_start_while_the_last_one_is_written_up(self):
+        runs = RunState()
+        runs.meeting_started("A")
+        runs.stop_meeting()
+        runs.meeting_started("B")
+        self.assertEqual(runs.meeting_state, M_RECORDING)
+        self.assertEqual((runs.working_base, runs.meeting_base), ("A", "B"))
+
+    def test_meetings_are_written_up_in_the_order_they_ended(self):
+        runs = self.ended("A", "B")
+        runs.minutes_landed("B", {"base": "B"})
+        runs.minutes_landed("A", {"base": "A"})
+        self.assertEqual(runs.next_minutes()["base"], "A")
+        runs.meeting_over("A", {"ok": True})
+        self.assertEqual(runs.next_minutes()["base"], "B")
+        self.assertEqual(runs.meeting_state, M_WORKING)
+        runs.meeting_over("B", {"ok": True})
+        self.assertEqual(runs.meeting_state, M_IDLE)
+
+    def test_each_waiting_stop_is_answered_by_its_own_write_up(self):
+        runs = RunState()
+        for base in ("A", "B"):
+            runs.meeting_started(base)
+            runs.answer(MEETING, M_RECORDING, M_WORKING, True,
+                        lambda payload, base=base: told.append((base, payload)))
+            runs.stop_meeting()
+        told = []
+        runs.meeting_over("B", {"ok": True, "base": "B"})
+        self.assertEqual(told, [("B", {"ok": True, "base": "B"})])
+        runs.meeting_over("A", {"ok": True, "base": "A"})
+        self.assertEqual(told[1:], [("A", {"ok": True, "base": "A"})])
+
+    def test_the_recording_error_travels_with_its_meeting(self):
+        runs = RunState()
+        runs.meeting_started("A")
+        runs.meeting_capture_changed("failed", "Device unavailable")
+        runs.stop_meeting()
+        runs.meeting_started("B")
+        self.assertEqual(runs.meeting_recording_error, "")
+        item = runs.meeting_over("A", {"ok": True})
+        self.assertEqual(item["recording_error"], "Device unavailable")
+
+    def test_the_next_write_up_waits_for_its_audio_to_land(self):
+        runs = self.ended("A")
+        self.assertIsNone(runs.next_minutes())
+        runs.minutes_landed("A", {"base": "A"})
+        self.assertEqual(runs.next_minutes()["entry"], {"base": "A"})
+
+    def test_a_resumed_meeting_is_queued_with_nobody_waiting(self):
+        runs = RunState()
+        runs.queue_minutes("A", {"base": "A"})
+        self.assertEqual(runs.meeting_state, M_WORKING)
+        self.assertEqual(runs.next_minutes()["base"], "A")
+        item = runs.meeting_over("A", {"ok": True})
+        self.assertEqual(item["run"], 0)
+        self.assertEqual(runs.meeting_state, M_IDLE)
+
+    def test_stopping_the_minutes_stops_only_the_one_being_written(self):
+        runs = RunState()
+        replies = []
+        runs.meeting_started("A")
+        runs.answer(MEETING, M_RECORDING, M_WORKING, True, replies.append)
+        runs.stop_meeting()
+        runs.meeting_started("B")
+        runs.stop_meeting()
+        runs.minutes_landed("B", {"base": "B"})
+        self.assertTrue(runs.cancel_meeting_work())
+        self.assertEqual(replies, [{"ok": False, "cancelled": True,
+                                    "error": "cancelled"}])
+        self.assertEqual(runs.next_minutes()["base"], "B")
+
+    def test_cancelling_a_recording_leaves_the_queue_alone(self):
+        runs = self.ended("A")
+        runs.meeting_started("B")
+        self.assertTrue(runs.cancel_meeting())
+        self.assertEqual(runs.meeting_state, M_WORKING)
+        self.assertEqual(runs.working_base, "A")
+
+
 class TellingTheApplication(unittest.TestCase):
 
     def test_every_move_is_told_with_the_machine_that_made_it(self):
