@@ -473,6 +473,19 @@ class MeetingStartRequests(DikteTest):
         self.assertEqual(saved.call_args.args[0]["base"], base)
         app.meetings.run.assert_not_called()
 
+    def test_a_write_up_called_off_before_its_audio_landed_stays_off_after_a_restart(self):
+        app = self.instance()
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.start_meeting()
+        base = app.runs.meeting_base
+        app.stop_meeting()
+        app.cancel_meeting_work()
+        _, wav_path = cfg.meeting_paths(base)
+        app._on_meeting_recorded(str(wav_path), 1.0)
+        app.overlay.show_done.assert_not_called()
+        again = built(self.config(), meetings=mock.Mock(busy=False))
+        again.meetings.run.assert_not_called()
+
     def test_a_request_that_does_not_wait_is_told_it_is_recording(self):
         app = self.instance()
         replies = []
@@ -620,6 +633,36 @@ class MeetingsInARow(DikteTest):
         self.assertEqual(app.tray.showMessage.call_args.args[0],
                          t("Dikte: interrupted meeting written up"))
 
+
+    def test_the_next_meeting_follows_a_write_up_that_was_called_off(self):
+        app = self.instance()
+        with mock.patch.object(dikte.QTimer, "singleShot") as timer:
+            first = self.record(app)
+            second = self.record(app)
+            timer.reset_mock()
+            app._minutes_retry = False       # no retry armed, as after a restart
+            app.cancel_meeting_work()        # the first one's thread is still alive
+            app.meetings.run.assert_called_once()
+            app.meetings.busy = False        # ... and now it has exited
+            timer.call_args.args[1]()
+        self.assertEqual(app.meetings.run.call_count, 2)
+        self.assertEqual(app.meetings.run.call_args.args[0]["base"], second)
+
+    def test_back_to_back_write_ups_wait_for_the_thread_that_just_finished(self):
+        """The pipeline's thread is still alive when its finished signal is
+        handled, so the next write-up starts from the retry, not at once."""
+        app = self.instance()
+        with mock.patch.object(dikte.QTimer, "singleShot") as timer:
+            first = self.record(app)
+            second = self.record(app)
+            timer.reset_mock()
+            app._minutes_retry = False
+            app._on_meeting_finished(first, "T")      # busy is still True
+            app.meetings.run.assert_called_once()
+            app.meetings.busy = False
+            timer.call_args.args[1]()
+        self.assertEqual(app.meetings.run.call_count, 2)
+        self.assertEqual(app.meetings.run.call_args.args[0]["base"], second)
 
     def test_a_write_up_called_off_is_not_picked_up_after_a_restart(self):
         app = self.instance()

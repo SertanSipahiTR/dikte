@@ -1179,6 +1179,10 @@ class Dikte:
             except OSError as exc:
                 print(f"dikte: could not update the meeting list: {exc}",
                       file=sys.stderr)
+            # The stopped run ends without an answer, so nothing else moves
+            # the queue on; the pipeline is still busy until its thread exits,
+            # and the retry starts the next one then.
+            self._run_next_minutes()
 
     def _conceal_meeting_overlay(self):
         if self.overlay.state == "meeting":
@@ -1208,6 +1212,10 @@ class Dikte:
             return
         base = pathlib.Path(path).stem
         entry = self._meeting_entry(base, duration)
+        # A write-up called off before its audio landed is no longer queued,
+        # and must not be picked up again at the next start.
+        waiting = any(item["base"] == base for item in self.runs.minutes_queue)
+        entry["queued"] = waiting
         try:
             cfg.save_meeting(entry)
         except OSError as exc:
@@ -1215,7 +1223,8 @@ class Dikte:
             return
         self.runs.minutes_landed(base, entry)
         self._run_next_minutes()
-        if self.runs.state == IDLE and not self.runs.meeting_recording_error:
+        if (waiting and self.runs.state == IDLE
+                and not self.runs.meeting_recording_error):
             self.overlay.show_done(t("Meeting recorded, writing it up…"), 4000)
 
     def _run_next_minutes(self):
