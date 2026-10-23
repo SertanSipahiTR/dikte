@@ -47,6 +47,11 @@ class Picking(unittest.TestCase):
         both = [item("Sync"), item("Sync call")]
         self.assertIsNone(outlook.pick_meeting(both, "Sync call - Teams", NOW))
 
+    def test_a_meeting_without_a_subject_is_not_told_by_the_title(self):
+        blank, other = item(""), item("Standup")
+        self.assertIsNone(outlook.pick_meeting([blank, other], "Budget - Teams", NOW))
+        self.assertIs(outlook.pick_meeting([blank, other], "Standup - Teams", NOW), other)
+
     def test_a_non_teams_meeting_is_not_it(self):
         self.assertIsNone(outlook.pick_meeting([item(teams=False)], "Weekly", NOW))
 

@@ -13,6 +13,7 @@ Times are naive local time on both sides: that is what Outlook's COM
 interface hands back, and what the caller's datetime.now() is.
 """
 
+import gc
 import sys
 from datetime import datetime, timedelta
 
@@ -41,7 +42,9 @@ def pick_meeting(items, window_title, now):
     if len(candidates) <= 1:
         return candidates[0] if candidates else None
     title = window_title.casefold()
-    named = [i for i in candidates if i["subject"].casefold() in title]
+    # An empty subject is in every title, and names nothing.
+    named = [i for i in candidates
+             if i["subject"] and i["subject"].casefold() in title]
     return named[0] if len(named) == 1 else None
 
 
@@ -70,16 +73,24 @@ def calendar_items(now):
     import teams
     try:
         with teams._com():
-            import comtypes.client
-            app = comtypes.client.GetActiveObject("Outlook.Application")
-            return _read_calendar(app, now)
+            try:
+                import comtypes.client
+                return _read_calendar(comtypes.client, now)
+            except Exception:
+                # Not running (OSError), a mailbox that is busy or locked, a
+                # policy that refuses: all the same to the caller. Caught
+                # inside the block so that what COM made, held by the
+                # traceback, is let go before COM leaves the thread.
+                return []
+            finally:
+                gc.collect()
     except Exception:
-        # Not running (OSError), a mailbox that is busy or locked, a policy
-        # that refuses: all the same to the caller.
-        return []
+        return []   # COM itself could not be joined
 
 
-def _read_calendar(app, now):
+def _read_calendar(client, now):
+    # Every COM object lives in this frame, which is gone before COM is.
+    app = client.GetActiveObject("Outlook.Application")
     items = app.GetNamespace("MAPI").GetDefaultFolder(_CALENDAR).Items
     items.IncludeRecurrences = True
     items.Sort("[Start]")
