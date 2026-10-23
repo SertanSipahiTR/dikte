@@ -165,10 +165,11 @@ class TeamsTracker:
         windows = obs.windows if obs.uia_ok else None
         self._clock(obs, windows, now)
         out = []
-        if not self.fallback and (_held(self.uia_bad_since, now, FALLBACK_AFTER)
-                                  or _held(self.mic_busy_since, now, FALLBACK_AFTER)):
-            out += self._fall_back(obs.recording_elsewhere)
-        elif self.fallback and any(_is_meeting(w) for w in windows or ()):
+        if not self.fallback:
+            unreadable = _held(self.uia_bad_since, now, FALLBACK_AFTER)
+            if unreadable or _held(self.mic_busy_since, now, FALLBACK_AFTER):
+                out += self._fall_back(obs.recording_elsewhere, unreadable)
+        elif windows is not None:
             out += self._read_again(windows)
         if obs.recording_elsewhere:
             out += self._leave_to_the_other_recording(windows)
@@ -222,6 +223,9 @@ class TeamsTracker:
         self._windows = {}          # hwnd -> _Window, in this meeting
         self._latest = {}           # hwnd -> TeamsWindow, from the last read that worked
         self.fallback = False
+        # Whether no read has worked since falling back for unreadable
+        # windows: a call found then may have been there all along.
+        self.blind = False
         self.question = None        # the window the question is about
         self.answered = False       # "Record" was said, and waits on the join
         self.recording_hwnd = None
@@ -259,11 +263,12 @@ class TeamsTracker:
             if w.prejoin:
                 self._record(w.hwnd).seen_prejoin = True
 
-    def _fall_back(self, elsewhere):
+    def _fall_back(self, elsewhere, unreadable):
         """Only the microphone counts until a window shows a meeting again.
         A question about a window goes - the fallback asks its own - and
         that window is asked about again once it can be read."""
         self.fallback = True
+        self.blind = unreadable
         if self.question is not None:
             self._record(self.question).asked = False
         out = self._drop_question()
@@ -273,22 +278,28 @@ class TeamsTracker:
         return out
 
     def _read_again(self, windows):
-        """A join screen or a call can be read again: back to following the
-        windows, and with them the mute and the window a recording belongs
-        to. A recording the fallback started itself goes to the one call on
-        show; until there is exactly one, the microphone still decides."""
-        if self.recording_hwnd == _NO_WINDOW:
-            calls = [w for w in windows if w.in_call]
-            if len(calls) != 1:
-                return []
+        """A read that worked while only the microphone counts. Once it
+        shows a join screen or a call, the windows are followed again, and
+        with them the mute and the window a recording belongs to. A
+        recording the fallback started itself goes to the one call on show;
+        until there is exactly one, the microphone still decides."""
+        calls = [w for w in windows if w.in_call]
+        if self.recording_hwnd == _NO_WINDOW and len(calls) == 1:
             self.recording_hwnd = calls[0].hwnd
+        if self.recording_hwnd == _NO_WINDOW or not any(map(_is_meeting, windows)):
+            # The windows can be read, so a call that opens from here on
+            # is one that was seen to open.
+            self.blind = False
+            return []
         fallback = self._windows.pop(_NO_WINDOW, None)
         if fallback is not None and fallback.declined:
             # Turned down, or its recording stopped by hand, as a meeting
-            # nobody could name: the call on show now is that meeting. A
-            # join screen is a meeting still to come, and is asked about.
-            for w in windows:
-                if w.in_call:
+            # nobody could name. A call is that meeting when it may have
+            # been there unseen all along, or its window was already known
+            # (a lobby that showed neither button). One that has just
+            # opened, or a join screen, is a meeting still to come.
+            for w in calls:
+                if self.blind or w.hwnd in self._windows:
                     self._record(w.hwnd).declined = True
         self.fallback = False
         return self._drop_question()

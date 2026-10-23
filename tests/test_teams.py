@@ -399,8 +399,10 @@ class Tracking(unittest.TestCase):
         self.assertEqual(tracker.observe(obs(MAIN), 24.0), [("stop",)])
 
     def test_a_meeting_turned_down_unnamed_is_not_asked_again_by_name(self):
-        """Nor one whose recording was stopped by hand: the call on show
-        when the windows read again is the meeting that was answered for."""
+        """Nor one whose recording was stopped by hand. The call is the
+        meeting that was answered for when the windows could not be read
+        until then, or when its window was already known: a lobby that
+        showed neither button long enough to fall back."""
         declined = teams.TeamsTracker("ask")
         declined.observe(obs(uia=False), 0.0)
         declined.observe(obs(uia=False), FALLBACK_AFTER)
@@ -410,9 +412,40 @@ class Tracking(unittest.TestCase):
         stopped.observe(obs(uia=False), FALLBACK_AFTER)
         stopped.answer(True, 21.0)
         stopped.recording_ended()
-        for tracker in (declined, stopped):
-            self.assertEqual(tracker.observe(obs(IN_MEETING), 22.0), [])
-            self.assertEqual(tracker.observe(obs(IN_MEETING), 22.3), [])
+        lobby = teams.TeamsTracker("ask")
+        lobby.observe(obs(PREJOIN), 0.0)
+        lobby.answer(True, 1.0)
+        lobby.observe(obs(w()), 2.0)
+        self.assertEqual(lobby.observe(obs(w()), 2.0 + FALLBACK_AFTER),
+                         [("limited",), ("ask", "unknown", "")])
+        lobby.answer(False, 23.0)
+        for tracker in (declined, stopped, lobby):
+            self.assertEqual(tracker.observe(obs(IN_MEETING), 30.0), [])
+            self.assertEqual(tracker.observe(obs(IN_MEETING), 30.3), [])
+
+    def test_a_call_after_a_turned_down_device_test_is_asked_about(self):
+        """Teams' microphone meter in its settings holds the microphone with
+        no meeting on show; "Not this time" said to that is not said to the
+        call that opens next, which is a call like any other (found in
+        review)."""
+        call = w(hwnd=3, title=CALL_TITLE, in_call=True, muted=False)
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                tracker = teams.TeamsTracker(mode)
+                tracker.observe(obs(MAIN), 0.0)
+                tracker.observe(obs(MAIN), FALLBACK_AFTER)
+                tracker.answer(False, 21.0)
+                self.assertEqual(tracker.observe(obs(MAIN, call), 25.0),
+                                 [("ask", "call", CALL_TITLE)])
+        # Nor when the windows could not be read at first, but were read
+        # again, with no call in them, before the call opened.
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(uia=False), 0.0)
+        tracker.observe(obs(uia=False), FALLBACK_AFTER)
+        tracker.answer(False, 21.0)
+        self.assertEqual(tracker.observe(obs(MAIN), 22.0), [])
+        self.assertEqual(tracker.observe(obs(MAIN, call), 25.0),
+                         [("ask", "call", CALL_TITLE)])
 
     def test_a_question_the_fallback_took_down_is_asked_again_by_name(self):
         tracker = teams.TeamsTracker("ask")
