@@ -1203,4 +1203,14 @@ TR = {
     "Not this time": "Bu sefer değil",
     "Recording the Teams meeting.": "Teams toplantısı kaydediliyor.",
     "Cancel the recording": "Kaydı iptal et",
+    "Ask": "Sor",
+    "Start automatically": "Otomatik başlat",
+    "Take the title and participants from the Outlook calendar":
+        "Başlığı ve katılımcıları Outlook takviminden al",
+    "Teams' window could not be read, so meetings are recognised only by the "
+    "microphone and the mute state is unknown.":
+        "Teams penceresi okunamadı. Toplantılar yalnız mikrofondan tanınıyor ve "
+        "mute durumu bilinmiyor.",
+    "A meeting is already being recorded, so {title} is not.":
+        "Zaten bir toplantı kaydediliyor, bu yüzden {title} kaydedilmiyor.",
 }

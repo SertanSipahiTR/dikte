@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -31,6 +32,7 @@ import hotkey
 import meeting
 import overlay as overlay_module
 import settings_api
+import settings_meeting
 import settings_minutes
 import settings_profiles
 import settings_shortcuts
@@ -303,6 +305,42 @@ class Settings(DikteTest):
                                  f" and {type(tab).__name__}")
                 claimed[key] = type(tab).__name__
         self.assertEqual(set(claimed), set(window._snapshot))
+
+    def on(self, platform):
+        """The Meeting tab built as it is on `platform`, and nothing else."""
+        return mock.patch.object(settings_meeting, "sys",
+                                 types.SimpleNamespace(platform=platform))
+
+    def test_the_meeting_tab_keeps_the_teams_choice(self):
+        self.write_config({"teams_meetings": "auto", "teams_outlook": False})
+        with self.on("win32"):
+            window = self.window(cfg.Config())
+        tab = window.meeting
+        self.assertEqual(
+            [tab.teams_meetings.itemText(i) for i in range(tab.teams_meetings.count())],
+            [t("Off"), t("Ask"), t("Start automatically")])
+        self.assertEqual(tab.teams_meetings.currentData(), "auto")
+        self.assertFalse(tab.teams_outlook.isChecked())
+        window._save()
+        self.assertEqual(self.read_config_file()["teams_meetings"], "auto")
+        select_data(tab.teams_meetings, "off")
+        tab.teams_outlook.setChecked(True)
+        window._save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["teams_meetings"], "off")
+        self.assertTrue(stored["teams_outlook"])
+
+    def test_teams_is_offered_on_windows_alone(self):
+        """Only Windows has Teams' desktop app to watch; elsewhere a Save
+        passes the two settings through untouched."""
+        self.write_config({"teams_meetings": "auto"})
+        with self.on("linux"):
+            window = self.window(cfg.Config())
+        self.assertIsNone(window.meeting.teams_meetings)
+        self.assertNotIn("teams_meetings", window.meeting.entered())
+        self.assertNotIn("teams_outlook", window.meeting.entered())
+        window._save()
+        self.assertEqual(self.read_config_file()["teams_meetings"], "auto")
 
     def test_an_openrouter_model_list_reaches_the_meeting_tab_too(self):
         """One fetch serves both boxes that offer OpenRouter models."""

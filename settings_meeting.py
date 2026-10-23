@@ -1,5 +1,7 @@
-"""The Meeting tab: the two devices, who is talking, and how the minutes
-are written."""
+"""The Meeting tab: the two devices, who is talking, how the minutes are
+written, and - on Windows - how Teams' meetings are recorded."""
+
+import sys
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -145,6 +147,22 @@ class MeetingTab(Tab):
         )
         layout.addWidget(recording)
 
+        # Only Windows has Teams' desktop app to watch (teams.py); elsewhere
+        # the two settings are passed through a Save untouched.
+        self.teams_meetings = self.teams_outlook = None
+        if sys.platform == "win32":
+            teams_box = QGroupBox(t("Teams"))
+            teams_form = QFormLayout(teams_box)
+            self.teams_meetings = QComboBox()
+            self.teams_meetings.addItem(t("Off"), "off")
+            self.teams_meetings.addItem(t("Ask"), "ask")
+            self.teams_meetings.addItem(t("Start automatically"), "auto")
+            teams_form.addRow(self.teams_meetings)
+            self.teams_outlook = QCheckBox(
+                t("Take the title and participants from the Outlook calendar"))
+            teams_form.addRow(self.teams_outlook)
+            layout.addWidget(teams_box)
+
         prompt_label = QLabel(t("System instruction given to the minutes model."))
         prompt_label.setWordWrap(True)
         layout.addWidget(prompt_label)
@@ -183,10 +201,13 @@ class MeetingTab(Tab):
         self.meeting_prompt.setPlainText(
             conf["meeting_prompt"] or cfg.default_meeting_prompt()
         )
+        if self.teams_meetings is not None:
+            select_data(self.teams_meetings, conf["teams_meetings"])
+            self.teams_outlook.setChecked(conf["teams_outlook"])
 
     def entered(self):
         meeting_prompt = self.meeting_prompt.toPlainText().strip()
-        return {
+        entered = {
             "meeting_mic_target": self.meeting_mic.currentData() or "",
             "meeting_system_target": self.meeting_system.currentData() or "",
             "meeting_self_name": self.meeting_self_name.text().strip(),
@@ -202,6 +223,10 @@ class MeetingTab(Tab):
             "meeting_prompt": ("" if meeting_prompt == cfg.default_meeting_prompt()
                                else meeting_prompt),
         }
+        if self.teams_meetings is not None:
+            entered["teams_meetings"] = self.teams_meetings.currentData()
+            entered["teams_outlook"] = self.teams_outlook.isChecked()
+        return entered
 
     def follow_cleaner(self, provider, label, model):
         """The minutes follow the cleanup provider: on OpenRouter they run
