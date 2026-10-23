@@ -117,10 +117,10 @@ class TeamsTracker:
     microphone have both been gone for END_GRACE.
 
     When the windows cannot be read for FALLBACK_AFTER, or Teams holds the
-    microphone that long with no join screen or call on show, the rest of
-    the meeting is followed by the microphone alone: always asked about,
-    never started unasked, over once the microphone has been free for
-    FALLBACK_END_GRACE, its mute unknown.
+    microphone that long with no join screen or call on show, the meeting
+    is followed by the microphone alone until one can be read again: always
+    asked about, never started unasked, over once the microphone has been
+    free for FALLBACK_END_GRACE, its mute unknown.
 
     The meeting - everything from Teams taking the microphone - is over
     when the microphone has been free for FALLBACK_END_GRACE with no join
@@ -168,6 +168,8 @@ class TeamsTracker:
         if not self.fallback and (_held(self.uia_bad_since, now, FALLBACK_AFTER)
                                   or _held(self.mic_busy_since, now, FALLBACK_AFTER)):
             out += self._fall_back(obs.recording_elsewhere)
+        elif self.fallback and any(_is_meeting(w) for w in windows or ()):
+            out += self._read_again(windows)
         if obs.recording_elsewhere:
             out += self._leave_to_the_other_recording(windows)
         if self.fallback:
@@ -258,14 +260,38 @@ class TeamsTracker:
                 self._record(w.hwnd).seen_prejoin = True
 
     def _fall_back(self, elsewhere):
-        """From here to the end of the meeting only the microphone counts.
-        A question about a window goes: the fallback asks its own."""
+        """Only the microphone counts until a window shows a meeting again.
+        A question about a window goes - the fallback asks its own - and
+        that window is asked about again once it can be read."""
         self.fallback = True
+        if self.question is not None:
+            self._record(self.question).asked = False
         out = self._drop_question()
         if not self.limited_told and not elsewhere:
             self.limited_told = True
             out.append(("limited",))
         return out
+
+    def _read_again(self, windows):
+        """A join screen or a call can be read again: back to following the
+        windows, and with them the mute and the window a recording belongs
+        to. A recording the fallback started itself goes to the one call on
+        show; until there is exactly one, the microphone still decides."""
+        if self.recording_hwnd == _NO_WINDOW:
+            calls = [w for w in windows if w.in_call]
+            if len(calls) != 1:
+                return []
+            self.recording_hwnd = calls[0].hwnd
+        fallback = self._windows.pop(_NO_WINDOW, None)
+        if fallback is not None and fallback.declined:
+            # Turned down, or its recording stopped by hand, as a meeting
+            # nobody could name: the call on show now is that meeting. A
+            # join screen is a meeting still to come, and is asked about.
+            for w in windows:
+                if w.in_call:
+                    self._record(w.hwnd).declined = True
+        self.fallback = False
+        return self._drop_question()
 
     def _leave_to_the_other_recording(self, windows):
         """A meeting somebody else is recording is theirs: nothing is asked
@@ -357,6 +383,9 @@ class TeamsTracker:
         return out + self._tell_mute(muted)
 
     def _stop(self):
+        # Joined again from the same window, it is asked about again: the
+        # answer was for the part that has ended.
+        self._record(self.recording_hwnd).asked = False
         self.recording_hwnd = None
         self.call_gone_since = None
         return [("stop",)]
