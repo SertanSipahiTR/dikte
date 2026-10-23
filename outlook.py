@@ -1,0 +1,120 @@
+"""The Teams meeting that is on now, named from the classic Outlook calendar.
+
+A recording that starts in a Teams meeting is better titled by the meeting's
+subject than by a timestamp, and its invitees are the likeliest speakers.
+The calendar knows both. pick_meeting() chooses the entry from plain data and
+runs anywhere; calendar_items() reads the entries and is Windows' alone.
+
+Outlook is only ever joined, never started: a Dikte that launched a mail
+client for a recording would be a surprise. Not running, or not answering,
+means no entries, and the recording carries on without a name.
+
+Times are naive local time on both sides: that is what Outlook's COM
+interface hands back, and what the caller's datetime.now() is.
+"""
+
+import sys
+from datetime import datetime, timedelta
+
+# A meeting is joined a little before it is due, so an entry counts from
+# this long before its start.
+EARLY = timedelta(minutes=15)
+
+# What the caller allows a reading before it goes on without one.
+OUTLOOK_TIMEOUT = 3.0
+
+_TEAMS_LINKS = ("teams.microsoft.com/l/meetup-join", "teams.microsoft.com/meet/")
+_CALENDAR = 9   # olFolderCalendar
+
+
+def pick_meeting(items, window_title, now):
+    """The entry for the Teams meeting on at `now`, or None.
+
+    An entry is on from EARLY before its start until its end, is not an
+    all-day one, and is a Teams meeting. When several are, the window's title
+    decides: the one whose subject it contains. Where it cannot single one
+    out, none is chosen, since a wrong name is worse than none.
+    """
+    candidates = [i for i in items
+                  if i["teams"] and not i["all_day"]
+                  and i["start"] - EARLY <= now <= i["end"]]
+    if len(candidates) <= 1:
+        return candidates[0] if candidates else None
+    title = window_title.casefold()
+    named = [i for i in candidates if i["subject"].casefold() in title]
+    return named[0] if len(named) == 1 else None
+
+
+def current_meeting(window_title, now):
+    """The meeting on now as {"subject", "participants"} (one name a line),
+    or None. Blocks on Outlook: call it from a worker thread."""
+    found = pick_meeting(calendar_items(now), window_title, now)
+    if found is None:
+        return None
+    return {"subject": found["subject"],
+            "participants": "\n".join(found["participants"])}
+
+
+def calendar_items(now):
+    """The calendar entries around `now` as plain dicts (start, end, all_day,
+    teams, subject, participants), or [] when Outlook is not running, cannot
+    be read, or this is not Windows.
+
+    Meant for a worker thread: it joins COM for the thread and imports
+    comtypes there, so that neither lands on the GUI thread, where comtypes
+    would take the apartment Qt's clipboard needs. Everything COM made is
+    gone from the result, which holds only strings, numbers and datetimes.
+    """
+    if sys.platform != "win32":
+        return []
+    import teams
+    try:
+        with teams._com():
+            import comtypes.client
+            app = comtypes.client.GetActiveObject("Outlook.Application")
+            return _read_calendar(app, now)
+    except Exception:
+        # Not running (OSError), a mailbox that is busy or locked, a policy
+        # that refuses: all the same to the caller.
+        return []
+
+
+def _read_calendar(app, now):
+    items = app.GetNamespace("MAPI").GetDefaultFolder(_CALENDAR).Items
+    items.IncludeRecurrences = True
+    items.Sort("[Start]")
+    # Outlook parses the filter in the US format whatever the locale.
+    day = "%m/%d/%Y %I:%M %p"
+    found = items.Restrict("[Start] >= '{}' AND [Start] < '{}'".format(
+        (now - timedelta(days=1)).strftime(day), (now + timedelta(days=1)).strftime(day)))
+    result = []
+    # Walked with GetFirst/GetNext: with recurrences included the collection
+    # reports a count of 2**31 - 1 and cannot be indexed or iterated.
+    appointment = found.GetFirst()
+    while appointment is not None and len(result) < 200:
+        location = (appointment.Location or "").casefold()
+        link = location + "\n" + (appointment.Body or "").casefold()
+        result.append({
+            "start": _local(appointment.Start),
+            "end": _local(appointment.End),
+            "all_day": bool(appointment.AllDayEvent),
+            "teams": "teams" in location
+                     or any(known in link for known in _TEAMS_LINKS),
+            "subject": appointment.Subject or "",
+            "participants": _names(appointment.Recipients),
+        })
+        appointment = found.GetNext()
+    return result
+
+
+def _local(value):
+    """A COM date as naive local time. comtypes hands back a datetime or,
+    for a date it cannot convert, the OLE number of days since 1899-12-30."""
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=None)
+    return datetime(1899, 12, 30) + timedelta(days=value)
+
+
+def _names(recipients):
+    # Indexed from 1, as Outlook does; iterating a COM collection fails here.
+    return [recipients.Item(n).Name for n in range(1, recipients.Count + 1)]
