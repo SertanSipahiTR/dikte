@@ -1085,6 +1085,50 @@ class Pipeline(DikteTest):
         self.run_pipeline(minutes="We agreed to ship.")
         self.assertEqual(cfg.read_meetings()[0]["title"], "Meeting")
 
+    def test_the_calendar_subject_outranks_the_models_heading(self):
+        entry = dict(cfg.read_meetings()[0], subject="Bütçe toplantısı")
+        done, failures = self.run_pipeline(
+            entry=entry, minutes="# Model başlığı\n\nAgreed.")
+        self.assertEqual(failures, [])
+        self.assertEqual(done[0], (self.base, "Bütçe toplantısı"))
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Bütçe toplantısı\n"))
+        self.assertEqual(cfg.read_meetings()[0]["title"], "Bütçe toplantısı")
+
+    def test_without_a_subject_the_models_heading_stays(self):
+        done, _ = self.run_pipeline(minutes="# Model başlığı\n\nAgreed.")
+        self.assertEqual(done[0], (self.base, "Model başlığı"))
+        self.assertTrue(self.doc.read_text(encoding="utf-8")
+                        .startswith("# Model başlığı\n"))
+
+    def test_the_rows_participants_reach_the_transcription_and_the_minutes(self):
+        self.conf["meeting_participants"] = "Zeynep Arslan"
+        entry = dict(cfg.read_meetings()[0],
+                     participants="Ayşe Yılmaz\nMehmet Kaya")
+        worker = meeting.MeetingPipeline(self.conf)
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]) as transcribe, \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nAgreed.") as clean:
+            worker._work(entry)
+        hints = [call.kwargs["prompt"] for call in transcribe.call_args_list]
+        self.assertTrue(hints)
+        # The last cleanup call is the minutes; the one before it is the
+        # transcript's own cleanup, which names nobody.
+        minutes_prompt = clean.call_args_list[-1].args[3]
+        for text in hints + [minutes_prompt]:
+            for name in ("Ayşe Yılmaz", "Mehmet Kaya", "Zeynep Arslan"):
+                self.assertIn(name, text)
+
+    def test_an_unknown_mute_state_is_noted_in_the_document(self):
+        entry = dict(cfg.read_meetings()[0], mute_unknown=True)
+        self.run_pipeline(entry=entry)
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertIn("> **", text)
+        self.assertIn("Teams mute state could not be read. "
+                      "The microphone channel includes the moments you were muted.",
+                      text)
+
     def write_document(self):
         """The lowest level of the chain: the .md landing on disk."""
         meeting.MeetingPipeline(self.config())._write(

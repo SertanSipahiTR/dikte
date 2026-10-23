@@ -642,6 +642,11 @@ class Participants(DikteTest):
         conf = self.config(meeting_participants="Ayşe,,  ,\nMehmet")
         self.assertEqual(conf.participants(), "Ayşe\nMehmet")
 
+    def test_participants_from_a_row_are_merged_without_repeats(self):
+        conf = self.config(meeting_participants="Ayşe Yılmaz")
+        self.assertEqual(conf.participants("ayşe yılmaz\nMehmet Kaya"),
+                         "Ayşe Yılmaz\nMehmet Kaya")
+
 
 class MeetingSettings(DikteTest):
     def test_the_hint_carries_the_glossary_and_the_names(self):

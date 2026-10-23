@@ -966,31 +966,36 @@ class Config:
 
     # ---- meetings --------------------------------------------------------
 
-    def participants(self):
-        """The names in the meeting, one per line, ready to paste into a prompt."""
+    def participants(self, extra=""):
+        """The names in the meeting, one per line, ready to paste into a prompt.
+
+        `extra` is a row's own list (the calendar invite's), merged in after
+        the ones in the settings.
+        """
         names = [self["meeting_self_name"].strip(), self["meeting_other_name"].strip()]
         listed = self["meeting_participants"].strip()
-        extra = [line.strip() for line in listed.replace(",", "\n").splitlines()]
+        listed = [line.strip() for line in listed.replace(",", "\n").splitlines()]
+        invited = [line.strip() for line in extra.splitlines()]
         seen, out = set(), []
-        for name in names + extra:
+        for name in names + listed + invited:
             if name and name.lower() not in seen:
                 seen.add(name.lower())
                 out.append(name)
         return "\n".join(out)
 
-    def meeting_prompt(self):
+    def meeting_prompt(self, extra=""):
         prompt = self["meeting_prompt"].strip() or default_meeting_prompt()
-        people = self.participants()
+        people = self.participants(extra)
         if people:
             rule = (PARTICIPANTS_RULE_TR if i18n.language() == "tr"
                     else PARTICIPANTS_RULE_EN)
             prompt += rule.format(participants=people)
         return prompt
 
-    def meeting_hint(self):
+    def meeting_hint(self, extra=""):
         """The transcription hint: the dictation glossary plus the names."""
         return "\n".join(x for x in (self["transcribe_prompt"].strip(),
-                                     self.participants()) if x)
+                                     self.participants(extra)) if x)
 
     def speaker_names(self):
         """(mine, theirs), falling back to the interface language's defaults."""

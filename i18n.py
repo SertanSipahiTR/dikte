@@ -935,6 +935,10 @@ TR = {
     "captured audio.":
         "Sesin bir bölümü eksik. Döküm ve tutanak yalnızca kaydedilen "
         "sesi kapsıyor.",
+    "Teams mute state could not be read. The microphone channel includes "
+    "the moments you were muted.":
+        "Teams mute durumu okunamadı. Mikrofon kanalı mute olduğunuz "
+        "anları da içeriyor.",
     "Recording stopped: {error}": "Kayıt durdu: {error}",
     "unknown time": "bilinmeyen zaman",
     "end of recording": "kayıt sonu",
