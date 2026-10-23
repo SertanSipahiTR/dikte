@@ -556,7 +556,9 @@ def read_windows():
     afresh on every read, since Teams may have restarted since the last. A
     minimised window is visible to Windows, and listed: Teams minimises a
     meeting's window while its screen is shared, and the meeting goes on in
-    it. Each window is read with a single search for the three buttons.
+    it. Each window is read with a single search for the three buttons -
+    but a meeting's compact view, which is listed as part of its meeting,
+    with nothing on it, and not searched (_read_folding_views).
 
     A search walks the window's whole tree on Teams' side, a tenth of a
     second and more (measured on this machine; asking one button its name
@@ -748,7 +750,7 @@ class _WindowReader:
             # Closed: Windows may hand its handle to another window.
             del self._in_call[hwnd]
         try:
-            return True, tuple(self._window(hwnd, title) for hwnd, title in shown)
+            return True, _read_folding_views(shown, self._window)
         except self._error:
             return False, ()
 
@@ -770,13 +772,40 @@ class _WindowReader:
         in_call = _HANGUP_BUTTON in buttons
         # Kept only beside the hang-up button: a window whose microphone
         # button is drawn a moment before it would never be searched again,
-        # and never be seen in its call. Teams' sharing windows carry the
-        # microphone button alone, and are searched every time.
+        # and never be seen in its call. The sharing bar carries the
+        # microphone button alone, and is searched every time.
         if mic is not None and in_call:
             self._in_call[hwnd] = mic
         return TeamsWindow(hwnd, title, prejoin=_JOIN_BUTTON in buttons,
                            in_call=in_call,
                            muted=None if mic is None else mute_from_name(mic.CurrentName))
+
+
+def _read_folding_views(shown, search):
+    """The windows `shown`, as (hwnd, title), each read by `search(hwnd,
+    title)` - all but a meeting's secondary views, which are listed with
+    nothing on them, and not searched.
+
+    Beside a meeting's own window, minimised, Teams opens a compact view of
+    the meeting titled after it ("Meeting compact view | code session |
+    Microsoft Teams" beside "code session | Microsoft Teams"), with a
+    hang-up and a microphone button of its own. Read as it is, it would be a
+    meeting of its own: a "busy" for every compact view Teams opens, and a
+    question or a recording tied to a window that closes as soon as the
+    meeting's own is shown again. Listed blank, it does not vanish from the
+    read, and the meeting is followed through its own window, listed beside
+    it. A view is a window whose title ends with " | " and another listed
+    window's title - titles rather than words, so that the rule holds in
+    any language Teams speaks. A title of one part ("Microsoft Teams",
+    which a window carries before Teams names it) makes no window a view of
+    it: every Teams title ends in it.
+    """
+    titles = [title for _, title in shown]
+    views = {title for title in titles
+             if any(" | " in other and title.endswith(" | " + other) for other in titles)}
+    return tuple(TeamsWindow(hwnd, title, prejoin=False, in_call=False, muted=None)
+                 if title in views else search(hwnd, title)
+                 for hwnd, title in shown)
 
 
 def _read_endpoints(endpoint):

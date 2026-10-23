@@ -482,6 +482,37 @@ class ReadingTheButtons(unittest.TestCase):
                 self.assertIsNone(teams.mute_from_name(name))
 
 
+class ReadingTheWindows(unittest.TestCase):
+    """Teams shows one meeting in more than one window: beside the meeting's
+    own, a compact view titled after it, with hang-up and microphone
+    buttons of its own. The reader lists such a view, so that nothing
+    vanishes from a read, but as part of the meeting rather than one more."""
+
+    def test_a_meetings_other_views_are_read_as_part_of_it(self):
+        meeting = w(hwnd=1, in_call=True, muted=True)
+        compact = w(hwnd=2, title="Meeting compact view | " + TITLE, in_call=True, muted=True)
+        bar = w(hwnd=3, title="Sharing control bar | " + TITLE, in_call=True, muted=False)
+        main = w(hwnd=5, title="Calendar | Microsoft Teams")
+        call = w(hwnd=6, title=CALL_TITLE, in_call=True, muted=False)
+        # A window before Teams names it: every Teams title ends in this
+        # one, and none is taken for a view of it.
+        unnamed = w(hwnd=7, title="Microsoft Teams")
+        shown = {window.hwnd: window for window in (compact, meeting, bar, main, call, unnamed)}
+        searched = []
+
+        def search(hwnd, title):
+            searched.append(hwnd)
+            return shown[hwnd]
+
+        windows = teams._read_folding_views(
+            [(window.hwnd, window.title) for window in shown.values()], search)
+        self.assertEqual(windows, (w(hwnd=2, title=compact.title), meeting,
+                                   w(hwnd=3, title=bar.title), main, call, unnamed))
+        # A view is not searched at all: a search costs Teams a walk over
+        # the window's whole tree.
+        self.assertEqual(searched, [1, 5, 6, 7])
+
+
 class OnThisMachine(unittest.TestCase):
     """The readers against the machine the suite runs on, with Teams open on
     it or not: they answer in the shapes the rules take, and never fail."""
