@@ -549,6 +549,141 @@ class OnThisMachine(unittest.TestCase):
         self.assertEqual(teams.default_endpoints(), ("", ""))
 
 
+class Gone(Exception):
+    """What UI Automation raises for an element, or a window, no longer
+    there (a COMError on Windows; the reader is told which class)."""
+
+
+class FakeElement:
+    def __init__(self, automation_id, name=""):
+        self.automation_id, self.name, self.gone = automation_id, name, False
+
+    @property
+    def CurrentAutomationId(self):
+        if self.gone:
+            raise Gone()
+        return self.automation_id
+
+    @property
+    def CurrentName(self):
+        if self.gone:
+            raise Gone()
+        return self.name
+
+
+class FakeFound:
+    def __init__(self, elements):
+        self.elements = elements
+
+    @property
+    def Length(self):
+        return len(self.elements)
+
+    def GetElement(self, index):
+        return self.elements[index]
+
+
+class FakeUia:
+    """UI Automation over windows the test draws: hwnd -> the elements a
+    search of it finds, or Gone for a window that cannot be read."""
+
+    def __init__(self):
+        self.windows, self.searched = {}, []
+
+    def ElementFromHandle(self, hwnd):
+        uia = self
+
+        class Root:
+            def FindAll(self, scope, condition):
+                uia.searched.append(hwnd)
+                if uia.windows[hwnd] is Gone:
+                    raise Gone()
+                return FakeFound(uia.windows[hwnd])
+
+        return Root()
+
+
+class KeepingTheMicrophoneButton(unittest.TestCase):
+    """A window found in a call keeps its microphone button, and is read
+    off that one button while Teams holds the microphone; without the
+    microphone every window is searched, so that the end of a call is seen
+    in the window itself whatever becomes of a button kept from it."""
+
+    def reader(self):
+        uia = FakeUia()
+        return teams._WindowReader(uia, "the three buttons", "descendants", Gone), uia
+
+    def in_call(self, uia, hwnd=1, name="Mute mic"):
+        mic = FakeElement("microphone-button", name)
+        uia.windows[hwnd] = [FakeElement("hangup-button", "Leave"), mic]
+        return mic
+
+    def test_a_call_is_read_off_its_kept_button_while_teams_holds_the_microphone(self):
+        reader, uia = self.reader()
+        mic = self.in_call(uia)
+        shown = [(1, TITLE)]
+        self.assertEqual(reader.read(shown, True), (True, (w(in_call=True, muted=False),)))
+        mic.name = "Unmute mic"
+        self.assertEqual(reader.read(shown, True), (True, (w(in_call=True, muted=True),)))
+        self.assertEqual(uia.searched, [1])
+
+    def test_without_the_microphone_a_window_is_searched_and_its_call_seen_to_end(self):
+        reader, uia = self.reader()
+        mic = self.in_call(uia)
+        shown = [(1, TITLE)]
+        reader.read(shown, True)
+        # The call is over and its buttons gone from the window, though the
+        # button kept from it still answers.
+        uia.windows[1] = []
+        self.assertEqual(mic.CurrentName, "Mute mic")
+        self.assertEqual(reader.read(shown, False), (True, (w(),)))
+        self.assertEqual(uia.searched, [1, 1])
+        # Nor is it trusted once Teams takes the microphone again.
+        self.assertEqual(reader.read(shown, True), (True, (w(),)))
+        self.assertEqual(uia.searched, [1, 1, 1])
+
+    def test_a_kept_button_that_stops_answering_is_searched_for_again(self):
+        reader, uia = self.reader()
+        old = self.in_call(uia)
+        shown = [(1, TITLE)]
+        reader.read(shown, True)
+        old.gone = True
+        self.in_call(uia, name="Unmute mic")   # Teams drew it anew
+        self.assertEqual(reader.read(shown, True), (True, (w(in_call=True, muted=True),)))
+        self.assertEqual(uia.searched, [1, 1])
+        # And the new one is kept.
+        self.assertEqual(reader.read(shown, True), (True, (w(in_call=True, muted=True),)))
+        self.assertEqual(uia.searched, [1, 1])
+
+    def test_a_window_that_cannot_be_read_fails_the_read_and_loses_its_button(self):
+        reader, uia = self.reader()
+        old = self.in_call(uia)
+        self.in_call(uia, hwnd=2)
+        shown = [(1, TITLE), (2, TITLE)]
+        reader.read(shown, True)
+        old.gone = True
+        uia.windows[1] = Gone
+        self.assertEqual(reader.read(shown, True), (False, ()))
+        # Read again, window 1 is searched rather than answered for, and
+        # window 2 still answers off its own button.
+        self.in_call(uia)
+        self.assertEqual(reader.read(shown, True)[0], True)
+        self.assertEqual(uia.searched, [1, 2, 1, 1])
+
+    def test_a_closed_window_takes_its_kept_button_with_it(self):
+        reader, uia = self.reader()
+        self.in_call(uia)
+        uia.windows[5] = []
+        reader.read([(1, TITLE)], True)
+        reader.read([(5, MAIN.title)], True)     # window 1 has closed
+        # Windows hands its handle to a new window: that one is searched,
+        # not answered for by the closed window's button.
+        uia.windows[1] = []
+        self.assertEqual(reader.read([(1, "Chat | Microsoft Teams")], True),
+                         (True, (w(title="Chat | Microsoft Teams"),)))
+        self.assertEqual(uia.searched, [1, 5, 1])
+
+
 class Watching(unittest.TestCase):
     """The watcher reads on a thread of its own; here each read is made by
     hand (_poll), from readers that answer what the test says, and no
@@ -563,6 +698,8 @@ class Watching(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         watcher = teams.TeamsWatcher(mode)
+        # The run a reading thread would have; there is no thread.
+        watcher._run = teams._Run()
         heard = []
         watcher.asked.connect(lambda kind, title: heard.append(("asked", kind, title)))
         watcher.withdrawn.connect(lambda: heard.append(("withdrawn",)))
@@ -574,15 +711,19 @@ class Watching(unittest.TestCase):
         watcher.busy.connect(lambda title: heard.append(("busy", title)))
         return watcher, heard
 
+    def poll(self, watcher):
+        """One reading by hand; whether the thread would read again soon."""
+        return watcher._poll(watcher._run)
+
     def test_the_watcher_turns_observations_into_signals(self):
         muted = w(in_call=True, muted=True)
         watcher, heard = self.watcher("ask", reads=[
             (True, (PREJOIN,)), (True, (IN_MEETING,)), (True, (muted,)), (True, (MAIN,))])
-        watcher._poll()
+        self.poll(watcher)
         watcher.answer(True)
-        watcher._poll()
-        watcher._poll()
-        watcher._poll()
+        self.poll(watcher)
+        self.poll(watcher)
+        self.poll(watcher)
         self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE),
                                  ("start_requested", "meeting", TITLE, True),
                                  ("mute_changed", False),
@@ -598,32 +739,77 @@ class Watching(unittest.TestCase):
                                       reads=[(True, (MAIN,)), (True, (MAIN,))])
         # Nothing holds the microphone and nothing is followed: no window is
         # read, and the thread waits for the microphone record to change.
-        self.assertFalse(watcher._poll())
+        self.assertFalse(self.poll(watcher))
         self.assertEqual(teams.read_windows.call_count, 0)
         teams.mic_in_use.return_value = True
-        self.assertTrue(watcher._poll())
+        self.assertTrue(self.poll(watcher))
         self.assertEqual(teams.read_windows.call_count, 1)
         # Let go: read once more, since the rules wanted the windows as of
         # the last reading; then, with nothing asked or recorded, left
         # alone, while reads go on until the rules let the meeting go.
         teams.mic_in_use.return_value = False
-        self.assertTrue(watcher._poll())
-        self.assertTrue(watcher._poll())
+        self.assertTrue(self.poll(watcher))
+        self.assertTrue(self.poll(watcher))
         self.assertEqual(teams.read_windows.call_count, 2)
         self.assertEqual(heard, [])
 
+    def test_a_reading_not_yet_handled_leaves_no_window_unread(self):
+        """Readings cross to the GUI thread in a queue, and what the rules
+        want is known only once the last one has been handled. A reading
+        made before then - Teams letting go of the microphone during a read
+        of its windows wakes the thread at once - reads the windows rather
+        than say none are there, which would take the question back (found
+        in review)."""
+        watcher, heard = self.watcher("ask", reads=[(True, (PREJOIN,))] * 2)
+        held = []
+        watcher._reading.disconnect(watcher._observe)
+        watcher._reading.connect(lambda *reading: held.append(reading))
+        self.assertTrue(self.poll(watcher))        # the join screen, not handled yet
+        teams.mic_in_use.return_value = False      # let go for a moment
+        self.assertTrue(self.poll(watcher))
+        self.assertEqual(teams.read_windows.call_count, 2)
+        for reading in held:
+            watcher._observe(*reading)
+        self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE)])
+        # Handled: the question on the card wants the windows read still.
+        self.assertTrue(watcher._wants_uia)
+
     def test_switching_off_takes_back_the_question_and_leaves_the_recording_alone(self):
         watcher, heard = self.watcher("ask", reads=[(True, (PREJOIN,))])
-        watcher._poll()
+        self.poll(watcher)
         watcher.set_mode("off")
         self.assertEqual(watcher.mode, "off")
         self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE), ("withdrawn",)])
         watcher, heard = self.watcher("auto", reads=[(True, (PREJOIN,)), (True, (IN_MEETING,))])
-        watcher._poll()
-        watcher._poll()
+        self.poll(watcher)
+        self.poll(watcher)
         watcher.set_mode("off")
         self.assertEqual(heard, [("start_requested", "meeting", TITLE, False),
                                  ("mute_changed", False)])
+
+    def test_switching_off_does_not_wait_for_the_reading_thread_and_shutting_down_does(self):
+        """The GUI thread never waits on a read of Teams; the application's
+        exit does, so that the thread lets go of COM first."""
+        watcher, heard = self.watcher("ask")
+        switched_off = watcher._run
+        switched_off.thread = mock.Mock()
+        watcher.set_mode("off")
+        self.assertTrue(switched_off.stopping)
+        switched_off.thread.join.assert_not_called()
+        # A reading still on its way from the stopped thread is dropped.
+        watcher._observe(switched_off, 1, True, True, (PREJOIN,), 0.0)
+        self.assertEqual(heard, [])
+        # Switched on again and the application exits: it waits for both
+        # threads, the one switched off a moment ago as well.
+        watcher.set_mode("ask")
+        reading = watcher._run = teams._Run()
+        reading.thread = mock.Mock()
+        watcher.shutdown()
+        self.assertTrue(reading.stopping)
+        for run in (switched_off, reading):
+            run.thread.join.assert_called_once()
+            (timeout,), _ = run.thread.join.call_args
+            self.assertLessEqual(timeout, teams._STOP_WAIT)
 
 
 if __name__ == "__main__":

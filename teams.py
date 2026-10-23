@@ -549,7 +549,7 @@ def mute_from_name(name):
     return None
 
 
-def read_windows():
+def read_windows(teams_has_mic=False):
     """Teams' windows, with the buttons found on them: (uia_ok, windows).
 
     The windows are Teams' visible top-level TeamsWebView windows, found
@@ -563,10 +563,14 @@ def read_windows():
     A search walks the window's whole tree on Teams' side, a tenth of a
     second and more (measured on this machine; asking one button its name
     takes half a millisecond), so a window found in a call keeps its
-    microphone button, and later reads only ask that button its name.
-    While it answers, the window is still in its call: the button comes and
-    goes with the hang-up button. Once it stops answering - the call is
-    over, or Teams has drawn it anew - the window is searched again.
+    microphone button. While Teams holds the microphone - the caller has
+    just read it, `teams_has_mic` - later reads only ask that button its
+    name, and the window is taken to be still in its call: Teams holds the
+    microphone through a call, and the rules end none while it does. Once
+    the button stops answering - Teams has drawn it anew - the window is
+    searched again. Without the microphone every window is searched, so
+    that a call's end is seen in the window itself, whatever becomes of a
+    button kept from it.
 
     A read that fails on any one window fails as a whole, (False, ()):
     the rules take a window missing from a read that worked to be closed.
@@ -577,7 +581,7 @@ def read_windows():
         return False, ()
     with _com() as joined_here:
         try:
-            return _read_windows()
+            return _read_windows(teams_has_mic)
         finally:
             if joined_here:
                 # COM leaves this thread with the block, and what was made
@@ -658,15 +662,15 @@ def _import_comtypes(apartment):
             del sys.coinit_flags
 
 
-def _read_windows():
+def _read_windows(teams_has_mic):
     reader = getattr(_local, "windows", None)
     if reader is None:
         try:
-            reader = _local.windows = _WindowReader()
+            reader = _local.windows = _WindowReader.start()
         except Exception as exc:
             _say_once(f"UI Automation could not be started ({exc!r})")
             return False, ()
-    return reader.read(_teams_windows())
+    return reader.read(_teams_windows(), teams_has_mic)
 
 
 def _teams_windows():
@@ -725,43 +729,54 @@ def _program(pid):
 class _WindowReader:
     """UI Automation as one thread reads Teams' windows with it: one
     search for the three buttons, and the microphone buttons of the windows
-    found in a call, by window (read_windows says why)."""
+    found in a call, by window (read_windows says why).
 
-    def __init__(self):
+    `uia` is an IUIAutomation, `buttons` the condition that finds the three
+    buttons, `descendants` the scope searched, and `error` what UI
+    Automation raises (comtypes' COMError); start() makes them.
+    """
+
+    def __init__(self, uia, buttons, descendants, error):
+        self._uia, self._buttons = uia, buttons
+        self._descendants, self._error = descendants, error
+        self._in_call = {}   # hwnd -> its microphone button
+
+    @classmethod
+    def start(cls):
+        """UI Automation, started on this thread."""
         import comtypes.client
 
         comtypes.client.GetModule("UIAutomationCore.dll")
-        from comtypes.gen import UIAutomationClient as uia
+        from comtypes.gen import UIAutomationClient as lib
 
-        self._error = comtypes.COMError
-        self._uia = comtypes.client.CreateObject(uia.CUIAutomation,
-                                                 interface=uia.IUIAutomation)
-        join, hangup, mic = (
-            self._uia.CreatePropertyCondition(uia.UIA_AutomationIdPropertyId, button)
-            for button in (_JOIN_BUTTON, _HANGUP_BUTTON, _MIC_BUTTON))
-        self._buttons = self._uia.CreateOrCondition(
-            self._uia.CreateOrCondition(join, hangup), mic)
-        self._descendants = uia.TreeScope_Descendants
-        self._in_call = {}   # hwnd -> its microphone button
+        uia = comtypes.client.CreateObject(lib.CUIAutomation, interface=lib.IUIAutomation)
+        join, hangup, mic = (uia.CreatePropertyCondition(lib.UIA_AutomationIdPropertyId, button)
+                             for button in (_JOIN_BUTTON, _HANGUP_BUTTON, _MIC_BUTTON))
+        return cls(uia, uia.CreateOrCondition(uia.CreateOrCondition(join, hangup), mic),
+                   lib.TreeScope_Descendants, comtypes.COMError)
 
-    def read(self, shown):
+    def read(self, shown, teams_has_mic):
         """(uia_ok, windows) for the windows `shown`, as (hwnd, title)."""
         for hwnd in self._in_call.keys() - {hwnd for hwnd, _ in shown}:
             # Closed: Windows may hand its handle to another window.
             del self._in_call[hwnd]
         try:
-            return True, _read_folding_views(shown, self._window)
+            return True, _read_folding_views(
+                shown, functools.partial(self._window, teams_has_mic=teams_has_mic))
         except self._error:
             return False, ()
 
-    def _window(self, hwnd, title):
-        button = self._in_call.get(hwnd)
-        if button is not None:
+    def _window(self, hwnd, title, teams_has_mic):
+        # Taken out, and put back only by a read of the window that works.
+        button = self._in_call.pop(hwnd, None)
+        if button is not None and teams_has_mic:
             try:
-                return TeamsWindow(hwnd, title, prejoin=False, in_call=True,
-                                   muted=mute_from_name(button.CurrentName))
+                muted = mute_from_name(button.CurrentName)
             except self._error:
-                del self._in_call[hwnd]
+                pass   # drawn anew, or gone: searched for below
+            else:
+                self._in_call[hwnd] = button
+                return TeamsWindow(hwnd, title, prejoin=False, in_call=True, muted=muted)
         found = self._uia.ElementFromHandle(hwnd).FindAll(self._descendants,
                                                           self._buttons)
         buttons = {}
@@ -770,6 +785,7 @@ class _WindowReader:
             buttons.setdefault(element.CurrentAutomationId, element)
         mic = buttons.get(_MIC_BUTTON)
         in_call = _HANGUP_BUTTON in buttons
+        muted = None if mic is None else mute_from_name(mic.CurrentName)
         # Kept only beside the hang-up button: a window whose microphone
         # button is drawn a moment before it would never be searched again,
         # and never be seen in its call. The sharing bar carries the
@@ -777,8 +793,7 @@ class _WindowReader:
         if mic is not None and in_call:
             self._in_call[hwnd] = mic
         return TeamsWindow(hwnd, title, prejoin=_JOIN_BUTTON in buttons,
-                           in_call=in_call,
-                           muted=None if mic is None else mute_from_name(mic.CurrentName))
+                           in_call=in_call, muted=muted)
 
 
 def _read_folding_views(shown, search):
@@ -965,28 +980,30 @@ _SIGNALS = {"ask": "asked", "withdraw": "withdrawn", "start": "start_requested",
 
 
 class _Run:
-    """One run of the reading thread, and how the GUI thread stops or
-    wakes it: an event the thread waits on beside the microphone record."""
+    """One run of the reading thread, and how the GUI thread stops it: an
+    event the thread waits on beside the microphone record."""
 
-    def __init__(self):
+    def __init__(self, wake_event=None):
         self.stopping = False
         self.thread = None
+        # Readings made by the thread, and handled on the GUI thread, by
+        # number: what the tracker wants is known as of the last handled.
+        self.emitted = 0
+        self.handled = 0
         self._lock = threading.Lock()
-        self.wake_event = _kernel32.CreateEventW(None, False, False, None)
+        self.wake_event = wake_event
 
-    def wake(self):
+    def stop(self):
+        self.stopping = True
         with self._lock:
             if self.wake_event:
                 _kernel32.SetEvent(self.wake_event)
 
-    def stop(self):
-        self.stopping = True
-        self.wake()
-
     def close(self):
         """Let the event go: by the thread, as it ends."""
         with self._lock:
-            _kernel32.CloseHandle(self.wake_event)
+            if self.wake_event:
+                _kernel32.CloseHandle(self.wake_event)
             self.wake_event = None
 
 
@@ -1004,15 +1021,22 @@ class TeamsWatcher(QObject):
     wants them read (wants_uia); a reading that leaves them unread says
     they were read and nothing was on show (uia_ok, no windows), which is
     true then: nothing is asked or recorded, and no meeting holds the
-    microphone. Each reading crosses to this thread in a signal, and the
-    tracker runs here.
+    microphone. Each reading crosses to this thread in a signal, numbered,
+    and the tracker runs here. What the tracker wants is known on the
+    reading thread as of the last reading handled here; while one it sent
+    is still on its way, it reads the windows, and reads again in
+    POLL_SECONDS, whatever it last knew.
 
     The thread runs only on Windows and only while the mode is not "off".
-    set_mode("off") stops it - the application does so as it shuts down -
-    takes back a question still on the card, and leaves a recording under
-    way alone: it is stopped by hand. Switched on again, the watcher starts
-    afresh, and knows nothing of a recording it started before:
-    set_recording_elsewhere(True) tells it of one still running.
+    set_mode("off") tells it to stop and does not wait for it - the GUI
+    thread never waits on a read of Teams - takes back a question still on
+    the card, and leaves a recording under way alone: it is stopped by
+    hand. A reading still on its way from a stopped thread is dropped.
+    Switched on again, the watcher starts afresh, and knows nothing of a
+    recording it started before: set_recording_elsewhere(True) tells it of
+    one still running. shutdown(), for the application's exit, stops the
+    thread and waits for it, up to _STOP_WAIT, so that it lets go of COM
+    before the process does.
     """
 
     asked = pyqtSignal(str, str)                 # kind, title
@@ -1022,9 +1046,9 @@ class TeamsWatcher(QObject):
     mute_changed = pyqtSignal(object)            # True, False or None (not known)
     limited = pyqtSignal()
     busy = pyqtSignal(str)                       # the title not recorded
-    # A reading, from the reading thread: whether Teams holds the
-    # microphone, uia_ok, the windows, and when it was made.
-    _reading = pyqtSignal(bool, bool, object, float)
+    # A reading, from the reading thread: its run and number, whether Teams
+    # holds the microphone, uia_ok, the windows, and when it was made.
+    _reading = pyqtSignal(object, int, bool, bool, object, float)
 
     def __init__(self, mode="off", parent=None):
         super().__init__(parent)
@@ -1036,6 +1060,7 @@ class TeamsWatcher(QObject):
         self._wants_uia = False
         self._following = False
         self._run = None
+        self._stopped = []   # runs told to stop, perhaps still finishing a read
         self._reading.connect(self._observe)
         self._start_reading()
 
@@ -1049,7 +1074,7 @@ class TeamsWatcher(QObject):
         if mode == self._tracker.mode:
             return
         if mode == "off":
-            self._stop_reading()
+            self._stop_reading()   # without waiting for it
             on_card = self._tracker.question is not None and not self._tracker.answered
             self._tracker.mode = "off"
             if on_card:
@@ -1076,10 +1101,23 @@ class TeamsWatcher(QObject):
         """Whether a meeting recording this did not start is under way."""
         self._elsewhere = bool(elsewhere)
 
+    def shutdown(self):
+        """Stop reading, and wait for the thread - and any switched off a
+        moment before, still finishing a read - up to _STOP_WAIT in all:
+        for the application's exit."""
+        self._stop_reading()
+        deadline = time.monotonic() + _STOP_WAIT
+        for run in self._stopped:
+            run.thread.join(max(0.0, deadline - time.monotonic()))
+        self._stopped = []
+
     # ---- the GUI thread ----------------------------------------------------
 
-    @pyqtSlot(bool, bool, object, float)
-    def _observe(self, mic_in_use, uia_ok, windows, now):
+    @pyqtSlot(object, int, bool, bool, object, float)
+    def _observe(self, run, number, mic_in_use, uia_ok, windows, now):
+        if run is not self._run:
+            return
+        run.handled = number
         observation = Observation(mic_in_use=mic_in_use, uia_ok=uia_ok,
                                   windows=windows, recording_elsewhere=self._elsewhere)
         self._act(self._tracker.observe(observation, now))
@@ -1090,30 +1128,25 @@ class TeamsWatcher(QObject):
         self._pace()
 
     def _pace(self):
-        # tracker.watching: from Teams taking the microphone until the
-        # meeting is let go, which needs readings to come and tell it so.
-        following = self._tracker.watching
-        woken = following and not self._following
         self._wants_uia = self._tracker.wants_uia
-        self._following = following
-        if woken and self._run is not None:
-            # Taken up off a reading the thread made before this one was
-            # in: it may be waiting for the microphone.
-            self._run.wake()
+        # From Teams taking the microphone until the tracker lets the
+        # meeting go, which takes readings to come and tell it so.
+        self._following = self._tracker.watching
 
     def _start_reading(self):
         if sys.platform != "win32" or self._tracker.mode == "off":
             return
-        run = self._run = _Run()
+        run = self._run = _Run(_kernel32.CreateEventW(None, False, False, None))
         run.thread = threading.Thread(target=self._read_loop, args=(run,),
                                       name="teams-watcher", daemon=True)
         run.thread.start()
 
     def _stop_reading(self):
+        """Tell the thread to stop, without waiting for it."""
         run, self._run = self._run, None
         if run is not None:
             run.stop()
-            run.thread.join(_STOP_WAIT)
+            self._stopped = [old for old in self._stopped if old.thread.is_alive()] + [run]
 
     # ---- the reading thread ------------------------------------------------
 
@@ -1130,7 +1163,7 @@ class TeamsWatcher(QObject):
                         # is not missed.
                         armed = _watch(store, changed)
                     try:
-                        soon = self._poll()
+                        soon = self._poll(run)
                     except Exception:
                         _say_once(traceback.format_exc())
                         soon = True
@@ -1145,20 +1178,25 @@ class TeamsWatcher(QObject):
                 _local.__dict__.pop("windows", None)
                 run.close()
 
-    def _poll(self):
+    def _poll(self, run):
         """One reading, handed to the GUI thread. Answers whether to read
         again in POLL_SECONDS rather than wait for the microphone record."""
+        # A reading still on its way may change what the tracker wants:
+        # until it has been handled, the windows are read rather than said
+        # to be empty, and the thread does not go to sleep.
+        behind = run.handled < run.emitted
         mic = mic_in_use()
-        if mic or self._wants_uia:
+        if mic or self._wants_uia or behind:
             try:
-                uia_ok, windows = read_windows()
+                uia_ok, windows = read_windows(teams_has_mic=mic)
             except Exception:
                 _say_once(traceback.format_exc())
                 uia_ok, windows = False, ()
         else:
             uia_ok, windows = True, ()
-        self._reading.emit(mic, uia_ok, windows, time.monotonic())
-        return mic or self._following
+        run.emitted += 1
+        self._reading.emit(run, run.emitted, mic, uia_ok, windows, time.monotonic())
+        return mic or self._following or behind
 
 
 def _open_mic_store():
