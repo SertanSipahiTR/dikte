@@ -1129,6 +1129,16 @@ class Pipeline(DikteTest):
                       "The microphone channel includes the moments you were muted.",
                       text)
 
+    def test_the_mute_note_stays_beside_a_recording_gap(self):
+        issues = [{"channel": "system", "start": 0.5, "end": 1.0,
+                   "reason": "device changed"}]
+        entry = dict(cfg.read_meetings()[0], mute_unknown=True,
+                     recording_issues=issues)
+        self.run_pipeline(entry=entry)
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertIn("System audio: 00:00 - 00:01 (device changed)", text)
+        self.assertIn("Teams mute state could not be read.", text)
+
     def write_document(self):
         """The lowest level of the chain: the .md landing on disk."""
         meeting.MeetingPipeline(self.config())._write(

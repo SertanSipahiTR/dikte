@@ -579,6 +579,8 @@ def recording_notice(entry):
             lines.append(detail)
         if len(issues) > 5:
             lines.append(t("{count} more recording gaps.", count=len(issues) - 5))
+    if entry.get("mute_unknown"):
+        lines.append(mute)
     return "\n".join(lines)
 
 
