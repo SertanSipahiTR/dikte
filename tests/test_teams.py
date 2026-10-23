@@ -3,17 +3,23 @@
 TeamsTracker is handed what one poll saw - whether Teams holds the
 microphone, and its windows with the join, hang-up and microphone buttons
 on them - and answers with what the application should do: ask, start,
-mute, stop. No Qt, no Windows and no clock in here: time is the `now` each
-call is given, so a meeting of an hour is a handful of lines, and the
+mute, stop. No Qt, no Windows and no clock in the rules: time is the `now`
+each call is given, so a meeting of an hour is a handful of lines, and the
 measured awkwardness of the real signals (the microphone let go for a
 second while joining, one read of the buttons failing mid-meeting) is
 written down as rules rather than left to a live Teams.
+
+Below the rules: the readers, run once against this machine, whether Teams
+is open on it or not, and the watcher that carries their readings to the
+rules and the rules' answers out as signals, fed readings by hand.
 """
 
 import unittest
+from unittest import mock
 
 import teams
 from teams import END_GRACE, FALLBACK_AFTER, FALLBACK_END_GRACE
+from tests.support import linux_only, windows_only
 
 TITLE = "Weekly sync | Microsoft Teams"
 JOIN_TITLE = "Meeting join | Weekly sync | Microsoft Teams"
@@ -455,6 +461,138 @@ class Tracking(unittest.TestCase):
                          [("withdraw",), ("limited",), ("ask", "unknown", "")])
         self.assertEqual(tracker.observe(obs(IN_MEETING), 22.0),
                          [("withdraw",), ("ask", "meeting", TITLE)])
+
+
+class ReadingTheButtons(unittest.TestCase):
+    """The mute is read off the microphone button's name, which says what
+    pressing it would do."""
+
+    def test_unmute_mic_means_muted(self):
+        self.assertIs(teams.mute_from_name("Unmute mic (Ctrl+Shift+M)"), True)
+        self.assertIs(teams.mute_from_name("Unmute mic"), True)
+
+    def test_mute_mic_means_live(self):
+        self.assertIs(teams.mute_from_name("Mute mic"), False)
+        self.assertIs(teams.mute_from_name("Mute mic (Ctrl+Shift+M)"), False)
+
+    def test_an_unknown_button_name_is_an_unknown_mute(self):
+        # A Teams in another language, or with the button renamed.
+        for name in ("Mikrofonu aç", ""):
+            with self.subTest(name=name):
+                self.assertIsNone(teams.mute_from_name(name))
+
+
+class OnThisMachine(unittest.TestCase):
+    """The readers against the machine the suite runs on, with Teams open on
+    it or not: they answer in the shapes the rules take, and never fail."""
+
+    @windows_only
+    def test_the_microphone_record_can_be_read(self):
+        self.assertIsInstance(teams.mic_in_use(), bool)
+
+    @windows_only
+    def test_teams_windows_come_back_as_observations(self):
+        uia_ok, windows = teams.read_windows()
+        self.assertIsInstance(uia_ok, bool)
+        self.assertIsInstance(windows, tuple)
+        for window in windows:
+            with self.subTest(window=window):
+                self.assertIsInstance(window, teams.TeamsWindow)
+                self.assertGreater(window.hwnd, 0)
+
+    @windows_only
+    def test_endpoints_are_ids_or_empty(self):
+        for endpoints in (teams.teams_endpoints(), teams.default_endpoints()):
+            with self.subTest(endpoints=endpoints):
+                self.assertEqual(len(endpoints), 2)
+                for endpoint in endpoints:
+                    self.assertIsInstance(endpoint, str)
+                    if endpoint:
+                        self.assertTrue(endpoint.startswith("{"), endpoint)
+
+    @linux_only
+    def test_nothing_is_watched_on_linux(self):
+        self.assertFalse(teams.mic_in_use())
+        self.assertEqual(teams.read_windows(), (False, ()))
+        self.assertEqual(teams.teams_endpoints(), ("", ""))
+        self.assertEqual(teams.default_endpoints(), ("", ""))
+
+
+class Watching(unittest.TestCase):
+    """The watcher reads on a thread of its own; here each read is made by
+    hand (_poll), from readers that answer what the test says, and no
+    thread is started."""
+
+    def watcher(self, mode, mic=True, reads=()):
+        """A watcher in `mode` whose readers say `mic` and then each of
+        `reads` in turn, and the signals it sends, as they come."""
+        for patcher in (mock.patch.object(teams, "mic_in_use", return_value=mic),
+                        mock.patch.object(teams, "read_windows", side_effect=list(reads)),
+                        mock.patch.object(teams.TeamsWatcher, "_start_reading")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        watcher = teams.TeamsWatcher(mode)
+        heard = []
+        watcher.asked.connect(lambda kind, title: heard.append(("asked", kind, title)))
+        watcher.withdrawn.connect(lambda: heard.append(("withdrawn",)))
+        watcher.start_requested.connect(
+            lambda kind, title, asked: heard.append(("start_requested", kind, title, asked)))
+        watcher.stop_requested.connect(lambda: heard.append(("stop_requested",)))
+        watcher.mute_changed.connect(lambda muted: heard.append(("mute_changed", muted)))
+        watcher.limited.connect(lambda: heard.append(("limited",)))
+        watcher.busy.connect(lambda title: heard.append(("busy", title)))
+        return watcher, heard
+
+    def test_the_watcher_turns_observations_into_signals(self):
+        muted = w(in_call=True, muted=True)
+        watcher, heard = self.watcher("ask", reads=[
+            (True, (PREJOIN,)), (True, (IN_MEETING,)), (True, (muted,)), (True, (MAIN,))])
+        watcher._poll()
+        watcher.answer(True)
+        watcher._poll()
+        watcher._poll()
+        watcher._poll()
+        self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE),
+                                 ("start_requested", "meeting", TITLE, True),
+                                 ("mute_changed", False),
+                                 ("mute_changed", True),
+                                 ("stop_requested",)])
+        # A click that comes with no question open - on a card already
+        # taken back - is dropped.
+        watcher.answer(True)
+        self.assertEqual(len(heard), 5)
+
+    def test_teams_windows_are_read_only_while_a_meeting_may_be_under_way(self):
+        watcher, heard = self.watcher("ask", mic=False,
+                                      reads=[(True, (MAIN,)), (True, (MAIN,))])
+        # Nothing holds the microphone and nothing is followed: no window is
+        # read, and the thread waits for the microphone record to change.
+        self.assertFalse(watcher._poll())
+        self.assertEqual(teams.read_windows.call_count, 0)
+        teams.mic_in_use.return_value = True
+        self.assertTrue(watcher._poll())
+        self.assertEqual(teams.read_windows.call_count, 1)
+        # Let go: read once more, since the rules wanted the windows as of
+        # the last reading; then, with nothing asked or recorded, left
+        # alone, while reads go on until the rules let the meeting go.
+        teams.mic_in_use.return_value = False
+        self.assertTrue(watcher._poll())
+        self.assertTrue(watcher._poll())
+        self.assertEqual(teams.read_windows.call_count, 2)
+        self.assertEqual(heard, [])
+
+    def test_switching_off_takes_back_the_question_and_leaves_the_recording_alone(self):
+        watcher, heard = self.watcher("ask", reads=[(True, (PREJOIN,))])
+        watcher._poll()
+        watcher.set_mode("off")
+        self.assertEqual(watcher.mode, "off")
+        self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE), ("withdrawn",)])
+        watcher, heard = self.watcher("auto", reads=[(True, (PREJOIN,)), (True, (IN_MEETING,))])
+        watcher._poll()
+        watcher._poll()
+        watcher.set_mode("off")
+        self.assertEqual(heard, [("start_requested", "meeting", TITLE, False),
+                                 ("mute_changed", False)])
 
 
 if __name__ == "__main__":

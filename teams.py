@@ -9,14 +9,29 @@ its windows, read through UI Automation: "Join now" on the join screen, the
 hang-up button while in a call, and the microphone button, whose name says
 whether it is muted. Both are only ever read; nothing in Teams is pressed.
 
-This part holds the rules. TeamsTracker is handed what one poll saw and
-answers with what the application should do about it, as plain tuples.
-Nothing in it touches Qt, Windows or a clock - the time is the `now` each
-call is given - so it is tested as rules, the way runstate.py is, and it
-imports on any platform.
+The module has three parts. TeamsTracker holds the rules: it is handed
+what one poll saw and answers with what the application should do about
+it, as plain tuples. Nothing in it touches Qt, Windows or a clock - the
+time is the `now` each call is given - so it is tested as rules, the way
+runstate.py is. The readers ask Windows: the microphone record, Teams'
+windows and their buttons, and the sound devices Teams uses. Like
+focus.py, they answer with nothing anywhere but Windows, and the module
+imports on any platform. TeamsWatcher puts the two together for the
+application: it reads on a thread of its own, hands each reading to a
+tracker on the GUI thread, and says what the tracker calls for in Qt
+signals.
 """
 
+import contextlib
+import functools
+import os
+import sys
+import threading
+import time
+import traceback
 from dataclasses import dataclass
+
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 # How often Teams' windows are read while a meeting may be under way.
 POLL_SECONDS = 0.3
@@ -413,3 +428,727 @@ class TeamsTracker:
         self.question = None
         self.answered = False
         return out
+
+
+# ---- reading Teams on Windows -------------------------------------------------
+
+# Windows' record of which programs hold the microphone, and Teams' entry in
+# it, by its package name.
+_MIC_STORE = (r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager"
+              r"\ConsentStore\microphone")
+_TEAMS_MIC_ENTRY = "MSTeams_8wekyb3d8bbwe"
+# Teams' program - its windows' and its media process's - and the class of
+# the windows it shows itself, its meetings and its calls in.
+_TEAMS_PROGRAM = "ms-teams.exe"
+_TEAMS_WINDOW_CLASS = "TeamsWebView"
+# The buttons a meeting is read off, by AutomationId.
+_JOIN_BUTTON = "prejoin-join-button"
+_HANGUP_BUTTON = "hangup-button"
+_MIC_BUTTON = "microphone-button"
+# How long switching off waits for the reading thread to finish the read it
+# is in: one read of Teams' windows takes a few hundred milliseconds.
+_STOP_WAIT = 1.0
+
+if sys.platform == "win32":
+    import ctypes
+    import winreg
+    from ctypes import wintypes
+
+    # Instances of their own, so that the prototypes set here meet nobody
+    # else's on ctypes.windll.
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    _ole32 = ctypes.WinDLL("ole32")
+
+    _WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    _user32.EnumWindows.argtypes = [_WNDENUMPROC, wintypes.LPARAM]
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                 ctypes.POINTER(wintypes.DWORD)]
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL,
+                                       wintypes.LPCWSTR]
+    _kernel32.CreateEventW.restype = wintypes.HANDLE
+    _kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+    _kernel32.WaitForMultipleObjects.argtypes = [
+        wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD]
+    _kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+    _advapi32.RegNotifyChangeKeyValue.argtypes = [
+        wintypes.HKEY, wintypes.BOOL, wintypes.DWORD, wintypes.HANDLE, wintypes.BOOL]
+    _advapi32.RegNotifyChangeKeyValue.restype = wintypes.LONG
+    _ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    _ole32.CoInitializeEx.restype = ctypes.c_long
+    _ole32.CoUninitialize.argtypes = []
+    _ole32.CoUninitialize.restype = None
+    _ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    _ole32.CoTaskMemFree.restype = None
+
+_COINIT_MULTITHREADED = 0x0
+_COINIT_APARTMENTTHREADED = 0x2
+_S_OK = 0
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_REG_NOTIFY_CHANGE_NAME = 0x1
+_REG_NOTIFY_CHANGE_LAST_SET = 0x4
+_WAIT_OBJECT_0 = 0
+_INFINITE = 0xFFFFFFFF
+# Core Audio's data flows, the device role read here, and the states asked
+# about (mmdeviceapi.h, audiosessiontypes.h).
+_E_RENDER, _E_CAPTURE = 0, 1
+_E_CONSOLE = 0
+_DEVICE_STATE_ACTIVE = 0x1
+_AUDIO_SESSION_STATE_ACTIVE = 1
+
+# What has been said on stderr already: a reader that fails fails at every
+# read, three times a second through a meeting.
+_said = set()
+# Taken while comtypes is imported for the first time (see _import_comtypes).
+_comtypes_import = threading.Lock()
+# What each thread reads Teams' windows with: COM objects belong to the
+# thread that made them.
+_local = threading.local()
+
+
+def mic_in_use():
+    """Whether Teams holds the microphone now, by Windows' record of it.
+
+    Teams' entry carries when it last took the microphone and when it let
+    go; the time it let go is 0 while it holds it. False when there is no
+    entry - Teams has never asked for the microphone - and anywhere but
+    Windows.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            _MIC_STORE + "\\" + _TEAMS_MIC_ENTRY) as entry:
+            started = _registry_number(entry, "LastUsedTimeStart")
+            stopped = _registry_number(entry, "LastUsedTimeStop")
+    except OSError:
+        return False
+    # Taken at some time, and not let go since.
+    return bool(started) and not stopped
+
+
+def mute_from_name(name):
+    """Teams' mute, read off its microphone button's name, which says what
+    pressing it would do: "Unmute mic ..." while muted, "Mute mic ..." while
+    not. Any other name - another language, a renamed button - is None:
+    the mute is not known."""
+    if name.startswith("Unmute mic"):
+        return True
+    if name.startswith("Mute mic"):
+        return False
+    return None
+
+
+def read_windows():
+    """Teams' windows, with the buttons found on them: (uia_ok, windows).
+
+    The windows are Teams' visible top-level TeamsWebView windows, found
+    afresh on every read, since Teams may have restarted since the last. A
+    minimised window is visible to Windows, and listed: Teams minimises a
+    meeting's window while its screen is shared, and the meeting goes on in
+    it. Each window is read with a single search for the three buttons.
+
+    A search walks the window's whole tree on Teams' side, a tenth of a
+    second and more (measured on this machine; asking one button its name
+    takes half a millisecond), so a window found in a call keeps its
+    microphone button, and later reads only ask that button its name.
+    While it answers, the window is still in its call: the button comes and
+    goes with the hang-up button. Once it stops answering - the call is
+    over, or Teams has drawn it anew - the window is searched again.
+
+    A read that fails on any one window fails as a whole, (False, ()):
+    the rules take a window missing from a read that worked to be closed.
+    (False, ()) as well when UI Automation cannot be started, and anywhere
+    but Windows.
+    """
+    if sys.platform != "win32":
+        return False, ()
+    with _com() as joined_here:
+        try:
+            return _read_windows()
+        finally:
+            if joined_here:
+                # COM leaves this thread with the block, and what was made
+                # in it goes first.
+                _local.__dict__.pop("windows", None)
+
+
+def teams_endpoints():
+    """The devices Teams records from and plays to, as (microphone,
+    speakers): the endpoint ids (IMMDevice.GetId, the ids soundcard knows
+    devices by) of the first device holding an ACTIVE capture, and an
+    ACTIVE render session, of a Teams process. "" for either that is not
+    found or cannot be read, and anywhere but Windows."""
+    if sys.platform != "win32":
+        return "", ""
+    with _com():
+        return _read_endpoints(_teams_endpoint)
+
+
+def default_endpoints():
+    """Windows' default recording and playback devices for the console
+    role, as (microphone, speakers) endpoint ids. "" for either there is
+    none of or that cannot be read, and anywhere but Windows."""
+    if sys.platform != "win32":
+        return "", ""
+    with _com():
+        return _read_endpoints(_default_endpoint)
+
+
+def _say_once(message):
+    if message not in _said:
+        _said.add(message)
+        print(f"dikte: Teams: {message}", file=sys.stderr)
+
+
+def _registry_number(key, name):
+    try:
+        return winreg.QueryValueEx(key, name)[0]
+    except FileNotFoundError:
+        return 0
+
+
+@contextlib.contextmanager
+def _com():
+    """The calling thread in COM while the block runs. Yields whether this
+    call is what brought it in, so that what is made in the block can be
+    let go before it leaves.
+
+    The thread joins the multithreaded apartment, unless it is in a
+    single-threaded one already - Qt's GUI thread is - which serves as well.
+    """
+    hr = _ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+    try:
+        _import_comtypes(_COINIT_MULTITHREADED if hr >= 0 else _COINIT_APARTMENTTHREADED)
+        yield hr == _S_OK
+    finally:
+        if hr >= 0:
+            _ole32.CoUninitialize()
+
+
+def _import_comtypes(apartment):
+    """Import comtypes, the first time on a thread that is in COM.
+
+    comtypes joins the thread that first imports it, as a single-threaded
+    apartment unless sys.coinit_flags says otherwise, and does not import
+    at all on a thread in the other one: it is told the one this thread is
+    in. Not installed, it is missed by what uses it, which says so.
+    """
+    with _comtypes_import:
+        if "comtypes" in sys.modules:
+            return
+        sys.coinit_flags = apartment
+        try:
+            import comtypes  # noqa: F401
+        except ImportError:
+            pass
+        finally:
+            del sys.coinit_flags
+
+
+def _read_windows():
+    reader = getattr(_local, "windows", None)
+    if reader is None:
+        try:
+            reader = _local.windows = _WindowReader()
+        except Exception as exc:
+            _say_once(f"UI Automation could not be started ({exc!r})")
+            return False, ()
+    return reader.read(_teams_windows())
+
+
+def _teams_windows():
+    """Teams' visible top-level TeamsWebView windows, as (hwnd, title)."""
+    handles = []
+
+    def collect(hwnd, _):
+        handles.append(hwnd)
+        return True
+
+    _user32.EnumWindows(_WNDENUMPROC(collect), 0)
+    programs = {}   # pid -> program, for this read only
+    shown = []
+    for hwnd in handles:
+        if _class_name(hwnd) != _TEAMS_WINDOW_CLASS or not _user32.IsWindowVisible(hwnd):
+            continue
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value not in programs:
+            programs[pid.value] = _program(pid.value)
+        if programs[pid.value] == _TEAMS_PROGRAM:
+            shown.append((hwnd, _window_title(hwnd)))
+    return shown
+
+
+def _class_name(hwnd):
+    name = ctypes.create_unicode_buffer(256)
+    _user32.GetClassNameW(hwnd, name, len(name))
+    return name.value
+
+
+def _window_title(hwnd):
+    # Another program's window: its caption is read without a message to
+    # it, so a hung Teams cannot hang the read here.
+    title = ctypes.create_unicode_buffer(_user32.GetWindowTextLengthW(hwnd) + 1)
+    _user32.GetWindowTextW(hwnd, title, len(title))
+    return title.value
+
+
+def _program(pid):
+    """A process's program by its file name, lower-cased, or "" when it
+    cannot be told (focus.py reads the focused window's the same way)."""
+    handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        path = ctypes.create_unicode_buffer(size.value)
+        if not _kernel32.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+            return ""
+        return os.path.basename(path.value).lower()
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+class _WindowReader:
+    """UI Automation as one thread reads Teams' windows with it: one
+    search for the three buttons, and the microphone buttons of the windows
+    found in a call, by window (read_windows says why)."""
+
+    def __init__(self):
+        import comtypes.client
+
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as uia
+
+        self._error = comtypes.COMError
+        self._uia = comtypes.client.CreateObject(uia.CUIAutomation,
+                                                 interface=uia.IUIAutomation)
+        join, hangup, mic = (
+            self._uia.CreatePropertyCondition(uia.UIA_AutomationIdPropertyId, button)
+            for button in (_JOIN_BUTTON, _HANGUP_BUTTON, _MIC_BUTTON))
+        self._buttons = self._uia.CreateOrCondition(
+            self._uia.CreateOrCondition(join, hangup), mic)
+        self._descendants = uia.TreeScope_Descendants
+        self._in_call = {}   # hwnd -> its microphone button
+
+    def read(self, shown):
+        """(uia_ok, windows) for the windows `shown`, as (hwnd, title)."""
+        for hwnd in self._in_call.keys() - {hwnd for hwnd, _ in shown}:
+            # Closed: Windows may hand its handle to another window.
+            del self._in_call[hwnd]
+        try:
+            return True, tuple(self._window(hwnd, title) for hwnd, title in shown)
+        except self._error:
+            return False, ()
+
+    def _window(self, hwnd, title):
+        button = self._in_call.get(hwnd)
+        if button is not None:
+            try:
+                return TeamsWindow(hwnd, title, prejoin=False, in_call=True,
+                                   muted=mute_from_name(button.CurrentName))
+            except self._error:
+                del self._in_call[hwnd]
+        found = self._uia.ElementFromHandle(hwnd).FindAll(self._descendants,
+                                                          self._buttons)
+        buttons = {}
+        for i in range(found.Length):
+            element = found.GetElement(i)
+            buttons.setdefault(element.CurrentAutomationId, element)
+        mic = buttons.get(_MIC_BUTTON)
+        in_call = _HANGUP_BUTTON in buttons
+        # Kept only beside the hang-up button: a window whose microphone
+        # button is drawn a moment before it would never be searched again,
+        # and never be seen in its call. Teams' sharing windows carry the
+        # microphone button alone, and are searched every time.
+        if mic is not None and in_call:
+            self._in_call[hwnd] = mic
+        return TeamsWindow(hwnd, title, prejoin=_JOIN_BUTTON in buttons,
+                           in_call=in_call,
+                           muted=None if mic is None else mute_from_name(mic.CurrentName))
+
+
+def _read_endpoints(endpoint):
+    """(microphone, speakers) by `endpoint(enumerator, flow)`."""
+    try:
+        enumerator = _device_enumerator()
+        return endpoint(enumerator, _E_CAPTURE), endpoint(enumerator, _E_RENDER)
+    except Exception as exc:
+        _say_once(f"the sound devices could not be read ({exc!r})")
+        return "", ""
+
+
+def _teams_endpoint(enumerator, flow):
+    """The first device of `flow` on which a Teams process holds an ACTIVE
+    session - one it has held and let go of stays on the list, inactive -
+    by its id, or ""."""
+    audio = _core_audio()
+    programs = {}   # pid -> program, for this read only
+    devices = enumerator.EnumAudioEndpoints(flow, _DEVICE_STATE_ACTIVE)
+    for i in range(devices.GetCount()):
+        device = devices.Item(i)
+        manager = device.Activate(audio.IAudioSessionManager2._iid_, audio.CLSCTX_ALL,
+                                  None).QueryInterface(audio.IAudioSessionManager2)
+        sessions = manager.GetSessionEnumerator()
+        for s in range(sessions.GetCount()):
+            session = sessions.GetSession(s).QueryInterface(audio.IAudioSessionControl2)
+            if session.GetState() != _AUDIO_SESSION_STATE_ACTIVE:
+                continue
+            pid = session.GetProcessId()
+            if pid not in programs:
+                programs[pid] = _program(pid)
+            if programs[pid] == _TEAMS_PROGRAM:
+                return _device_id(device)
+    return ""
+
+
+def _default_endpoint(enumerator, flow):
+    try:
+        device = enumerator.GetDefaultAudioEndpoint(flow, _E_CONSOLE)
+    except _core_audio().COMError:
+        # No such device: nothing plugged in to play or record with.
+        return ""
+    return _device_id(device)
+
+
+def _device_enumerator():
+    audio = _core_audio()
+    return audio.CoCreateInstance(audio.CLSID_MMDeviceEnumerator,
+                                  interface=audio.IMMDeviceEnumerator,
+                                  clsctx=audio.CLSCTX_INPROC_SERVER)
+
+
+def _device_id(device):
+    pointer = device.GetId()
+    try:
+        return ctypes.wstring_at(pointer)
+    finally:
+        _ole32.CoTaskMemFree(pointer)
+
+
+@functools.cache
+def _core_audio():
+    """Core Audio's interfaces as comtypes declares them: AudioSessions.cs
+    in experiments/teams-desktop-probe/measure, cut down to the calls made
+    here. A table is spelled out up to the last method called; the methods
+    named without arguments are never called and only hold their places."""
+    from types import SimpleNamespace
+
+    import comtypes
+    from comtypes import COMMETHOD, GUID, STDMETHOD, IUnknown
+
+    hresult, out, pointer = ctypes.HRESULT, ["out"], ctypes.POINTER
+
+    class IMMDevice(IUnknown):
+        _iid_ = GUID("{D666063F-1587-4E43-81F1-B948E807363F}")
+        _methods_ = [
+            COMMETHOD([], hresult, "Activate",
+                      (["in"], pointer(GUID), "iid"), (["in"], wintypes.DWORD, "clsctx"),
+                      (["in"], ctypes.c_void_p, "params"),
+                      (out, pointer(pointer(IUnknown)), "interface")),
+            STDMETHOD(hresult, "OpenPropertyStore", []),
+            # An LPWSTR the caller frees, so taken as the bare pointer.
+            COMMETHOD([], hresult, "GetId", (out, pointer(ctypes.c_void_p), "id")),
+        ]
+
+    class IMMDeviceCollection(IUnknown):
+        _iid_ = GUID("{0BD7A1BE-7A1A-44DB-8397-CC5392387B5E}")
+        _methods_ = [
+            COMMETHOD([], hresult, "GetCount", (out, pointer(wintypes.UINT), "count")),
+            COMMETHOD([], hresult, "Item", (["in"], wintypes.UINT, "index"),
+                      (out, pointer(pointer(IMMDevice)), "device")),
+        ]
+
+    class IMMDeviceEnumerator(IUnknown):
+        _iid_ = GUID("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+        _methods_ = [
+            COMMETHOD([], hresult, "EnumAudioEndpoints",
+                      (["in"], ctypes.c_int, "flow"), (["in"], wintypes.DWORD, "mask"),
+                      (out, pointer(pointer(IMMDeviceCollection)), "devices")),
+            COMMETHOD([], hresult, "GetDefaultAudioEndpoint",
+                      (["in"], ctypes.c_int, "flow"), (["in"], ctypes.c_int, "role"),
+                      (out, pointer(pointer(IMMDevice)), "device")),
+        ]
+
+    class IAudioSessionControl2(IUnknown):
+        _iid_ = GUID("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
+        _methods_ = [
+            COMMETHOD([], hresult, "GetState", (out, pointer(ctypes.c_int), "state")),
+            STDMETHOD(hresult, "GetDisplayName", []),
+            STDMETHOD(hresult, "SetDisplayName", []),
+            STDMETHOD(hresult, "GetIconPath", []),
+            STDMETHOD(hresult, "SetIconPath", []),
+            STDMETHOD(hresult, "GetGroupingParam", []),
+            STDMETHOD(hresult, "SetGroupingParam", []),
+            STDMETHOD(hresult, "RegisterAudioSessionNotification", []),
+            STDMETHOD(hresult, "UnregisterAudioSessionNotification", []),
+            STDMETHOD(hresult, "GetSessionIdentifier", []),
+            STDMETHOD(hresult, "GetSessionInstanceIdentifier", []),
+            COMMETHOD([], hresult, "GetProcessId", (out, pointer(wintypes.DWORD), "pid")),
+        ]
+
+    class IAudioSessionEnumerator(IUnknown):
+        _iid_ = GUID("{E2F5BB11-0570-40CA-ACDD-3AA01277DEE8}")
+        _methods_ = [
+            COMMETHOD([], hresult, "GetCount", (out, pointer(ctypes.c_int), "count")),
+            COMMETHOD([], hresult, "GetSession", (["in"], ctypes.c_int, "index"),
+                      (out, pointer(pointer(IUnknown)), "session")),
+        ]
+
+    class IAudioSessionManager2(IUnknown):
+        _iid_ = GUID("{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}")
+        _methods_ = [
+            STDMETHOD(hresult, "GetAudioSessionControl", []),
+            STDMETHOD(hresult, "GetSimpleAudioVolume", []),
+            COMMETHOD([], hresult, "GetSessionEnumerator",
+                      (out, pointer(pointer(IAudioSessionEnumerator)), "sessions")),
+        ]
+
+    return SimpleNamespace(
+        CLSID_MMDeviceEnumerator=GUID("{BCDE0395-E52F-467C-8E3D-C4579291692E}"),
+        CLSCTX_ALL=comtypes.CLSCTX_ALL,
+        CLSCTX_INPROC_SERVER=comtypes.CLSCTX_INPROC_SERVER,
+        CoCreateInstance=comtypes.CoCreateInstance,
+        COMError=comtypes.COMError,
+        IMMDeviceEnumerator=IMMDeviceEnumerator,
+        IAudioSessionManager2=IAudioSessionManager2,
+        IAudioSessionControl2=IAudioSessionControl2,
+    )
+
+
+# ---- watching ---------------------------------------------------------------
+
+# Which signal each of the tracker's actions is said in.
+_SIGNALS = {"ask": "asked", "withdraw": "withdrawn", "start": "start_requested",
+            "mute": "mute_changed", "stop": "stop_requested", "limited": "limited",
+            "busy": "busy"}
+
+
+class _Run:
+    """One run of the reading thread, and how the GUI thread stops or
+    wakes it: an event the thread waits on beside the microphone record."""
+
+    def __init__(self):
+        self.stopping = False
+        self.thread = None
+        self._lock = threading.Lock()
+        self.wake_event = _kernel32.CreateEventW(None, False, False, None)
+
+    def wake(self):
+        with self._lock:
+            if self.wake_event:
+                _kernel32.SetEvent(self.wake_event)
+
+    def stop(self):
+        self.stopping = True
+        self.wake()
+
+    def close(self):
+        """Let the event go: by the thread, as it ends."""
+        with self._lock:
+            _kernel32.CloseHandle(self.wake_event)
+            self.wake_event = None
+
+
+class TeamsWatcher(QObject):
+    """Teams watched for meetings, and what the rules make of it said in
+    signals, on the thread the watcher was made on - the GUI thread.
+
+    Teams is read on a daemon thread of its own, in COM's multithreaded
+    apartment, so that nothing on the GUI thread ever waits on Teams. The
+    thread spends no time waiting for a meeting: it sleeps until Windows
+    says its record of who holds the microphone has changed
+    (RegNotifyChangeKeyValue). From the moment Teams holds the microphone
+    until the tracker lets the meeting go, it reads every POLL_SECONDS.
+    Teams' windows are read when Teams holds the microphone or the tracker
+    wants them read (wants_uia); a reading that leaves them unread says
+    they were read and nothing was on show (uia_ok, no windows), which is
+    true then: nothing is asked or recorded, and no meeting holds the
+    microphone. Each reading crosses to this thread in a signal, and the
+    tracker runs here.
+
+    The thread runs only on Windows and only while the mode is not "off".
+    set_mode("off") stops it - the application does so as it shuts down -
+    takes back a question still on the card, and leaves a recording under
+    way alone: it is stopped by hand. Switched on again, the watcher starts
+    afresh, and knows nothing of a recording it started before:
+    set_recording_elsewhere(True) tells it of one still running.
+    """
+
+    asked = pyqtSignal(str, str)                 # kind, title
+    withdrawn = pyqtSignal()
+    start_requested = pyqtSignal(str, str, bool)  # kind, title, asked
+    stop_requested = pyqtSignal()
+    mute_changed = pyqtSignal(object)            # True, False or None (not known)
+    limited = pyqtSignal()
+    busy = pyqtSignal(str)                       # the title not recorded
+    # A reading, from the reading thread: whether Teams holds the
+    # microphone, uia_ok, the windows, and when it was made.
+    _reading = pyqtSignal(bool, bool, object, float)
+
+    def __init__(self, mode="off", parent=None):
+        super().__init__(parent)
+        self._tracker = TeamsTracker(mode)
+        self._elsewhere = False
+        # What the reading thread goes by, set here after every call into
+        # the tracker: whether to read the windows, and whether to keep
+        # reading every POLL_SECONDS rather than wait for the microphone.
+        self._wants_uia = False
+        self._following = False
+        self._run = None
+        self._reading.connect(self._observe)
+        self._start_reading()
+
+    @property
+    def mode(self):
+        """"off", "ask" or "auto"."""
+        return self._tracker.mode
+
+    def set_mode(self, mode):
+        """"off", "ask" or "auto"; the class says what switching does."""
+        if mode == self._tracker.mode:
+            return
+        if mode == "off":
+            self._stop_reading()
+            on_card = self._tracker.question is not None and not self._tracker.answered
+            self._tracker.mode = "off"
+            if on_card:
+                self.withdrawn.emit()
+        elif self._tracker.mode == "off":
+            self._tracker = TeamsTracker(mode)
+            self._start_reading()
+        else:
+            self._tracker.mode = mode
+        self._pace()
+
+    def answer(self, record):
+        """The card's "Record" (True) or "Not this time". A click that
+        comes when no question is open - on a card already taken back - is
+        dropped, so that it cannot land on a question put after it."""
+        self._act(self._tracker.answer(record, time.monotonic()))
+
+    def recording_ended(self):
+        """The recording this started was stopped or cancelled by hand."""
+        self._tracker.recording_ended()
+        self._pace()
+
+    def set_recording_elsewhere(self, elsewhere):
+        """Whether a meeting recording this did not start is under way."""
+        self._elsewhere = bool(elsewhere)
+
+    # ---- the GUI thread ----------------------------------------------------
+
+    @pyqtSlot(bool, bool, object, float)
+    def _observe(self, mic_in_use, uia_ok, windows, now):
+        observation = Observation(mic_in_use=mic_in_use, uia_ok=uia_ok,
+                                  windows=windows, recording_elsewhere=self._elsewhere)
+        self._act(self._tracker.observe(observation, now))
+
+    def _act(self, actions):
+        for name, *args in actions:
+            getattr(self, _SIGNALS[name]).emit(*args)
+        self._pace()
+
+    def _pace(self):
+        # tracker.watching: from Teams taking the microphone until the
+        # meeting is let go, which needs readings to come and tell it so.
+        following = self._tracker.watching
+        woken = following and not self._following
+        self._wants_uia = self._tracker.wants_uia
+        self._following = following
+        if woken and self._run is not None:
+            # Taken up off a reading the thread made before this one was
+            # in: it may be waiting for the microphone.
+            self._run.wake()
+
+    def _start_reading(self):
+        if sys.platform != "win32" or self._tracker.mode == "off":
+            return
+        run = self._run = _Run()
+        run.thread = threading.Thread(target=self._read_loop, args=(run,),
+                                      name="teams-watcher", daemon=True)
+        run.thread.start()
+
+    def _stop_reading(self):
+        run, self._run = self._run, None
+        if run is not None:
+            run.stop()
+            run.thread.join(_STOP_WAIT)
+
+    # ---- the reading thread ------------------------------------------------
+
+    def _read_loop(self, run):
+        with _com():
+            changed = _kernel32.CreateEventW(None, False, False, None)
+            events = (wintypes.HANDLE * 2)(changed, run.wake_event)
+            store = _open_mic_store()
+            armed = False
+            try:
+                while not run.stopping:
+                    if store is not None and not armed:
+                        # Before the read, so that a change made during it
+                        # is not missed.
+                        armed = _watch(store, changed)
+                    try:
+                        soon = self._poll()
+                    except Exception:
+                        _say_once(traceback.format_exc())
+                        soon = True
+                    wait = round(POLL_SECONDS * 1000) if soon else _INFINITE
+                    if _kernel32.WaitForMultipleObjects(2, events, False, wait) == _WAIT_OBJECT_0:
+                        armed = False
+            finally:
+                if store is not None:
+                    store.Close()
+                _kernel32.CloseHandle(changed)
+                # Let go on this thread, while it is still in COM.
+                _local.__dict__.pop("windows", None)
+                run.close()
+
+    def _poll(self):
+        """One reading, handed to the GUI thread. Answers whether to read
+        again in POLL_SECONDS rather than wait for the microphone record."""
+        mic = mic_in_use()
+        if mic or self._wants_uia:
+            try:
+                uia_ok, windows = read_windows()
+            except Exception:
+                _say_once(traceback.format_exc())
+                uia_ok, windows = False, ()
+        else:
+            uia_ok, windows = True, ()
+        self._reading.emit(mic, uia_ok, windows, time.monotonic())
+        return mic or self._following
+
+
+def _open_mic_store():
+    """Windows' record of who holds the microphone, opened to be watched;
+    None when it cannot be, and then only a stop wakes the thread."""
+    try:
+        return winreg.OpenKey(winreg.HKEY_CURRENT_USER, _MIC_STORE, 0,
+                              winreg.KEY_NOTIFY | winreg.KEY_READ)
+    except OSError as exc:
+        _say_once(f"the microphone record cannot be watched ({exc})")
+        return None
+
+
+def _watch(store, event):
+    """Have `event` set at the next change anywhere under the record:
+    Teams' entry is one of its subkeys. Answers whether it will be."""
+    status = _advapi32.RegNotifyChangeKeyValue(
+        store.handle, True, _REG_NOTIFY_CHANGE_NAME | _REG_NOTIFY_CHANGE_LAST_SET,
+        event, True)
+    if status:
+        _say_once(f"the microphone record cannot be watched ({ctypes.FormatError(status)})")
+    return status == 0
