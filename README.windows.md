@@ -72,6 +72,12 @@ can be selected for downloads and new runs; existing models are not moved.
 
 - **Meetings record the speakers themselves** through WASAPI loopback, so the
   far side of a call is on the right channel and the microphone on the left.
+- **Teams meetings are noticed** while the Teams desktop app is running, by
+  reading its window through Windows' UI Automation: read-only, nothing is
+  clicked or changed. A card asks whether to record. Recording needs the
+  microphone permission (Settings → Privacy → Microphone). Classic Outlook, if
+  it is already open, names the meeting from its calendar; Dikte never starts
+  it, and without it the meeting is named from the Teams window.
 - **The shortcut is swallowed**: while Dikte holds `Ctrl+J`, the focused
   application does not see it, unlike the Linux listener, which shares the key.
 - No external tools for the clipboard or the key press: both go straight

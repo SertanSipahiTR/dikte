@@ -147,6 +147,13 @@ class Requirements(unittest.TestCase):
                 self.assertIn(package, imported)
 
 
+class TheBuildLock(unittest.TestCase):
+
+    def test_the_lock_pins_comtypes_with_a_hash(self):
+        lock = (SOURCE_DIR / "requirements-windows-build.lock").read_text(encoding="utf-8")
+        self.assertRegex(lock, r"(?m)^comtypes==1\.4\.17 --hash=sha256:[0-9a-f]{64}$")
+
+
 class Version(unittest.TestCase):
     """Which dikte this is, said where a packager knows to look.
 

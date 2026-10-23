@@ -9,6 +9,7 @@ the two really are two.
 
 import ast
 import hashlib
+import inspect
 import io
 import json
 import pathlib
@@ -259,7 +260,7 @@ class ReproducibleBuildInputs(unittest.TestCase):
             packages[name] = line
         self.assertEqual(set(packages), {
             "altgraph", "cffi", "numpy", "packaging", "pefile", "pycparser",
-            "pyinstaller-hooks-contrib", "pyinstaller", "pyqt6-qt6",
+            "comtypes", "pyinstaller-hooks-contrib", "pyinstaller", "pyqt6-qt6",
             "pyqt6-sip", "pyqt6", "pywin32-ctypes", "setuptools", "soundcard",
         })
         workflow = (SOURCE_DIR / ".github/workflows/windows-package.yml").read_text(encoding="utf-8")
@@ -288,6 +289,25 @@ class ReproducibleBuildInputs(unittest.TestCase):
         status = run.call_args.args[0]
         self.assertEqual(status[:3], ["git", "status", "--porcelain"])
         self.assertEqual(status[-2:], ["--", "."])
+
+
+class TheUiAutomationWrapper(unittest.TestCase):
+    """comtypes writes a Python wrapper for UIAutomationCore the first time
+    it is asked for one. A frozen program has nowhere to write it, so the
+    build makes it first and carries it."""
+
+    def test_the_spec_bundles_the_uia_wrapper(self):
+        spec = (SOURCE_DIR / "dikte.spec").read_text(encoding="utf-8")
+        self.assertIn("comtypes.gen.UIAutomationClient", spec)
+        self.assertIn("comtypes.gen._944DE083_8FB8_45CF_BCB7_C477ACB2F897_0_1_0", spec)
+
+    def test_the_build_generates_the_wrapper_first(self):
+        main = inspect.getsource(build_windows.main)
+        self.assertIn("generate_uia_wrapper()", main)
+        self.assertLess(main.index("generate_uia_wrapper()"),
+                        main.index("run_pyinstaller("))
+        self.assertIn('GetModule("UIAutomationCore.dll")',
+                      inspect.getsource(build_windows.generate_uia_wrapper))
 
 
 class ShortcutQuoting(unittest.TestCase):
