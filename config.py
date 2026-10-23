@@ -435,6 +435,9 @@ da senin soracağın soruya verilecek bir yanıt yok.
 # lists together.
 UI_THEMES = ("system", "nord", "dark", "light", "dracula")
 
+# What noticing a Teams meeting may do: nothing, ask, or start by itself.
+TEAMS_MODES = ("off", "ask", "auto")
+
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
     "ui_theme": "system",           # UI_THEMES
@@ -597,6 +600,13 @@ DEFAULTS = {
     # No row in the settings window - a config flip is the whole switch.
     "meeting_echo_gate": True,
     "meeting_shortcut": "",         # empty -> tray only
+    # Noticing a meeting in Teams' desktop app (teams.py, Windows only):
+    # TEAMS_MODES. "ask" puts a card up at Teams' join screen; "auto"
+    # records a meeting as it is joined. A call is asked about either way.
+    "teams_meetings": "ask",
+    # The subject and the names, from the classic Outlook calendar - read
+    # only when Outlook is already running, never started for it.
+    "teams_outlook": True,
 
     # --- speaking a command to an agent -------------------------------------
     "assistant_shortcut": "",       # empty -> tray only
@@ -714,6 +724,10 @@ class Config:
         # repaint this line does not do to anybody.
         if self.data["ui_theme"] not in UI_THEMES:
             self.data["ui_theme"] = "system"
+        # An unknown Teams mode is read as asking: neither silence nor the
+        # licence to record without asking.
+        if self.data["teams_meetings"] not in TEAMS_MODES:
+            self.data["teams_meetings"] = "ask"
         for key in ("start_in_tray", "audio_cues", "file_speakers"):
             if not isinstance(self.data[key], bool):
                 self.data[key] = DEFAULTS[key]

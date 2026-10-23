@@ -1,0 +1,335 @@
+"""Noticing a Teams meeting: the rules that turn what Teams shows into actions.
+
+TeamsTracker is handed what one poll saw - whether Teams holds the
+microphone, and its windows with the join, hang-up and microphone buttons
+on them - and answers with what the application should do: ask, start,
+mute, stop. No Qt, no Windows and no clock in here: time is the `now` each
+call is given, so a meeting of an hour is a handful of lines, and the
+measured awkwardness of the real signals (the microphone let go for a
+second while joining, one read of the buttons failing mid-meeting) is
+written down as rules rather than left to a live Teams.
+"""
+
+import unittest
+
+import teams
+from teams import END_GRACE, FALLBACK_AFTER, FALLBACK_END_GRACE
+
+TITLE = "Weekly sync | Microsoft Teams"
+JOIN_TITLE = "Meeting join | Weekly sync | Microsoft Teams"
+CALL_TITLE = "Echo | Microsoft Teams"
+OTHER_JOIN_TITLE = "Meeting join | Budget | Microsoft Teams"
+
+
+def w(hwnd=1, title=TITLE, prejoin=False, in_call=False, muted=None):
+    """One Teams window, as a read of its buttons comes back."""
+    return teams.TeamsWindow(hwnd=hwnd, title=title, prejoin=prejoin,
+                             in_call=in_call, muted=muted)
+
+
+def obs(*windows, mic=True, uia=True, elsewhere=False):
+    """What one poll saw: by default Teams holding the microphone, its
+    windows read, and no other meeting being recorded."""
+    return teams.Observation(mic_in_use=mic, uia_ok=uia, windows=windows,
+                             recording_elsewhere=elsewhere)
+
+
+PREJOIN = w(title=JOIN_TITLE, prejoin=True)
+IN_MEETING = w(in_call=True, muted=False)
+# Teams' own main window: open the whole time, and neither a join screen
+# nor a call.
+MAIN = w(hwnd=5, title="Chat | Microsoft Teams")
+
+
+class Tracking(unittest.TestCase):
+
+    def recording(self, mode="auto"):
+        """A tracker recording the meeting in window 1, unmuted: joined at
+        t=1 and last seen in the call at t=10."""
+        tracker = teams.TeamsTracker(mode)
+        tracker.observe(obs(PREJOIN), 0.0)
+        if mode == "ask":
+            tracker.answer(True, 0.5)
+        started = tracker.observe(obs(IN_MEETING), 1.0)
+        self.assertEqual(started[0][0], "start")
+        tracker.observe(obs(IN_MEETING), 10.0)
+        return tracker
+
+    def test_off_does_nothing(self):
+        tracker = teams.TeamsTracker("off")
+        self.assertEqual(tracker.observe(obs(PREJOIN), 0.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 1.0), [])
+        self.assertEqual(tracker.observe(obs(uia=False), 1.0 + FALLBACK_AFTER), [])
+        self.assertEqual(tracker.answer(True, 30.0), [])
+        self.assertFalse(tracker.wants_uia)
+        # Switched off mid-meeting, the recording is left to whoever stops
+        # it by hand: its window closing is not a stop any more.
+        tracker = self.recording()
+        tracker.mode = "off"
+        self.assertEqual(tracker.observe(obs(MAIN), 11.0), [])
+        self.assertFalse(tracker.wants_uia)
+
+    def test_the_prejoin_screen_asks_once(self):
+        tracker = teams.TeamsTracker("ask")
+        self.assertEqual(tracker.observe(obs(PREJOIN), 0.0),
+                         [("ask", "meeting", JOIN_TITLE)])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 0.3), [])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 0.6), [])
+        self.assertTrue(tracker.wants_uia)
+
+    def test_record_at_prejoin_starts_on_join_not_before(self):
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        self.assertEqual(tracker.answer(True, 1.0), [])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 1.3), [])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 4.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 5.0),
+                         [("start", "meeting", TITLE, True), ("mute", False)])
+
+    def test_an_answer_after_joining_starts_at_once(self):
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        # Joined with the card still up: it stays up, nothing starts.
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 4.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 8.0), [])
+        self.assertEqual(tracker.answer(True, 9.0),
+                         [("start", "meeting", TITLE, True), ("mute", False)])
+
+    def test_not_this_time_is_not_asked_again_in_that_meeting(self):
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        self.assertEqual(tracker.answer(False, 1.0), [])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 1.3), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 2.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING, mic=False), 3.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 4.0), [])
+        # The meeting is over once the microphone has been free a while
+        # with no meeting window left, and with it the decision: the next
+        # meeting is asked about, even in a window Windows hands the same
+        # handle.
+        self.assertEqual(tracker.observe(obs(MAIN, mic=False), 10.0), [])
+        self.assertEqual(
+            tracker.observe(obs(MAIN, mic=False), 10.0 + FALLBACK_END_GRACE), [])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 30.0),
+                         [("ask", "meeting", JOIN_TITLE)])
+
+    def test_auto_starts_a_meeting_on_join_without_asking(self):
+        tracker = teams.TeamsTracker("auto")
+        self.assertEqual(tracker.observe(obs(PREJOIN), 0.0), [])
+        self.assertTrue(tracker.wants_uia)
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 3.0),
+                         [("start", "meeting", TITLE, False), ("mute", False)])
+
+    def test_a_call_is_asked_even_in_auto(self):
+        call = w(title=CALL_TITLE, in_call=True, muted=False)
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                tracker = teams.TeamsTracker(mode)
+                self.assertEqual(tracker.observe(obs(call), 0.0),
+                                 [("ask", "call", CALL_TITLE)])
+                self.assertEqual(tracker.observe(obs(call), 0.3), [])
+                self.assertEqual(tracker.answer(True, 2.0),
+                                 [("start", "call", CALL_TITLE, True),
+                                  ("mute", False)])
+
+    def test_mute_is_told_only_when_it_changes(self):
+        tracker = self.recording()
+        self.assertEqual(tracker.observe(obs(w(in_call=True, muted=False)), 11.0), [])
+        self.assertEqual(tracker.observe(obs(w(in_call=True, muted=True)), 12.0),
+                         [("mute", True)])
+        self.assertEqual(tracker.observe(obs(w(in_call=True, muted=True)), 13.0), [])
+        # A button whose name cannot be read is a mute nobody knows, which
+        # is told as such rather than taken for an open microphone.
+        self.assertEqual(tracker.observe(obs(w(in_call=True, muted=None)), 14.0),
+                         [("mute", None)])
+        self.assertEqual(tracker.observe(obs(w(in_call=True, muted=False)), 15.0),
+                         [("mute", False)])
+        # A recording starts unmuted, so the next one is told its mute
+        # again even when it is the value told last.
+        self.assertEqual(tracker.observe(obs(MAIN), 16.0), [("stop",)])
+        other = w(hwnd=2, title=OTHER_JOIN_TITLE, prejoin=True)
+        self.assertEqual(tracker.observe(obs(MAIN, other), 17.0), [])
+        joined = w(hwnd=2, in_call=True, muted=False)
+        self.assertEqual(tracker.observe(obs(MAIN, joined), 18.0),
+                         [("start", "meeting", TITLE, False), ("mute", False)])
+
+    def test_a_meeting_joined_muted_starts_muted(self):
+        muted = w(in_call=True, muted=True)
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        tracker.answer(True, 1.0)
+        self.assertEqual(tracker.observe(obs(muted), 2.0),
+                         [("start", "meeting", TITLE, True), ("mute", True)])
+        # Answered only after joining muted: the same, at the answer.
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        tracker.observe(obs(muted), 2.0)
+        self.assertEqual(tracker.answer(True, 3.0),
+                         [("start", "meeting", TITLE, True), ("mute", True)])
+
+    def test_a_one_second_microphone_blip_is_not_the_end(self):
+        tracker = self.recording()
+        # Teams lets go of the microphone for a second, and the hang-up
+        # button is missing from that one read as well.
+        self.assertEqual(tracker.observe(obs(w(), mic=False), 11.0), [])
+        self.assertEqual(tracker.observe(obs(w(), mic=False), 11.7), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 12.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 12.0 + END_GRACE), [])
+        self.assertEqual(
+            tracker.observe(obs(IN_MEETING), 12.0 + FALLBACK_END_GRACE), [])
+
+    def test_leave_stops_after_the_grace(self):
+        tracker = self.recording()
+        # Left: the window stays on its "you left" screen, the microphone free.
+        left = obs(w(), mic=False)
+        self.assertEqual(tracker.observe(left, 20.0), [])
+        self.assertEqual(tracker.observe(left, 20.0 + END_GRACE - 0.3), [])
+        self.assertEqual(tracker.observe(left, 20.0 + END_GRACE), [("stop",)])
+        self.assertFalse(tracker.wants_uia)
+        self.assertEqual(tracker.observe(left, 20.0 + FALLBACK_END_GRACE), [])
+        # The two have to hold together: a hang-up button missing while
+        # Teams still holds the microphone is not a leave, and the grace
+        # counts from the moment both are true.
+        tracker = self.recording()
+        self.assertEqual(tracker.observe(obs(w()), 10.5), [])
+        self.assertEqual(tracker.observe(obs(w()), 10.5 + END_GRACE + 1.0), [])
+        released = 17.0
+        self.assertEqual(tracker.observe(obs(w(), mic=False), released), [])
+        self.assertEqual(
+            tracker.observe(obs(w(), mic=False), released + END_GRACE - 0.5), [])
+        self.assertEqual(
+            tracker.observe(obs(w(), mic=False), released + END_GRACE), [("stop",)])
+
+    def test_a_closed_meeting_window_stops_at_once(self):
+        tracker = self.recording()
+        # Teams has not even let go of the microphone yet.
+        self.assertEqual(tracker.observe(obs(MAIN), 11.0), [("stop",)])
+        self.assertEqual(tracker.observe(obs(MAIN), 11.3), [])
+
+    def test_a_single_failed_read_mid_meeting_changes_nothing(self):
+        tracker = self.recording()
+        self.assertEqual(tracker.observe(obs(uia=False), 11.0), [])
+        self.assertEqual(tracker.observe(obs(IN_MEETING), 11.3), [])
+        # Nor at the join screen: the card is neither taken down nor put up
+        # a second time.
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        self.assertEqual(tracker.observe(obs(uia=False), 0.3), [])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 0.6), [])
+
+    def test_a_second_meeting_window_does_not_ask_while_recording(self):
+        other = w(hwnd=2, title=OTHER_JOIN_TITLE, prejoin=True)
+        other_joined = w(hwnd=2, title="Budget | Microsoft Teams", in_call=True)
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                tracker = self.recording(mode)
+                self.assertEqual(tracker.observe(obs(IN_MEETING, other), 11.0),
+                                 [("busy", OTHER_JOIN_TITLE)])
+                self.assertEqual(tracker.observe(obs(IN_MEETING, other), 11.3), [])
+                self.assertEqual(
+                    tracker.observe(obs(IN_MEETING, other_joined), 12.0), [])
+
+    def test_nothing_is_asked_while_another_meeting_records(self):
+        call = w(hwnd=3, title=CALL_TITLE, in_call=True)
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                tracker = teams.TeamsTracker(mode)
+                self.assertEqual(tracker.observe(obs(PREJOIN, elsewhere=True), 0.0), [])
+                self.assertEqual(
+                    tracker.observe(obs(IN_MEETING, call, elsewhere=True), 1.0), [])
+                # Nor once that recording is stopped with the meeting still
+                # going: the meeting was somebody else's to record.
+                self.assertEqual(tracker.observe(obs(IN_MEETING, call), 2.0), [])
+                # Nor a meeting Teams' window says nothing about.
+                tracker = teams.TeamsTracker(mode)
+                self.assertEqual(tracker.observe(obs(MAIN, elsewhere=True), 0.0), [])
+                self.assertEqual(
+                    tracker.observe(obs(MAIN, elsewhere=True), FALLBACK_AFTER), [])
+        # A question already on the card is taken back.
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        self.assertEqual(tracker.observe(obs(PREJOIN, elsewhere=True), 1.0),
+                         [("withdraw",)])
+
+    def test_a_recording_stopped_by_hand_is_not_asked_again(self):
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                tracker = self.recording(mode)
+                tracker.recording_ended()
+                self.assertEqual(tracker.observe(obs(IN_MEETING), 11.0), [])
+                self.assertEqual(
+                    tracker.observe(obs(w(in_call=True, muted=True)), 12.0), [])
+                # Its window closing is no stop either: nothing is recording.
+                self.assertEqual(tracker.observe(obs(MAIN), 13.0), [])
+
+    def test_no_recognisable_window_falls_back_to_asking(self):
+        tracker = teams.TeamsTracker("ask")
+        self.assertEqual(tracker.observe(obs(MAIN), 0.0), [])
+        self.assertEqual(tracker.observe(obs(MAIN), FALLBACK_AFTER - 0.3), [])
+        self.assertEqual(tracker.observe(obs(MAIN), FALLBACK_AFTER),
+                         [("limited",), ("ask", "unknown", "")])
+        self.assertEqual(tracker.observe(obs(MAIN), FALLBACK_AFTER + 0.3), [])
+        # Nothing to wait for that could be seen: the answer starts it, and
+        # the mute is one nobody knows.
+        self.assertEqual(tracker.answer(True, FALLBACK_AFTER + 1.0),
+                         [("start", "unknown", "", True), ("mute", None)])
+
+    def test_fallback_never_starts_by_itself_in_auto(self):
+        tracker = teams.TeamsTracker("auto")
+        self.assertEqual(tracker.observe(obs(uia=False), 0.0), [])
+        self.assertEqual(tracker.observe(obs(uia=False), FALLBACK_AFTER - 0.3), [])
+        self.assertEqual(tracker.observe(obs(uia=False), FALLBACK_AFTER),
+                         [("limited",), ("ask", "unknown", "")])
+        self.assertEqual(tracker.observe(obs(uia=False), FALLBACK_AFTER + 5.0), [])
+        # The microphone let go with nobody answering: the card comes down.
+        self.assertEqual(tracker.observe(obs(uia=False, mic=False), 30.0), [])
+        self.assertEqual(
+            tracker.observe(obs(uia=False, mic=False), 30.0 + FALLBACK_END_GRACE),
+            [("withdraw",)])
+        # The warning is said once for the life of the application.
+        self.assertEqual(tracker.observe(obs(uia=False), 50.0), [])
+        self.assertEqual(tracker.observe(obs(uia=False), 50.0 + FALLBACK_AFTER),
+                         [("ask", "unknown", "")])
+
+    def test_fallback_ends_when_the_microphone_stays_free(self):
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(uia=False), 0.0)
+        tracker.observe(obs(uia=False), FALLBACK_AFTER)
+        self.assertEqual(tracker.answer(True, 21.0),
+                         [("start", "unknown", "", True), ("mute", None)])
+        self.assertEqual(tracker.observe(obs(uia=False), 25.0), [])
+        self.assertEqual(tracker.observe(obs(uia=False, mic=False), 30.0), [])
+        self.assertEqual(tracker.observe(obs(uia=False), 31.0), [])
+        free = obs(uia=False, mic=False)
+        self.assertEqual(tracker.observe(free, 40.0), [])
+        self.assertEqual(tracker.observe(free, 40.0 + FALLBACK_END_GRACE - 0.3), [])
+        self.assertEqual(tracker.observe(free, 40.0 + FALLBACK_END_GRACE), [("stop",)])
+        self.assertFalse(tracker.wants_uia)
+        # The next meeting is read again rather than taken to be another
+        # one Teams' window says nothing about.
+        self.assertEqual(tracker.observe(obs(PREJOIN), 60.0),
+                         [("ask", "meeting", JOIN_TITLE)])
+
+    def test_a_question_nobody_answered_is_withdrawn_when_the_meeting_is_gone(self):
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        # The join screen closed without joining.
+        self.assertEqual(tracker.observe(obs(MAIN), 2.0), [("withdraw",)])
+        # A call whose window cannot be read any more: withdrawn when the
+        # microphone has been free long enough to call it over.
+        call = w(title=CALL_TITLE, in_call=True)
+        tracker = teams.TeamsTracker("auto")
+        tracker.observe(obs(call), 0.0)
+        self.assertEqual(tracker.observe(obs(uia=False, mic=False), 1.0), [])
+        self.assertEqual(
+            tracker.observe(obs(uia=False, mic=False), 1.0 + FALLBACK_END_GRACE),
+            [("withdraw",)])
+        # An answered one closed its card when it was clicked.
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        tracker.answer(True, 1.0)
+        self.assertEqual(tracker.observe(obs(MAIN), 2.0), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
