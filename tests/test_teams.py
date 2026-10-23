@@ -755,24 +755,40 @@ class Watching(unittest.TestCase):
 
     def test_a_reading_not_yet_handled_leaves_no_window_unread(self):
         """Readings cross to the GUI thread in a queue, and what the rules
-        want is known only once the last one has been handled. A reading
-        made before then - Teams letting go of the microphone during a read
-        of its windows wakes the thread at once - reads the windows rather
-        than say none are there, which would take the question back (found
-        in review)."""
-        watcher, heard = self.watcher("ask", reads=[(True, (PREJOIN,))] * 2)
-        held = []
-        watcher._reading.disconnect(watcher._observe)
-        watcher._reading.connect(lambda *reading: held.append(reading))
-        self.assertTrue(self.poll(watcher))        # the join screen, not handled yet
-        teams.mic_in_use.return_value = False      # let go for a moment
-        self.assertTrue(self.poll(watcher))
-        self.assertEqual(teams.read_windows.call_count, 2)
-        for reading in held:
-            watcher._observe(*reading)
-        self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE)])
-        # Handled: the question on the card wants the windows read still.
-        self.assertTrue(watcher._wants_uia)
+        want is known only once the last one has been handled - all of it,
+        signals and all. A reading made before then - Teams letting go of
+        the microphone during a read of its windows wakes the thread at
+        once, and the GUI thread may still be putting up the card the last
+        reading asked for - reads the windows rather than say none are
+        there, which would take the question back (found in review)."""
+        for case in ("queued", "midway"):
+            with self.subTest(case=case):
+                watcher, heard = self.watcher("ask", reads=[(True, (PREJOIN,))] * 2)
+                held = []
+                watcher._reading.disconnect(watcher._observe)
+                watcher._reading.connect(lambda *reading: held.append(reading))
+                soon = []
+
+                def next_poll():
+                    teams.mic_in_use.return_value = False   # let go for a moment
+                    soon.append(self.poll(watcher))
+
+                def as_the_card_goes_up(kind, title):
+                    if not soon:
+                        next_poll()
+
+                self.assertTrue(self.poll(watcher))         # the join screen
+                if case == "queued":
+                    next_poll()                             # before it is handled
+                else:
+                    watcher.asked.connect(as_the_card_goes_up)
+                while held:
+                    watcher._observe(*held.pop(0))
+                self.assertEqual(soon, [True])
+                self.assertEqual(teams.read_windows.call_count, 2)
+                self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE)])
+                # Handled: the question on the card wants the windows read still.
+                self.assertTrue(watcher._wants_uia)
 
     def test_switching_off_takes_back_the_question_and_leaves_the_recording_alone(self):
         watcher, heard = self.watcher("ask", reads=[(True, (PREJOIN,))])

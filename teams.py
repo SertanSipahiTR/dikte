@@ -1117,10 +1117,14 @@ class TeamsWatcher(QObject):
     def _observe(self, run, number, mic_in_use, uia_ok, windows, now):
         if run is not self._run:
             return
-        run.handled = number
         observation = Observation(mic_in_use=mic_in_use, uia_ok=uia_ok,
                                   windows=windows, recording_elsewhere=self._elsewhere)
         self._act(self._tracker.observe(observation, now))
+        # Handled only now, with what the tracker wants told to the thread:
+        # a read made while the signals were going out - the card going up -
+        # is still made as if behind. Never backwards, should a slot have
+        # handled a later reading in an event loop of its own.
+        run.handled = max(run.handled, number)
 
     def _act(self, actions):
         for name, *args in actions:
