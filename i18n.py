@@ -1191,4 +1191,16 @@ TR = {
     "{error} Trying again ({attempt}/{total})…":
         "{error} Yeniden deneniyor ({attempt}/{total})…",
     "{model} cannot tell speakers apart.": "{model} konuşmacıları ayıramıyor.",
+    "Teams meeting": "Teams toplantısı",
+    "Teams call": "Teams araması",
+    "Teams": "Teams",
+    "Record it for the minutes? Let the participants know you are recording.":
+        "Tutanak için kaydedeyim mi? Katılımcılara kayıt aldığınızı bildirin.",
+    "Teams is using the microphone, but the meeting could not be recognised. "
+    "Record it?":
+        "Teams mikrofonu kullanıyor, toplantı tanınamadı. Kaydedeyim mi?",
+    "Record": "Kaydet",
+    "Not this time": "Bu sefer değil",
+    "Recording the Teams meeting.": "Teams toplantısı kaydediliyor.",
+    "Cancel the recording": "Kaydı iptal et",
 }

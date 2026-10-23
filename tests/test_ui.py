@@ -1088,6 +1088,90 @@ class Overlay(DikteTest):
 
 
 
+class TeamsCardTest(DikteTest):
+    """The card that asks to record a Teams meeting; it must never take the focus."""
+
+    def card(self):
+        import teamscard
+        widget = teamscard.TeamsCard("bottom-right")
+        self.addCleanup(widget.deleteLater)
+        self.addCleanup(widget.close)
+        return widget
+
+    def texts(self, widget):
+        from PyQt6.QtWidgets import QLabel, QPushButton
+        return ([label.text() for label in widget.findChildren(QLabel)],
+                [button.text() for button in widget.findChildren(QPushButton)
+                 if button.isVisibleTo(widget)])
+
+    def test_the_card_never_takes_the_focus(self):
+        widget = self.card()
+        self.assertTrue(widget.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+        self.assertTrue(widget.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.assertFalse(widget.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        from PyQt6.QtWidgets import QPushButton
+        for button in widget.findChildren(QPushButton):
+            self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)
+
+    def test_asking_shows_the_meetings_name_and_two_buttons(self):
+        widget = self.card()
+        widget.ask("meeting", "Weekly sync")
+        labels, buttons = self.texts(widget)
+        self.assertTrue(widget.isVisible())
+        self.assertIn("Teams meeting", labels)
+        self.assertTrue(any("Weekly sync" in text for text in labels))
+        self.assertEqual(buttons, ["Record", "Not this time"])
+
+    def test_a_call_is_headed_as_a_call(self):
+        widget = self.card()
+        widget.ask("call", "Ayse")
+        self.assertIn("Teams call", self.texts(widget)[0])
+        widget.ask("unknown", "")
+        labels = self.texts(widget)[0]
+        self.assertIn("Teams", labels)
+        self.assertTrue(any("could not be recognised" in text for text in labels))
+
+    def test_record_and_skip_say_which_was_pressed(self):
+        from PyQt6.QtWidgets import QPushButton
+        widget = self.card()
+        seen = []
+        widget.record_clicked.connect(lambda: seen.append("record"))
+        widget.skip_clicked.connect(lambda: seen.append("skip"))
+        for label, expected in (("Record", "record"), ("Not this time", "skip")):
+            seen.clear()
+            widget.ask("meeting", "Sync")
+            button = next(b for b in widget.findChildren(QPushButton) if b.text() == label)
+            button.click()
+            self.assertEqual(seen, [expected])
+            self.assertFalse(widget.isVisible())
+            button.click()   # a late second click lands on nothing
+            self.assertEqual(seen, [expected])
+
+    def test_the_recording_card_hides_itself(self):
+        from PyQt6.QtCore import QTimer
+        import teams
+        widget = self.card()
+        widget.recording("Sync")
+        self.assertTrue(widget.isVisible())
+        self.assertIn("Cancel the recording", self.texts(widget)[1])
+        timers = [timer for timer in widget.findChildren(QTimer)
+                  if timer.isActive() and timer.isSingleShot()]
+        self.assertEqual([timer.interval() for timer in timers],
+                         [teams.AUTO_CARD_SECONDS * 1000])
+        timers[0].timeout.emit()
+        self.assertFalse(widget.isVisible())
+
+    def test_withdraw_hides_a_question(self):
+        widget = self.card()
+        seen = []
+        widget.record_clicked.connect(lambda: seen.append("record"))
+        widget.ask("meeting", "Sync")
+        widget.withdraw()
+        self.assertFalse(widget.isVisible())
+        widget._record.click()
+        self.assertEqual(seen, [])
+
+
 class LocalModels(DikteTest):
     """The download boxes, without a network and without either program."""
 
