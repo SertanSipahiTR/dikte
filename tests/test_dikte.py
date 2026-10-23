@@ -496,6 +496,139 @@ class MeetingStartRequests(DikteTest):
         self.assertFalse(app.meeting_recorder.start.called)
 
 
+class MeetingsInARow(DikteTest):
+    """A meeting may start while the last one is written up; the recordings
+    that end meanwhile are written up one after the other, oldest first."""
+
+    def instance(self):
+        conf = self.config(transcribe_provider="groq", groq_api_key="a-key",
+                           openrouter_api_key="sk-or-test",
+                           meeting_mic_target="Mikrofon (Toplantı)",
+                           mic_target="Mikrofon")
+        app = built(conf)
+        app.meeting_recorder.active = True
+        app.meetings.busy = False
+        # A pipeline that takes a run is busy until the test says it is done.
+        app.meetings.run.side_effect = (
+            lambda entry: setattr(app.meetings, "busy", True) or True)
+        return app
+
+    def record(self, app, failed=""):
+        """One meeting, recorded and stopped; its base."""
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.start_meeting()
+        base = app.runs.meeting_base
+        if failed:
+            app.runs.meeting_capture_changed("failed", failed)
+        app.stop_meeting()
+        _, wav_path = cfg.meeting_paths(base)
+        app._on_meeting_recorded(str(wav_path), 1.0)
+        app._on_meeting_recorder_settled(str(wav_path))
+        return base
+
+    def test_a_meeting_starts_while_the_last_one_is_written_up(self):
+        app = self.instance()
+        self.record(app)
+        self.assertTrue(app.meetings.busy)
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.start_meeting()
+        self.assertEqual(app.meeting_recorder.start.call_count, 2)
+        self.assertEqual(app.runs.meeting_state, dikte.M_RECORDING)
+
+    def test_the_next_meeting_is_written_up_when_the_last_one_finishes(self):
+        app = self.instance()
+        first = self.record(app)
+        second = self.record(app)
+        app.meetings.run.assert_called_once()
+        self.assertEqual(app.meetings.run.call_args.args[0]["base"], first)
+        app.meetings.busy = False
+        app._on_meeting_finished(first, "T")
+        self.assertEqual(app.meetings.run.call_count, 2)
+        self.assertEqual(app.meetings.run.call_args.args[0]["base"], second)
+
+    def test_a_write_up_started_from_settings_holds_the_queue_back(self):
+        app = self.instance()
+        app.meetings.busy = True
+        first = self.record(app)
+        app.meetings.run.assert_not_called()
+        app._on_meeting_finished("20260101-000000", "Settings run")
+        app.meetings.run.assert_not_called()
+        app.meetings.busy = False
+        app._on_meeting_finished("20260101-000000", "Settings run")
+        app.meetings.run.assert_called_once()
+        self.assertEqual(app.meetings.run.call_args.args[0]["base"], first)
+
+    def test_the_tray_offers_a_new_meeting_during_a_write_up(self):
+        app = self.instance()
+        self.record(app)
+        self.assertEqual(app.runs.meeting_state, dikte.M_WORKING)
+        app._refresh_tray()
+        self.assertTrue(app.meeting_action.isEnabled())
+        self.assertEqual(app.meeting_action.text(), t("Record a meeting"))
+        self.assertTrue(app.meeting_work_cancel_action.isEnabled())
+        self.assertFalse(app.meeting_cancel_action.isEnabled())
+
+    def test_a_waiting_start_during_a_write_up_waits_on_the_new_meeting(self):
+        app = self.instance()
+        first = self.record(app)
+        replies = []
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.handle({"cmd": "meeting-start", "wait": True}, replies.append)
+        second = app.runs.meeting_base
+        self.assertEqual(replies, [])
+        app.stop_meeting()
+        _, wav_path = cfg.meeting_paths(second)
+        app._on_meeting_recorded(str(wav_path), 1.0)
+        app._on_meeting_recorder_settled(str(wav_path))
+        app.meetings.busy = False
+        app._on_meeting_finished(first, "A")
+        self.assertEqual(replies, [])
+        app.meetings.busy = False
+        app._on_meeting_finished(second, "B")
+        self.assertEqual(len(replies), 1)
+        self.assertTrue(replies[0]["ok"])
+        self.assertEqual(replies[0]["base"], second)
+
+    def test_status_names_the_meetings_waiting_to_be_written(self):
+        app = self.instance()
+        first = self.record(app)
+        second = self.record(app)
+        self.assertEqual(app.status()["meeting_queue"], [first, second])
+
+    def test_queued_meetings_are_picked_up_after_a_restart(self):
+        conf = self.config()
+        waiting = meeting.new_entry("20260801-100000", 60.0)
+        waiting["queued"] = True
+        cfg.save_meeting(waiting)
+        cfg.save_meeting(dict(meeting.new_entry("20260801-090000", 60.0),
+                              status="done"))
+        cfg.save_meeting(dict(meeting.new_entry("20260801-080000", 60.0),
+                              queued=True, status="failed"))
+        app = built(conf, meetings=mock.Mock(busy=False))
+        app.meetings.run.assert_called_once()
+        self.assertEqual(app.meetings.run.call_args.args[0]["base"],
+                         "20260801-100000")
+        self.assertEqual(app.status()["meeting_queue"], ["20260801-100000"])
+
+    def test_an_interrupted_meeting_says_so_when_it_is_written_up_later(self):
+        app = self.instance()
+        first = self.record(app, failed="the sound device went away")
+        with mock.patch.object(dikte.Dikte, "_prewarm_for_recording"):
+            app.start_meeting()
+        app.meetings.busy = False
+        app._on_meeting_finished(first, "Kickoff")
+        self.assertEqual(app.tray.showMessage.call_args.args[0],
+                         t("Dikte: interrupted meeting written up"))
+
+
+    def test_a_write_up_called_off_is_not_picked_up_after_a_restart(self):
+        app = self.instance()
+        base = self.record(app)
+        app.cancel_meeting_work()
+        row = next(r for r in cfg.read_meetings() if r["base"] == base)
+        self.assertFalse(row["queued"])
+
+
 class MeetingAudioWarnings(DikteTest):
 
     def test_capture_status_is_connected_to_the_controller(self):
@@ -1572,7 +1705,7 @@ class HandsFreeStopping(DikteTest):
         """An hour of meeting is half somebody else talking, so the watch
         that ends a dictation on quiet has no business with one."""
         app = self.instance(vad_stop_seconds=1.0)
-        app.runs.meeting_state = dikte.M_RECORDING
+        app.runs.meeting_started("20260801-100000")
         app.meeting_elapsed = mock.Mock()
         app.meeting_elapsed.elapsed.return_value = 120.0 * 1000.0
         app._on_meeting_levels(0.2, 0.0005)
@@ -1592,7 +1725,8 @@ class StoppingTheMinutes(DikteTest):
 
     def instance(self, state):
         app = built(self.config())
-        app.runs.meeting_state = state
+        if state == dikte.M_WORKING:
+            app.runs.queue_minutes("20260801-100000", {"base": "20260801-100000"})
         return app
 
     def test_the_socket_verb_stops_the_pipeline(self):
@@ -1628,8 +1762,8 @@ class TheLateAnswerOfAStoppedRun(DikteTest):
 
     def instance(self, state, working_base="20260801-100000"):
         app = built(self.config())
-        app.runs.meeting_state = state
-        app.runs.working_base = working_base if state == dikte.M_WORKING else ""
+        if state == dikte.M_WORKING:
+            app.runs.queue_minutes(working_base, {"base": working_base})
         self.told = []
         app.runs.waiters[(dikte.MEETING, 0)] = [self.told.append]
         return app
@@ -1808,10 +1942,11 @@ class ErrorsOfTheOtherMachines(DikteTest):
     def instance(self):
         app = built(self.config())
         app.runs.state = dikte.BUSY
-        app.runs.meeting_state = dikte.M_RECORDING
+        app.runs.meeting_started("20260801-100000")
         self.dictation_told, self.meeting_told = [], []
         app.runs.waiters = {(dikte.DICTATION, 0): [self.dictation_told.append],
-                            (dikte.MEETING, 0): [self.meeting_told.append]}
+                            (dikte.MEETING, app.runs.current[dikte.MEETING]):
+                                [self.meeting_told.append]}
         app.overlay.state = "meeting"
         return app
 
@@ -1930,7 +2065,7 @@ class StatusSaysWhichDikte(DikteTest):
                                 transcribe_provider="groq"))
         app.recorder.start.return_value = True
         app.start()
-        app.runs.meeting_state = dikte.M_WORKING
+        app.runs.queue_minutes("20260801-100000", {"base": "20260801-100000"})
         app.runs.meeting_message = "Transcribing the meeting…"
         status = app.status()
         self.assertEqual(status["dictation"], "recording")

@@ -322,6 +322,7 @@ class Dikte:
         self.elapsed = QElapsedTimer()
         self.meeting_elapsed = QElapsedTimer()
         self._meeting_finishing = False
+        self._minutes_retry = False
         self.last_toggle = QElapsedTimer()
         self.last_evdev = {}
         # How long the recording has been held, in all, and since when: the
@@ -337,6 +338,7 @@ class Dikte:
 
         self._apply_settings()
         self.tray.show()
+        self._resume_queued_minutes()
 
     # ---- tray ----------------------------------------------------------
 
@@ -537,17 +539,16 @@ class Dikte:
         if runs.paused:
             icon, tip = "media-playback-pause", "Dikte: paused"
 
-        meeting_labels = {
-            M_IDLE: "Record a meeting",
-            M_RECORDING: "End the meeting and write it up",
-            M_WORKING: "Writing the meeting up…",
-        }
-        self.meeting_action.setText(t(meeting_labels[runs.meeting_state]))
-        self.meeting_action.setEnabled(runs.meeting_state != M_WORKING)
-        self.meeting_cancel_action.setEnabled(runs.meeting_state == M_RECORDING)
+        # A new meeting can always be started: one being written up does not
+        # hold the room, so only a recording turns the action into "end it".
+        self.meeting_action.setText(
+            t("End the meeting and write it up") if runs.meeting_recording
+            else t("Record a meeting"))
+        self.meeting_action.setEnabled(True)
+        self.meeting_cancel_action.setEnabled(runs.meeting_recording)
         # The one part of a meeting that can still be called off once it is
         # recorded: the minutes are minutes of waiting with nothing to show.
-        self.meeting_work_cancel_action.setEnabled(runs.meeting_state == M_WORKING)
+        self.meeting_work_cancel_action.setEnabled(bool(runs.minutes_queue))
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
         # so it would otherwise own the icon for most of the day.
@@ -770,6 +771,7 @@ class Dikte:
             "ask": self.runs.ask_state,
             "meeting": self.runs.meeting_state,
             "meeting_base": self.meetings.running_base,
+            "meeting_queue": [item["base"] for item in self.runs.minutes_queue],
             "meeting_message": self.runs.meeting_message,
             "meeting_capture_state": self.runs.meeting_capture_state,
             "meeting_capture_message": self.runs.meeting_capture_message,
@@ -1062,13 +1064,12 @@ class Dikte:
     # ---- meetings ---------------------------------------------------------
 
     def _toggle_meeting(self):
-        if self.runs.meeting_state == M_IDLE:
-            return self.start_meeting()
-        elif self.runs.meeting_state == M_RECORDING:
+        if self.runs.meeting_recording:
             return self.stop_meeting()
+        return self.start_meeting()
 
     def start_meeting(self):
-        if (self.runs.meeting_state != M_IDLE or self.runs.quitting
+        if (self.runs.meeting_recording or self.runs.quitting
                 or self._meeting_finishing):
             return
         # Asked here rather than found out at the end. A meeting is written up
@@ -1170,7 +1171,14 @@ class Dikte:
         # The pipeline is told first and whatever the state: a run started
         # from Settings is the same pipeline.
         self.meetings.stop()
-        self.runs.cancel_meeting_work()
+        head = self.runs.working_base
+        if self.runs.cancel_meeting_work():
+            # Called off on purpose: not to be picked up again at the next start.
+            try:
+                cfg.update_meeting(head, queued=False)
+            except OSError as exc:
+                print(f"dikte: could not update the meeting list: {exc}",
+                      file=sys.stderr)
 
     def _conceal_meeting_overlay(self):
         if self.overlay.state == "meeting":
@@ -1199,36 +1207,45 @@ class Dikte:
             # Qt's queued stop signal could not be delivered.
             return
         base = pathlib.Path(path).stem
-        working = (self.runs.meeting_state == M_WORKING
-                   and self.runs.working_base == base)
         entry = self._meeting_entry(base, duration)
         try:
             cfg.save_meeting(entry)
         except OSError as exc:
             self._on_meeting_index_failed(base, path, str(exc))
             return
-        # On the way out there is no time to write anything up; the recording is
-        # on disk and listed, and the Minutes tab can pick it up next time.
-        if self.runs.quitting or not working:
-            return
-        if not self.meetings.run(entry):
-            self.runs.meeting_ended({
-                "ok": False, "base": entry["base"],
-                "error": "recording saved, but the previous meeting is still "
-                         "being written up",
-            })
-            self.tray.showMessage(
-                "Dikte",
-                t("Recording saved. The previous meeting is still being written "
-                  "up, so start this one from Settings → Minutes when it is done."),
-                QSystemTrayIcon.MessageIcon.Information, 10000,
-            )
-            return
+        self.runs.minutes_landed(base, entry)
+        self._run_next_minutes()
         if self.runs.state == IDLE and not self.runs.meeting_recording_error:
             self.overlay.show_done(t("Meeting recorded, writing it up…"), 4000)
 
+    def _run_next_minutes(self):
+        """Write up the oldest recording that has landed, if the pipeline is
+        free: a run started from Settings holds the queue back until it ends."""
+        item = None if self.runs.quitting else self.runs.next_minutes()
+        if item is None:
+            return
+        # The pipeline's thread can outlive the signal that announced its
+        # end by a moment, so a busy pipeline is asked again shortly.
+        if self.meetings.busy or not self.meetings.run(item["entry"]):
+            if not self._minutes_retry:
+                self._minutes_retry = True
+                QTimer.singleShot(300, self._retry_next_minutes)
+
+    def _retry_next_minutes(self):
+        self._minutes_retry = False
+        self._run_next_minutes()
+
+    def _resume_queued_minutes(self):
+        """Recordings that were waiting to be written up when Dikte last
+        closed, in the order they were made."""
+        for row in cfg.read_meetings():
+            if row.get("queued") and row.get("status") in ("recorded", "transcribed"):
+                self.runs.queue_minutes(row["base"], row)
+        self._run_next_minutes()
+
     def _meeting_entry(self, base, duration):
         entry = meeting.new_entry(base, duration)
+        entry["queued"] = True
         issues = self.meeting_recorder.capture_issues
         if issues:
             entry["recording_issues"] = copy.deepcopy(issues)
@@ -1249,11 +1266,13 @@ class Dikte:
         # cannot be interrupted - and one from another run, or after the
         # waiting was called off, is not this run's to end.
         doc_path, _ = cfg.meeting_paths(base)
-        if not self.runs.meeting_over(base, {"ok": True, "base": base,
+        item = self.runs.meeting_over(base, {"ok": True, "base": base,
                                              "title": title,
-                                             "path": str(doc_path)}):
+                                             "path": str(doc_path)})
+        self._run_next_minutes()
+        if item is None:
             return
-        if self.runs.meeting_recording_error:
+        if item["recording_error"]:
             self.tray.showMessage(
                 t("Dikte: interrupted meeting written up"),
                 t("The minutes cover only the saved part of the meeting. "
@@ -1271,8 +1290,10 @@ class Dikte:
 
     def _on_meeting_failed(self, base, error):
         # The same door, for the failure of a run nobody is waiting on.
-        if not self.runs.meeting_over(base, {"ok": False, "base": base,
-                                             "error": error}):
+        item = self.runs.meeting_over(base, {"ok": False, "base": base,
+                                             "error": error})
+        self._run_next_minutes()
+        if item is None:
             return
         first_line = error.strip().splitlines()[0]
         if self.runs.state == IDLE:
@@ -1291,8 +1312,10 @@ class Dikte:
         this message names the durable copy and that real recovery path rather
         than promising a retry against a row that does not exist yet.
         """
-        if not self.runs.meeting_over(base, {"ok": False, "base": base,
-                                             "error": error, "path": path}):
+        item = self.runs.meeting_over(base, {"ok": False, "base": base,
+                                             "error": error, "path": path})
+        self._run_next_minutes()
+        if item is None:
             return
         if self.runs.state == IDLE:
             self.overlay.show_error(t("Meeting index failed: {error}", error=error))
@@ -1309,7 +1332,18 @@ class Dikte:
         self.meeting_ticker.stop()
         if self.overlay.state == "meeting":
             self.overlay.dismiss()
-        self.runs.meeting_ended({"ok": False, "error": message})
+        if self.runs.meeting_recording:
+            self.runs.meeting_ended({"ok": False, "error": message})
+        else:
+            # The recorder failed inside stop(), after the recording was
+            # queued: the failure belongs to the newest one whose audio never
+            # landed, and its waiting request hears it.
+            lost = [item for item in self.runs.minutes_queue
+                    if item["entry"] is None]
+            if lost:
+                self.runs.meeting_over(lost[-1]["base"],
+                                       {"ok": False, "error": message})
+                self._run_next_minutes()
         # Reported where a dictation's error is, and no more than that: it
         # went through _on_error once, which set the dictation to idle and
         # told its waiting request the meeting's error, with the dictation's
@@ -1778,7 +1812,7 @@ class Dikte:
             self.settings_window.file.stop()
         # A write-up in flight, whoever started it: the minutes page's
         # "Write it up" runs the worker without the meeting machine moving.
-        if runs.meeting_state == M_WORKING or self.meetings.busy:
+        if runs.minutes_queue or self.meetings.busy:
             self.meetings.stop()
         # Whatever waits on a live answer will not happen now: its recording
         # is kept, where the File tab can try again from it. Ahead of the
@@ -1821,7 +1855,7 @@ class Dikte:
             self.meeting_ticker.stop()
             self.meeting_recorder.stop()
         if (self._meeting_finishing
-                or runs.meeting_state in (M_RECORDING, M_WORKING)):
+                or runs.meeting_recording or runs.minutes_queue):
             finished = self.meeting_recorder.wait_finished(timeout=8)
             # Queued Qt signals will not run after the application exits.
             # Claim the closed file here, once, so Minutes can resume it.

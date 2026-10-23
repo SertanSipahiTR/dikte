@@ -117,7 +117,7 @@ class ControllerIntegration(DikteTest):
             play.assert_called_once_with("start")
             controller._cue("done")
             play.assert_called_once_with("start")
-            controller.runs.meeting_state = dikte.M_RECORDING
+            controller.runs.meeting_started("20260801-100000")
             controller._cue("start")
             play.assert_called_once_with("start")
 
