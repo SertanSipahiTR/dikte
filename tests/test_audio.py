@@ -2422,3 +2422,106 @@ class MeetingToWav(DikteTest):
         self.assertTrue([e for e in entries
                          if getpass.getuser().lower() in e.lower()],
                         "the account that owns the meeting cannot read it")
+
+
+class ScriptedProcess(FakeProcess):
+    """A recorder that does something just before a numbered read of stdout,
+    so that a mute lands between two blocks of a buffer otherwise read in a
+    moment. Reads count from 1."""
+
+    def __init__(self, data, before):
+        super().__init__(data)
+        self._data = self.stdout
+        self.stdout = self
+        self._before = before
+        self._reads = 0
+
+    def read(self, count):
+        self._reads += 1
+        action = self._before.get(self._reads)
+        if action:
+            action()
+        return self._data.read(count)
+
+
+class MutedMicrophone(DikteTest):
+    """While Teams says muted, the left channel of the file says nothing.
+
+    Teams keeps the microphone open when somebody mutes, so the recorder
+    writes the silence itself.
+    """
+
+    capture_patches = MeetingToWav.capture_patches
+
+    def record(self, data, before_read=None, name="muted.wav"):
+        """Record `data`; `before_read` maps a read number to what is done
+        with the recorder just before it, and gets the recorder."""
+        recorder = audio.MeetingRecorder()
+        warnings, levels = [], []
+        recorder.warned.connect(warnings.append)
+        recorder.levels.connect(lambda mine, theirs: levels.append((mine, theirs)))
+        path = str(self.path("meetings", name))
+        before = {number: (lambda act=act: act(recorder))
+                  for number, act in (before_read or {}).items()}
+        with self.capture_patches(ScriptedProcess(data, before)):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            _app.processEvents()
+            recorder.stop()
+            settle(recorder)
+        return recorder, path, warnings, levels
+
+    def channels(self, path):
+        with contextlib.closing(wave.open(path, "rb")) as wav:
+            samples = array.array("h")
+            samples.frombytes(wav.readframes(wav.getnframes()))
+        return samples[0::2], samples[1::2]
+
+    def test_a_muted_block_is_written_with_a_silent_left_channel(self):
+        block = audio.CHUNK_FRAMES * 16
+        source = tone(3.0)
+        _, path, _, levels = self.record(
+            stereo(source, source),
+            {17: lambda r: r.set_mic_muted(True),
+             33: lambda r: r.set_mic_muted(False)})
+        left, right = self.channels(path)
+        original = array.array("h")
+        original.frombytes(source)
+        self.assertEqual(list(left[block:2 * block]), [0] * block)
+        self.assertEqual(right, original)
+        self.assertEqual(left[:block], original[:block])
+        self.assertEqual(left[2 * block:], original[2 * block:])
+        self.assertEqual(levels[16][0], 0.0)
+        self.assertGreater(levels[16][1], 0.0)
+        self.assertGreater(levels[15][0], 0.0)
+
+    def test_a_mute_longer_than_the_quiet_window_raises_no_warning(self):
+        seconds = audio.QUIET_MIC_SECONDS + 2
+        _, _, warnings, _ = self.record(
+            stereo(tone(seconds), tone(seconds)),
+            {1: lambda r: r.set_mic_muted(True)})
+        self.assertEqual(warnings, [])
+
+    def test_a_new_recording_starts_unmuted(self):
+        recorder, _, _, _ = self.record(
+            stereo(tone(0.5), tone(0.5)),
+            {1: lambda r: r.set_mic_muted(True)})
+        path = str(self.path("meetings", "second.wav"))
+        with self.capture_patches(FakeProcess(stereo(tone(0.5), tone(0.5)))):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            recorder.stop()
+            settle(recorder)
+        left, _ = self.channels(path)
+        self.assertTrue(any(left))
+
+    @staticmethod
+    def pairs(left, right):
+        return stereo(array.array("h", left).tobytes(),
+                      array.array("h", right).tobytes())
+
+    def test_silence_left_leaves_the_right_channel_alone(self):
+        self.assertEqual(audio._silence_left(self.pairs([1, 2], [3, 4])),
+                         self.pairs([0, 0], [3, 4]))
+
+

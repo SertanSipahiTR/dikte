@@ -1198,6 +1198,7 @@ class MeetingRecorder(QObject):
         self._mic_window = collections.deque()
         self._mic_window_frames = 0
         self._mic_warning_sent = False
+        self._mic_muted = False
         self._cancelled = False
         self._stopping = False
         self._lock = threading.Lock()
@@ -1288,6 +1289,7 @@ class MeetingRecorder(QObject):
         self._mic_window.clear()
         self._mic_window_frames = 0
         self._mic_warning_sent = False
+        self._mic_muted = False
         self._cancelled = False
         self._stopping = False
         self._landed = None
@@ -1297,6 +1299,12 @@ class MeetingRecorder(QObject):
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
         return True
+
+    def set_mic_muted(self, muted):
+        """Teams keeps the microphone open when somebody mutes, so the left
+        channel is written as silence here for as long as they are."""
+        with self._lock:
+            self._mic_muted = bool(muted)
 
     def _capture_status(self, state, message):
         if self._stopping or self._cancelled:
@@ -1321,6 +1329,10 @@ class MeetingRecorder(QObject):
                 chunk = stdout.read(block)
                 if not chunk:
                     break
+                with self._lock:
+                    muted = self._mic_muted
+                if muted:
+                    chunk = _silence_left(chunk)
                 mine, theirs = stereo_levels(chunk)
                 mic_zero_frames = _left_zero_samples(chunk)
                 with self._lock:
@@ -1329,9 +1341,12 @@ class MeetingRecorder(QObject):
                     self._wav.writeframes(chunk)
                     frames = len(chunk) // (SAMPLE_WIDTH * 2)
                     self._frames += frames
-                    self._mic_window.append((frames, mic_zero_frames))
-                    self._mic_window_frames += frames
-                    self._mic_zero_frames += mic_zero_frames
+                    # A muted block says nothing about the microphone, so the
+                    # quiet-microphone window does not see it.
+                    if not muted:
+                        self._mic_window.append((frames, mic_zero_frames))
+                        self._mic_window_frames += frames
+                        self._mic_zero_frames += mic_zero_frames
                     window = RATE * QUIET_MIC_SECONDS
                     while (self._mic_window
                            and self._mic_window_frames - self._mic_window[0][0] >= window):
@@ -1528,6 +1543,17 @@ def stereo_levels(chunk):
     samples.frombytes(chunk[:usable])
     left, right = samples[0::2], samples[1::2]
     return _peak(left), _peak(right)
+
+
+def _silence_left(chunk):
+    """The same interleaved stereo s16 with the left samples zeroed."""
+    samples = array.array("h")
+    usable = len(chunk) - (len(chunk) % 4)
+    if usable <= 0:
+        return chunk
+    samples.frombytes(chunk[:usable])
+    samples[0::2] = array.array("h", bytes(usable // 2))
+    return samples.tobytes() + chunk[usable:]
 
 
 def _left_zero_samples(chunk):
