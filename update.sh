@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Dikte updater: pull, put the launchers back, restart what was running.
+# Dikte updater: pull and put owned launchers back.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$(command -v python3 || true)"
-USER_NAME="$(id -un)"
 
 say()  { printf '  %s\n' "$1"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
@@ -95,15 +94,10 @@ cancel_shortcut="$(setting cancel_shortcut)"
 # Positional, so a chosen discard key cannot be passed without the other one.
 "$DIR/install.sh" "${shortcut:-Ctrl+Space}" "${cancel_shortcut:-}"
 
-# 5. The running instance ---------------------------------------------------
-# It is still running the code from before the pull.
-if pgrep -u "$USER_NAME" -f 'dikte\.py' >/dev/null 2>&1; then
-  if [[ -n "$PY" ]] && "$PY" "$DIR/dikte.py" restart >/dev/null 2>&1; then
-    ok "Restarted, so the new version is the one running"
-  else
-    warn "Could not restart it; use the tray menu → Restart"
-  fi
-else
-  say "Dikte was not running. Start it with:  dikte"
-fi
+# 5. Running instances ------------------------------------------------------
+# The IPC socket is shared by checkouts. A generic `pgrep dikte.py` result
+# cannot prove which checkout owns it, so an automatic restart could restart
+# upstream instead. The running instance should be restarted from its tray.
+say "If this checkout is running, use its tray menu → Restart to load the update."
+say "Otherwise start it with:  \"$PY\" \"$DIR/dikte.py\""
 echo

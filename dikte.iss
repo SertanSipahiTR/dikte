@@ -29,7 +29,7 @@ AppPublisher=Sertan Sipahi
 ; build. Settings and recordings deliberately keep the established Dikte data
 ; namespace so an existing user does not lose their history during migration.
 DefaultDirName={localappdata}\Programs\Dikte-sertansipahitr
-DefaultGroupName=Dikte
+DefaultGroupName=Dikte (sertansipahitr)
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -67,70 +67,156 @@ Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 ; a stale numpy that nothing runs and nothing removes. CloseApplications
 ; has seen to it that nothing of the old version is running by now.
 Type: filesandordirs; Name: "{app}\_internal"
-; A shortcut in the Startup folder is how a checkout was started at sign-in.
-; The registry entry this setup writes replaces it, and both left in place
-; would be two Diktes at every sign-in. Only under the autostart task:
-; somebody who unticked the box has not asked for their checkout's entry to go.
-Type: files; Name: "{userstartup}\Dikte.lnk"; Tasks: autostart
-
-[Icons]
-Name: "{autoprograms}\Dikte"; Filename: "{app}\Dikte.exe"
-
-[Registry]
-; Starting at sign-in, as a registry value rather than a shortcut in the
-; Startup folder: it is the one place the setup program and the uninstaller
-; can both read and write without a COM library between them.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
-    ValueType: string; ValueName: "Dikte"; ValueData: """{app}\Dikte.exe"""; \
-    Flags: uninsdeletevalue; Tasks: autostart
-; And taking it away again, for an update where the box was unticked. Both
-; lines delete on uninstall, so the entry goes whichever way it got there.
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
-    ValueType: none; ValueName: "Dikte"; \
-    Flags: deletevalue uninsdeletevalue; Tasks: not autostart
 
 [Run]
 Filename: "{app}\Dikte.exe"; Description: "Start Dikte"; \
     Flags: nowait postinstall skipifsilent
 
 [Code]
-{ The `dikte` command. WindowsApps is already on the user's PATH, so a .cmd
-  left there runs from any terminal without touching the PATH and without an
-  administrator; the alternative is an environment variable edit that every
-  open terminal misses. It names dikte-cli.exe, the console executable, which
-  is the one that can print to the terminal it was typed in. }
+{ WindowsApps is on the user's PATH. Always provide a fork-specific command;
+  claim the short `dikte` name only when absent or already owned by this
+  installation. Never remove a value or file another installation owns. }
+
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  ForkRunName = 'Dikte-sertansipahitr';
+  ShortcutDescription = 'Dikte (sertansipahitr): press the shortcut, talk, and it types';
+
+function ShortcutPath(): String;
+begin
+  Result := ExpandConstant('{autoprograms}\Dikte (sertansipahitr).lnk');
+end;
+
+function OwnsShortcut(RequireInstalledTarget: Boolean): Boolean;
+var
+  Shell, Link: Variant;
+begin
+  Result := False;
+  if not FileExists(ShortcutPath()) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(ShortcutPath());
+    Result := (String(Link.Description) = ShortcutDescription) and
+      ((not RequireInstalledTarget) or
+       SameText(String(Link.TargetPath), ExpandConstant('{app}\Dikte.exe')));
+  except
+    Log('Could not inspect Start Menu shortcut: ' + ShortcutPath());
+  end;
+end;
+
+procedure WriteOwnedShortcut();
+begin
+  if FileOrDirExists(ShortcutPath()) and not OwnsShortcut(False) then begin
+    Log('Preserving foreign Start Menu shortcut: ' + ShortcutPath());
+    Exit;
+  end;
+  try
+    CreateShellLink(ShortcutPath(), ShortcutDescription,
+      ExpandConstant('{app}\Dikte.exe'), '', ExpandConstant('{app}'),
+      ExpandConstant('{app}\Dikte.exe'), 0, SW_SHOWNORMAL);
+  except
+    Log('Could not write Start Menu shortcut: ' + ShortcutPath());
+  end;
+end;
 
 function ShimDir(): String;
 begin
   Result := ExpandConstant('{localappdata}\Microsoft\WindowsApps');
 end;
 
-function ShimPath(): String;
+function ShimPath(Name: String): String;
 begin
-  Result := ShimDir() + '\dikte.cmd';
+  Result := ShimDir() + '\' + Name + '.cmd';
+end;
+
+function RunCommand(): String;
+begin
+  Result := '"' + ExpandConstant('{app}\Dikte.exe') + '" --autostart';
+end;
+
+function OwnsRunCommand(Existing: String): Boolean;
+begin
+  { Accept this installation's previous command when upgrading. Other
+    installations and source-checkout commands keep their own ownership. }
+  Result := (Existing = RunCommand()) or
+    (Existing = '"' + ExpandConstant('{app}\Dikte.exe') + '"');
+end;
+
+function ShimBody(): String;
+begin
+  Result := '@echo off' + #13#10
+          + 'rem Dikte installer: io.github.sertansipahitr.dikte' + #13#10
+          + '"' + ExpandConstant('{app}\dikte-cli.exe') + '" %*' + #13#10;
+end;
+
+function OwnsShim(Path: String): Boolean;
+var
+  Existing: AnsiString;
+begin
+  Result := LoadStringFromFile(Path, Existing) and
+    ((String(Existing) = ShimBody()) or
+     (String(Existing) = '@echo off' + #13#10 +
+       '"' + ExpandConstant('{app}\dikte-cli.exe') + '" %*' + #13#10));
+end;
+
+procedure WriteOwnedShim(Name: String);
+var
+  Path: String;
+begin
+  Path := ShimPath(Name);
+  if not FileExists(Path) or OwnsShim(Path) then begin
+    if not SaveStringToFile(Path, ShimBody(), False) then
+      Log('Could not write command launcher: ' + Path);
+  end else
+    Log('Preserving foreign command launcher: ' + Path);
+end;
+
+procedure RemoveOwnedRun(Name: String);
+var
+  Existing: String;
+begin
+  if RegQueryStringValue(HKCU, RunKey, Name, Existing) and
+     OwnsRunCommand(Existing) then
+    RegDeleteValue(HKCU, RunKey, Name);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Shim: String;
+  Existing: String;
 begin
-  if CurStep = ssPostInstall then begin
-    if DirExists(ShimDir()) then begin
-      Shim := '@echo off' + #13#10
-            + '"' + ExpandConstant('{app}\dikte-cli.exe') + '" %*' + #13#10;
-      SaveStringToFile(ShimPath(), Shim, False);
-    end;
+  if CurStep <> ssPostInstall then Exit;
+  WriteOwnedShortcut();
+  if DirExists(ShimDir()) then begin
+    WriteOwnedShim('dikte-sertansipahitr');
+    WriteOwnedShim('dikte');
   end;
+  if WizardIsTaskSelected('autostart') then begin
+    if RegValueExists(HKCU, RunKey, ForkRunName) then begin
+      if RegQueryStringValue(HKCU, RunKey, ForkRunName, Existing) and
+         OwnsRunCommand(Existing) then begin
+        if not RegWriteStringValue(HKCU, RunKey, ForkRunName, RunCommand()) then
+          Log('Could not refresh fork autostart value');
+      end else
+        Log('Preserving foreign autostart value: ' + ForkRunName);
+    end else if not RegWriteStringValue(HKCU, RunKey, ForkRunName, RunCommand()) then
+      Log('Could not write fork autostart value');
+  end else
+    RemoveOwnedRun(ForkRunName);
+  { Migrate only the fork's old shared value; preserve upstream's Dikte. }
+  if RegQueryStringValue(HKCU, RunKey, 'Dikte', Existing) and
+     OwnsRunCommand(Existing) then
+    RegDeleteValue(HKCU, RunKey, 'Dikte');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  Shim: AnsiString;
 begin
-  { Only the shim this setup wrote, which is the one naming its dikte-cli.exe:
-    a shim somebody else wrote is not this uninstaller's to take. }
-  if CurUninstallStep = usUninstall then
-    if LoadStringFromFile(ShimPath(), Shim)
-       and (Pos(ExpandConstant('{app}\dikte-cli.exe'), Shim) > 0) then
-      DeleteFile(ShimPath());
+  if CurUninstallStep <> usUninstall then Exit;
+  if OwnsShortcut(True) then
+    DeleteFile(ShortcutPath());
+  RemoveOwnedRun(ForkRunName);
+  RemoveOwnedRun('Dikte');
+  if OwnsShim(ShimPath('dikte-sertansipahitr')) then
+    DeleteFile(ShimPath('dikte-sertansipahitr'));
+  if OwnsShim(ShimPath('dikte')) then
+    DeleteFile(ShimPath('dikte'));
 end;

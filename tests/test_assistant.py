@@ -314,6 +314,13 @@ class WorkingDir(DikteTest):
         conf = self.config(assistant_dir="/no/such/place")
         self.assertEqual(assistant.working_dir(conf), str(cfg.DATA_DIR / "agent"))
 
+    def test_failure_to_prepare_own_directory_does_not_run_in_home(self):
+        with mock.patch.object(cfg, "make_private_dir", side_effect=OSError("denied")):
+            with self.assertRaises(assistant.AssistantError) as caught:
+                assistant.working_dir(self.config())
+        self.assertIn("agent", str(caught.exception))
+        self.assertIn("denied", str(caught.exception))
+
 
 class Labels(DikteTest):
     def test_a_tool_the_table_knows(self):

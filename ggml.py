@@ -883,12 +883,38 @@ def _file_name(name):
     return "" if last in (".", "..") else last
 
 
-def whisper_model_path(name):
-    return MODELS_DIR / "whisper" / _file_name(name)
+def models_dir(value=""):
+    """Resolve one job's model folder without changing process-wide paths.
+
+    A new absolute directory is allowed: the first download creates it. A
+    configured file or relative path is rejected before anything is written.
+    """
+    if value is None:
+        value = ""
+    if not isinstance(value, (str, os.PathLike)):
+        raise ValueError(t("The model folder must be an absolute path."))
+    value = os.fspath(value).strip()
+    if "\x00" in value:
+        raise ValueError(t("The model folder must be an absolute path."))
+    chosen = pathlib.Path(value).expanduser() if value else MODELS_DIR
+    if not chosen.is_absolute():
+        raise ValueError(t("The model folder must be an absolute path."))
+    chosen = pathlib.Path(os.path.normpath(chosen))
+    try:
+        if chosen.exists() and not chosen.is_dir():
+            raise ValueError(t("The model folder points to a file."))
+    except OSError as exc:
+        raise ValueError(t("Could not read the model folder: {error}",
+                           error=exc)) from exc
+    return chosen
 
 
-def llm_model_path(name):
-    return MODELS_DIR / "llm" / _file_name(name)
+def whisper_model_path(name, directory=""):
+    return models_dir(directory) / "whisper" / _file_name(name)
+
+
+def llm_model_path(name, directory=""):
+    return models_dir(directory) / "llm" / _file_name(name)
 
 
 def _set_by_hand(value, path_of):
@@ -900,12 +926,12 @@ def _set_by_hand(value, path_of):
     return pathlib.Path(value) if value and os.path.isabs(value) else path_of(value)
 
 
-def configured_whisper_model(value):
-    return _set_by_hand(value, whisper_model_path)
+def configured_whisper_model(value, directory=""):
+    return _set_by_hand(value, lambda name: whisper_model_path(name, directory))
 
 
-def configured_llm_model(value):
-    return _set_by_hand(value, llm_model_path)
+def configured_llm_model(value, directory=""):
+    return _set_by_hand(value, lambda name: llm_model_path(name, directory))
 
 
 def have_model(path):
@@ -913,12 +939,12 @@ def have_model(path):
     return path.is_file() and path.stat().st_size > 0
 
 
-def installed_whisper_models():
-    return sorted(p.name for p in (MODELS_DIR / "whisper").glob("*.bin"))
+def installed_whisper_models(directory=""):
+    return sorted(p.name for p in (models_dir(directory) / "whisper").glob("*.bin"))
 
 
-def installed_llm_models():
-    return sorted(p.name for p in (MODELS_DIR / "llm").glob("*.gguf"))
+def installed_llm_models(directory=""):
+    return sorted(p.name for p in (models_dir(directory) / "llm").glob("*.gguf"))
 
 
 def delete_model(path):
@@ -995,6 +1021,14 @@ class Server:
         # take a minute and which two threads must not both do.
         self._lock = threading.Lock()
         self._starting = threading.Lock()
+        # A canceled HTTP request may leave the local backend computing. One
+        # request at a time lets its owner stop that process before the next
+        # local request is admitted and starts a fresh one.
+        self._request_lock = threading.Lock()
+        self._request_owner = None
+        self._request_settings = None
+        self._stop_pending = 0
+        self._stop_serial = 0
         # A stop asked for while a load held _starting: taken by the load
         # itself once the model is in, rather than waited out by a caller
         # on the interface thread.
@@ -1047,9 +1081,10 @@ class Server:
         with self._lock:
             return self._idle
 
-    def _settings_key(self):
+    def _settings_key(self, settings=None):
         """What a running server would have to be restarted for."""
-        return json.dumps(self._settings, sort_keys=True, default=str)
+        return json.dumps(self._settings if settings is None else settings,
+                          sort_keys=True, default=str)
 
     # ---- process ---------------------------------------------------------
 
@@ -1070,21 +1105,37 @@ class Server:
 
     def serve(self):
         """The base URL of a server that is up and running the current settings."""
-        ready = self._current_url()
+        if self._request_owner != threading.get_ident():
+            with self._lock:
+                stop_serial = self._stop_serial
+            with self._request_lock:
+                with self._lock:
+                    if self._stop_serial != stop_serial:
+                        raise LocalError(t("The model was stopped while it was waiting to load."))
+                return self._serve(expected_stop_serial=stop_serial)
+        return self._serve()
+
+    def _serve(self, expected_stop_serial=None):
+        with self._lock:
+            settings = (dict(self._request_settings)
+                        if self._request_owner == threading.get_ident()
+                        and self._request_settings is not None
+                        else dict(self._settings))
+        key = self._settings_key(settings)
+        ready = self._current_url(key)
         if ready:
             return ready
         with self._starting:
             # Somebody may have started it while this thread waited its turn.
-            ready = self._current_url()
+            ready = self._current_url(key)
             if ready:
                 return ready
             # _stop_now rather than stop(): this thread already holds
             # _starting, and the public stop() waits for it. No wish is
             # spent here: one made while this kills is for the load that
             # follows, not for the corpse.
-            self._stop_now()
-            with self._lock:
-                settings, key = dict(self._settings), self._settings_key()
+            self._stop_now(preserve_if_owned=True,
+                           expected_stop_serial=expected_stop_serial)
             try:
                 proc, port, log = self._launch(settings)
             except BaseException:
@@ -1111,7 +1162,7 @@ class Server:
             threading.Thread(target=self._watch, args=(proc,), daemon=True).start()
             return self.base_url()
 
-    def _current_url(self):
+    def _current_url(self, key=None):
         """The address of a server running the current settings, or "".
 
         Asking counts as using it: everything that asks is about to send a
@@ -1120,13 +1171,15 @@ class Server:
         """
         with self._lock:
             up = self._proc is not None and self._proc.poll() is None
-            if not (up and self._key == self._settings_key()):
+            owner = self._request_owner == threading.get_ident()
+            if not (up and self._key == (key or self._settings_key())
+                    and (not self._stop_pending or owner)):
                 return ""
             self._used = time.monotonic()
             return f"http://{HOST}:{self._port}/v1"
 
     @contextlib.contextmanager
-    def busy(self):
+    def busy(self, aborter=None, settings=None):
         """Hold the model for the length of one request.
 
         A dictation is over a second after the address was handed out, but
@@ -1134,16 +1187,55 @@ class Server:
         Without the count the watcher would unload the model out from under
         the request that started it.
         """
-        with self._lock:
-            self._busy += 1
+        # A waiting job can itself be canceled without ever reaching a model.
+        while not self._request_lock.acquire(timeout=0.05):
+            if aborter is not None:
+                aborter.check()
         try:
-            yield
-        finally:
+            # A stop requested while the previous lease ran must finish before
+            # this job can reuse its process. The async stopper may be queued
+            # behind us; whichever gets the lock first spends the request.
+            while not self._starting.acquire(timeout=0.05):
+                if aborter is not None:
+                    aborter.check()
+            try:
+                with self._lock:
+                    pending = bool(self._stop_pending)
+                if pending:
+                    self._stop_now()
+                    self._wishes_spent()
+            finally:
+                self._starting.release()
+            if aborter is not None:
+                aborter.check()
             with self._lock:
-                # A hold outliving the server it was taken against only keeps
-                # the next one loaded a moment longer, the safe way round.
-                self._busy -= 1
-                self._used = time.monotonic()
+                self._request_owner = threading.get_ident()
+                self._request_settings = dict(settings) if settings is not None else None
+                self._busy += 1
+            try:
+                if aborter is None:
+                    yield
+                else:
+                    # Aborter's socket callback releases the blocked client;
+                    # this callback stops the process still computing its
+                    # answer. stop(False) never waits on the UI thread.
+                    with aborter.holding(lambda: self.stop(wait=False, force=True)):
+                        yield
+            finally:
+                with self._lock:
+                    stale = (self._proc is not None
+                             and self._key != self._settings_key())
+                if (aborter is not None and aborter.aborted) or stale:
+                    # Keep the lease until the canceled or reconfigured
+                    # process is gone. A queued job then starts its own model.
+                    self.stop(wait=True)
+                with self._lock:
+                    self._busy -= 1
+                    self._used = time.monotonic()
+                    self._request_owner = None
+                    self._request_settings = None
+        finally:
+            self._request_lock.release()
 
     def _idle_now(self, proc):
         """Whether `proc` is still ours and has sat unused long enough."""
@@ -1219,7 +1311,9 @@ class Server:
                 cfg.make_private_dir(log.parent)
                 if not log.exists():
                     log.touch()
-                    cfg.restrict_to_owner(log)
+                # An earlier attempt may have created the file and then
+                # failed to set its permissions. Check it before every write.
+                cfg.restrict_to_owner(log)
                 sink = open(log, "wb")
             except OSError as exc:
                 raise LocalError(t("Could not start {name}: {error}",
@@ -1295,7 +1389,7 @@ class Server:
         except subprocess.TimeoutExpired:
             pass
 
-    def stop(self, wait=True):
+    def stop(self, wait=True, force=False):
         """Stop the server, and a launch in flight with it.
 
         Taking _starting means a stop cannot slide past a launch: serve()
@@ -1310,15 +1404,29 @@ class Server:
                 self._stop_now()
                 self._wishes_spent()
             return
-        if self._starting.acquire(blocking=False):
-            try:
-                self._stop_now()
-                self._wishes_spent()
-            finally:
-                self._starting.release()
-            return
+        # Cancellation of the sole active request must reach its process now.
+        # Settings and preload stops wait for that request's lease instead.
         with self._lock:
-            self._stop_wanted = True
+            self._stop_serial += 1
+            serial = self._stop_serial
+            # A preload has no request lease owner and can cancel its launch.
+            # Settings changes during an owned job wait for that job instead.
+            if self._starting.locked() and (force or self._request_owner is None):
+                self._stop_wanted = True
+            self._stop_pending = serial
+        threading.Thread(target=self._stop_expected, args=(serial, force),
+                         daemon=True).start()
+
+    def _stop_expected(self, serial, force):
+        """Finish an async stop without killing a newer request's process."""
+        lease = contextlib.nullcontext() if force else self._request_lock
+        with lease:
+            with self._starting:
+                with self._lock:
+                    pending = self._stop_pending == serial
+                if pending:
+                    self._stop_now()
+                    self._wishes_spent()
 
     def _wishes_spent(self):
         """Every stop asked for so far has been answered by an actual stop.
@@ -1332,11 +1440,18 @@ class Server:
         with self._lock:
             self._stop_wanted = False
 
-    def _stop_now(self):
+    def _stop_now(self, preserve_if_owned=False, expected_stop_serial=None):
         """stop() for a thread that already holds _starting."""
         with self._lock:
+            if (expected_stop_serial is not None
+                    and self._stop_serial != expected_stop_serial):
+                raise LocalError(t("The model was stopped while it was waiting to load."))
+            preserve_pending = (preserve_if_owned and self._stop_pending
+                                and self._request_owner == threading.get_ident())
             proc, self._proc = self._proc, None
             self._port, self._log, self._key = 0, "", None
+            if not preserve_pending:
+                self._stop_pending = 0
         self._kill(proc, gently=True)
         if proc is not None:
             self._forget()
@@ -1452,7 +1567,10 @@ def _whisper_args(settings):
     if not binary:
         raise LocalError(t("whisper.cpp is not installed. Settings → API and "
                            "models → Download."))
-    model = configured_whisper_model(settings["model"])
+    try:
+        model = configured_whisper_model(settings["model"], settings.get("models_dir", ""))
+    except ValueError as exc:
+        raise LocalError(str(exc)) from exc
     if not settings["model"] or not have_model(model):
         raise LocalError(t("No whisper model has been downloaded yet. "
                            "Settings → API and models → Download."))
@@ -1480,7 +1598,10 @@ def _llm_args(settings):
     if not binary:
         raise LocalError(t("llama.cpp is not installed. Settings → API and "
                            "models → Download."))
-    model = configured_llm_model(settings["model"])
+    try:
+        model = configured_llm_model(settings["model"], settings.get("models_dir", ""))
+    except ValueError as exc:
+        raise LocalError(str(exc)) from exc
     if not settings["model"] or not have_model(model):
         raise LocalError(t("No local cleanup model has been downloaded yet. "
                            "Settings → API and models → Download."))
@@ -1495,6 +1616,7 @@ def _llm_args(settings):
 
 whisper = Server(WHISPER, _whisper_args, {
     "model": "",
+    "models_dir": "",
     "threads": 0,
     "gpu": True,
     "binary": "",
@@ -1502,6 +1624,7 @@ whisper = Server(WHISPER, _whisper_args, {
 
 llm = Server(LLAMA, _llm_args, {
     "model": "",
+    "models_dir": "",
     "threads": 0,
     "gpu": True,
     "binary": "",

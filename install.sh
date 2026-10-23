@@ -31,9 +31,11 @@ if command -v parec >/dev/null || command -v pw-record >/dev/null; then
 else
   missing+=("pulseaudio-utils-or-pipewire-audio")
 fi
-if [[ "${XDG_SESSION_TYPE:-}" == "x11" ]]; then
+if [[ "${XDG_SESSION_TYPE:-}" == "x11" || ( -n "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ) ]]; then
+  USE_X11=1
   desktop_cmds=(xclip xdotool)
 else
+  USE_X11=0
   desktop_cmds=(wl-copy wl-paste ydotool)
 fi
 for cmd in "${audio_cmds[@]}" "${desktop_cmds[@]}"; do
@@ -51,7 +53,7 @@ else
 fi
 
 # 2. ydotoold --------------------------------------------------------------
-if [[ "${XDG_SESSION_TYPE:-}" != "x11" ]] && command -v ydotool >/dev/null; then
+if (( ! USE_X11 )) && command -v ydotool >/dev/null; then
   if systemctl --user is-active --quiet ydotool 2>/dev/null \
      || systemctl --user is-active --quiet ydotoold 2>/dev/null; then
     ok "ydotoold is running (auto-paste ready)"
@@ -63,36 +65,98 @@ fi
 
 # 3. Launchers -------------------------------------------------------------
 mkdir -p "$BIN_DIR" "$APP_DIR" "$AUTOSTART_DIR"
-ln -sf "$DIR/dikte.py" "$BIN_DIR/dikte"
+# An existing same-name launcher may belong to upstream or another install.
+# Preserve it. To replace one intentionally, move it aside yourself and rerun
+# this script; there is no automatic overwrite or backup to lose on uninstall.
+install_command() {
+  local path="$BIN_DIR/$1"
+  if [[ ! -e "$path" && ! -L "$path" ]]; then
+    ln -s "$DIR/dikte.py" "$path"
+  elif [[ -L "$path" && "$(readlink "$path")" == "$DIR/dikte.py" ]]; then
+    :
+  else
+    warn "Foreign command at $path preserved; move it aside to replace intentionally"
+  fi
+}
+install_command dikte-sertansipahitr
+install_command dikte
 chmod +x "$DIR/dikte.py"
-ok "Command installed: $BIN_DIR/dikte"
+if [[ -L "$BIN_DIR/dikte-sertansipahitr" && "$(readlink "$BIN_DIR/dikte-sertansipahitr")" == "$DIR/dikte.py" ]]; then
+  ok "Command installed: $BIN_DIR/dikte-sertansipahitr"
+fi
+if [[ -L "$BIN_DIR/dikte" && "$(readlink "$BIN_DIR/dikte")" == "$DIR/dikte.py" ]]; then
+  ok "Short command installed: $BIN_DIR/dikte"
+  start_command=dikte
+elif [[ -L "$BIN_DIR/dikte-sertansipahitr" && "$(readlink "$BIN_DIR/dikte-sertansipahitr")" == "$DIR/dikte.py" ]]; then
+  start_command=dikte-sertansipahitr
+else
+  start_command="\"$PY\" \"$DIR/dikte.py\""
+fi
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) warn "$BIN_DIR is not on your PATH. For fish: fish_add_path $BIN_DIR" ;;
 esac
 
-cat > "$APP_DIR/dikte.desktop" <<EOF
+owns_desktop() {
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  grep -Fqx "X-Dikte-Source=$DIR" "$1" \
+    || grep -Fqx "Exec=\"$PY\" \"$DIR/dikte.py\"" "$1"
+}
+
+write_desktop() {
+  local destination="$1" kind="$2"
+  if [[ -L "$destination" ]]; then
+    warn "Foreign launcher at $destination preserved; move it aside to replace intentionally"
+    return
+  fi
+  if [[ -e "$destination" && ! -f "$destination" ]]; then
+    warn "Foreign launcher at $destination preserved; move it aside to replace intentionally"
+    return
+  fi
+  if [[ -f "$destination" ]] && ! owns_desktop "$destination"; then
+    warn "Foreign launcher at $destination preserved; move it aside to replace intentionally"
+    return
+  fi
+  if [[ "$kind" == menu ]]; then
+    cat > "$destination" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Dikte
+Name=Dikte (sertansipahitr)
 Comment=Voice dictation: record, transcribe, clean up, paste
 Exec="$PY" "$DIR/dikte.py"
 Icon=audio-input-microphone
 Categories=Utility;AudioVideo;
 StartupNotify=false
+X-Dikte-Source=$DIR
 EOF
-ok "Application menu entry added"
-
-cat > "$AUTOSTART_DIR/dikte.desktop" <<EOF
+    ok "Application menu entry added"
+  else
+    cat > "$destination" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Dikte
+Name=Dikte (sertansipahitr)
 Exec="$PY" "$DIR/dikte.py"
 Icon=audio-input-microphone
 X-GNOME-Autostart-enabled=true
 StartupNotify=false
+X-Dikte-Source=$DIR
 EOF
-ok "Will start automatically on login"
+    ok "Will start automatically on login"
+  fi
+}
+
+MENU_LAUNCHER="$APP_DIR/io.github.sertansipahitr.dikte.desktop"
+AUTOSTART_LAUNCHER="$AUTOSTART_DIR/io.github.sertansipahitr.dikte.desktop"
+write_desktop "$MENU_LAUNCHER" menu
+write_desktop "$AUTOSTART_LAUNCHER" autostart
+# Migrate this checkout's old generic entries only after its namespaced
+# replacement exists. An upstream entry at the old name remains untouched.
+if owns_desktop "$MENU_LAUNCHER" && owns_desktop "$APP_DIR/dikte.desktop"; then
+  rm -f "$APP_DIR/dikte.desktop"
+fi
+if owns_desktop "$AUTOSTART_LAUNCHER" && owns_desktop "$AUTOSTART_DIR/dikte.desktop"; then
+  rm -f "$AUTOSTART_DIR/dikte.desktop"
+fi
 
 # 4. Global shortcuts ------------------------------------------------------
 # Two of them: one to start and stop, one to throw the recording away. The
@@ -130,11 +194,11 @@ if python3 -c 'import PyQt6.QtWidgets' 2>/dev/null; then
   fi
 else
   warn "PyQt6 is missing, so no shortcut was registered. Install it, then run:"
-  say  "dikte shortcut install toggle --combo '$SHORTCUT'"
+  say  "dikte-sertansipahitr shortcut install toggle --combo '$SHORTCUT'"
 fi
 
 echo
-ok "Done. Start it with:  dikte"
+ok "Done. Start it with:  $start_command"
 say "The settings window opens on first run: download a speech model, or add"
 say "an OpenAI or OpenRouter key instead."
 echo

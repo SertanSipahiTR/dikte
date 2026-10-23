@@ -28,7 +28,7 @@ sudo pacman -S --needed pipewire-audio wl-clipboard ydotool ffmpeg python-pyqt6
 systemctl --user enable --now ydotool     # needed for auto-paste
 
 ./install.sh                 # or:  ./install.sh "Meta+Space" "Meta+Shift+Space"
-dikte                        # the main window opens; settings too, on first run
+  dikte-sertansipahitr                # the main window opens; settings too, on first run
 ```
 
 On Ubuntu/GNOME X11, recording uses PulseAudio and clipboard/paste use the X11
@@ -44,7 +44,7 @@ or put [ffmpeg](https://ffmpeg.org/) on the PATH and run the checkout:
 ```powershell
 pip install -r requirements.txt
 python dikte.py                       # or build the setup (needs Inno Setup):
-pip install -r requirements-build.txt
+python -m pip install --require-hashes -r requirements-windows-build.lock  # Python 3.11 x64 build
 python build_windows.py --setup       # dist\Dikte-<version>-x64-setup.exe
 ```
 
@@ -59,10 +59,13 @@ recordings under `%LOCALAPPDATA%\Dikte`, readable by your account alone; an
 earlier Dikte's `~\.config\dikte` and `~\.local\share\dikte` are moved
 there the first time this one starts.
 
-`install.sh` adds the `dikte` command, a menu entry, an autostart entry and the
+`install.sh` adds the `dikte-sertansipahitr` command, a menu entry, an autostart entry and the
 two global shortcuts, whose keys are its two arguments. `./update.sh` pulls and
 puts all of that back, keeping the keys you chose; `./uninstall.sh` takes it away
 again and leaves your settings and dictations alone unless you pass `--purge`.
+It also adds the short `dikte` command when that name is free. Existing
+launchers for another checkout or application are preserved. Move one aside
+yourself before installing if you deliberately want to replace it.
 On a fork branch without tracking, choose the release channel explicitly:
 
 ```sh

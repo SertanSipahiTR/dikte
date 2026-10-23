@@ -1,6 +1,7 @@
 """What GitHub and Hugging Face are asked, and what is believed of the answer."""
 
 import json
+import urllib.request
 
 import hub
 from tests.support import DikteTest, fake_urlopen, http_error, url_error
@@ -33,6 +34,47 @@ MODELS = [
     {"id": "ggml-org/gpt-oss-20b-GGUF", "downloads": 47975},
     {"noid": True},
 ]
+
+
+class RedirectCredentials(DikteTest):
+    def redirect(self, target, headers):
+        request = urllib.request.Request("https://api.example.test/v1/models",
+                                         headers=headers)
+        return hub.PolicedRedirects().redirect_request(
+            request, None, 302, "Found", {}, target)
+
+    def test_credentials_stay_on_their_exact_origin(self):
+        for target in ("https://other.example.test/x",
+                       "https://api.example.test:8443/x",
+                       "http://localhost:8080/x"):
+            with self.subTest(target=target):
+                redirected = self.redirect(target, {
+                    "Authorization": "Bearer secret",
+                    "X-goog-api-key": "google-secret",
+                    "Xi-api-key": "eleven-secret",
+                    "User-Agent": "dikte-test",
+                })
+                names = {name.lower() for name, _ in redirected.header_items()}
+                self.assertFalse(names & {"authorization", "x-goog-api-key",
+                                          "xi-api-key"})
+                self.assertIn("user-agent", names)
+
+    def test_same_origin_keeps_provider_credentials(self):
+        redirected = self.redirect("https://api.example.test:443/next", {
+            "Authorization": "Bearer secret", "X-goog-api-key": "google-secret",
+            "Xi-api-key": "eleven-secret",
+        })
+        names = {name.lower(): value for name, value in redirected.header_items()}
+        self.assertEqual(names["authorization"], "Bearer secret")
+        self.assertEqual(names["x-goog-api-key"], "google-secret")
+        self.assertEqual(names["xi-api-key"], "eleven-secret")
+
+    def test_unauthenticated_cdn_redirect_keeps_download_headers(self):
+        redirected = self.redirect("https://cdn.example.test/model.gguf",
+                                   {"User-Agent": "dikte-test", "Range": "bytes=0-"})
+        names = {name.lower(): value for name, value in redirected.header_items()}
+        self.assertEqual(names["user-agent"], "dikte-test")
+        self.assertEqual(names["range"], "bytes=0-")
 
 
 class Releases(DikteTest):

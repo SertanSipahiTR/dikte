@@ -19,11 +19,13 @@ from PyQt6.QtCore import QObject, pyqtSignal
 import spawn
 from i18n import t
 
-DESKTOP_ID = "dikte-toggle.desktop"
-CANCEL_DESKTOP_ID = "dikte-cancel.desktop"
-MEETING_DESKTOP_ID = "dikte-meeting.desktop"
-ASK_DESKTOP_ID = "dikte-ask.desktop"
-PAUSE_DESKTOP_ID = "dikte-pause.desktop"
+OWNER = "io.github.sertansipahitr.dikte"
+SOURCE_ROOT = pathlib.Path(__file__).resolve().parent
+DESKTOP_ID = f"{OWNER}-toggle.desktop"
+CANCEL_DESKTOP_ID = f"{OWNER}-cancel.desktop"
+MEETING_DESKTOP_ID = f"{OWNER}-meeting.desktop"
+ASK_DESKTOP_ID = f"{OWNER}-ask.desktop"
+PAUSE_DESKTOP_ID = f"{OWNER}-pause.desktop"
 APPLICATIONS_DIR = pathlib.Path.home() / ".local/share/applications"
 DESKTOP_FILE = APPLICATIONS_DIR / DESKTOP_ID
 SHORTCUTS_FILE = pathlib.Path.home() / ".config/kglobalshortcutsrc"
@@ -57,17 +59,17 @@ DEFAULT_CANCEL = "Ctrl+Alt+J" if sys.platform == "win32" else "Ctrl+Alt+Space"
 # empty: only the toggle has one, since it is the key the application is
 # unusable without.
 SHORTCUTS = {
-    "toggle": Shortcut("toggle", DESKTOP_ID, "Dikte: start/stop recording",
+    "toggle": Shortcut("toggle", DESKTOP_ID, "Dikte (sertansipahitr): start/stop recording",
                        "shortcut", DEFAULT_TOGGLE),
-    "cancel": Shortcut("cancel", CANCEL_DESKTOP_ID, "Dikte: discard the recording",
+    "cancel": Shortcut("cancel", CANCEL_DESKTOP_ID, "Dikte (sertansipahitr): discard the recording",
                        "cancel_shortcut", ""),
-    "ask": Shortcut("ask", ASK_DESKTOP_ID, "Dikte: ask Claude Code",
+    "ask": Shortcut("ask", ASK_DESKTOP_ID, "Dikte (sertansipahitr): ask Claude Code",
                     "assistant_shortcut", ""),
     "meeting": Shortcut("meeting", MEETING_DESKTOP_ID,
-                        "Dikte: start/end a meeting recording",
+                        "Dikte (sertansipahitr): start/end a meeting recording",
                         "meeting_shortcut", ""),
     "pause": Shortcut("pause", PAUSE_DESKTOP_ID,
-                      "Dikte: pause/resume the recording", "pause_shortcut", ""),
+                      "Dikte (sertansipahitr): pause/resume the recording", "pause_shortcut", ""),
 }
 
 # --- evdev key codes (linux/input-event-codes.h) --------------------------
@@ -424,6 +426,20 @@ def _gnome_path(desktop_id):
     return f"/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/{name}/"
 
 
+def _legacy_id(desktop_id):
+    prefix = f"{OWNER}-"
+    return "dikte-" + desktop_id[len(prefix):] if desktop_id.startswith(prefix) else ""
+
+
+def _expected_command(desktop_id):
+    spec = next((item for item in SHORTCUTS.values()
+                 if item.desktop_id == desktop_id), None)
+    if spec is None:
+        return None
+    import ipc
+    return ipc.command_for(spec.verb)
+
+
 def gnome_accelerator(shortcut):
     """Translate Qt-style Ctrl+Alt+A into GNOME's <Primary><Alt>a syntax."""
     parts = [part.strip() for part in str(shortcut).split("+") if part.strip()]
@@ -481,7 +497,7 @@ def _gsettings_array(value):
 
 
 def install_gnome_shortcut(shortcut, exec_command,
-                           name="Dikte: start/stop recording",
+                           name="Dikte (sertansipahitr): start/stop recording",
                            desktop_id=DESKTOP_ID):
     path = _gnome_path(desktop_id)
     try:
@@ -489,10 +505,18 @@ def install_gnome_shortcut(shortcut, exec_command,
             "get", GNOME_MEDIA_SCHEMA, "custom-keybindings"
         ).stdout.strip()
         paths = _gsettings_array(current)
+        schema = f"{GNOME_BINDING_SCHEMA}:{path}"
+        if path in paths:
+            existing_name = ast.literal_eval(
+                _gsettings("get", schema, "name").stdout.strip())
+            existing_command = ast.literal_eval(
+                _gsettings("get", schema, "command").stdout.strip())
+            if (not str(existing_name).startswith("Dikte (sertansipahitr): ") or
+                    existing_command != exec_command):
+                return False, t("A different application owns this shortcut")
         if path not in paths:
             paths.append(path)
             _gsettings("set", GNOME_MEDIA_SCHEMA, "custom-keybindings", repr(paths))
-        schema = f"{GNOME_BINDING_SCHEMA}:{path}"
         _gsettings("set", schema, "name", repr(name))
         _gsettings("set", schema, "command", repr(exec_command))
         accelerator = gnome_accelerator(shortcut)
@@ -500,6 +524,19 @@ def install_gnome_shortcut(shortcut, exec_command,
             raise ValueError(t("Could not parse the shortcut: {shortcut}",
                                shortcut=shortcut))
         _gsettings("set", schema, "binding", repr(accelerator))
+        # This fork used unqualified `dikte-*.desktop` paths before it had an
+        # application namespace. Retire one only when its command still names
+        # this checkout; an upstream or other checkout keeps its binding.
+        legacy_id = _legacy_id(desktop_id)
+        legacy_path = _gnome_path(legacy_id) if legacy_id else ""
+        if legacy_path in paths:
+            old_schema = f"{GNOME_BINDING_SCHEMA}:{legacy_path}"
+            old_command = ast.literal_eval(
+                _gsettings("get", old_schema, "command").stdout.strip())
+            if old_command == exec_command:
+                paths.remove(legacy_path)
+                _gsettings("set", GNOME_MEDIA_SCHEMA, "custom-keybindings",
+                           repr(paths))
     except (ValueError, SyntaxError, subprocess.SubprocessError, OSError) as exc:
         return False, t("Could not register the GNOME shortcut: {error}", error=exc)
     return True, t("Shortcut saved: {shortcut}", shortcut=shortcut)
@@ -513,6 +550,33 @@ def remove_gnome_shortcut(desktop_id=DESKTOP_ID):
         ).stdout.strip()
         paths = _gsettings_array(current)
         if path in paths:
+            schema = f"{GNOME_BINDING_SCHEMA}:{path}"
+            name = ast.literal_eval(_gsettings("get", schema, "name").stdout.strip())
+            command = ast.literal_eval(
+                _gsettings("get", schema, "command").stdout.strip())
+            if (not str(name).startswith("Dikte (sertansipahitr): ") or
+                    command != _expected_command(desktop_id)):
+                return
+            paths.remove(path)
+            _gsettings("set", GNOME_MEDIA_SCHEMA, "custom-keybindings", repr(paths))
+    except (ValueError, SyntaxError, subprocess.SubprocessError, OSError):
+        pass
+
+
+def _remove_legacy_gnome_shortcut(desktop_id, exec_command):
+    legacy_id = _legacy_id(desktop_id)
+    if not legacy_id or exec_command is None:
+        return
+    path = _gnome_path(legacy_id)
+    try:
+        paths = _gsettings_array(_gsettings(
+            "get", GNOME_MEDIA_SCHEMA, "custom-keybindings").stdout.strip())
+        if path not in paths:
+            return
+        schema = f"{GNOME_BINDING_SCHEMA}:{path}"
+        command = ast.literal_eval(_gsettings(
+            "get", schema, "command").stdout.strip())
+        if command == exec_command:
             paths.remove(path)
             _gsettings("set", GNOME_MEDIA_SCHEMA, "custom-keybindings", repr(paths))
     except (ValueError, SyntaxError, subprocess.SubprocessError, OSError):
@@ -577,7 +641,7 @@ def listener_required():
     return sys.platform == "win32"
 
 
-def install_shortcut(shortcut, exec_command, name="Dikte: start/stop recording",
+def install_shortcut(shortcut, exec_command, name="Dikte (sertansipahitr): start/stop recording",
                      desktop_id=DESKTOP_ID):
     """Register the combination with the desktop, where there is one to ask.
 
@@ -597,8 +661,10 @@ def remove_shortcut(desktop_id=DESKTOP_ID):
         return
     if _gnome():
         remove_gnome_shortcut(desktop_id)
+        _remove_legacy_gnome_shortcut(desktop_id, _expected_command(desktop_id))
     else:
         remove_kde_shortcut(desktop_id)
+        _remove_legacy_kde_shortcut(desktop_id, _expected_command(desktop_id))
 
 
 def shortcut_status(desktop_id=DESKTOP_ID):
@@ -617,7 +683,52 @@ def desktop_name():
 
 # --- KDE ------------------------------------------------------------------
 
-def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recording",
+def _owns_kde_shortcut(path):
+    """Only a regular desktop file carrying this fork's marker is ours."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return (f"X-Dikte-Owner={OWNER}" in lines and
+                f"X-Dikte-Source={SOURCE_ROOT}" in lines)
+    except OSError:
+        return False
+
+
+def _legacy_kde_owned(path, exec_command):
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        return f"Exec={exec_command}" in path.read_text(
+            encoding="utf-8").splitlines()
+    except OSError:
+        return False
+
+
+def _remove_legacy_kde_shortcut(desktop_id, exec_command):
+    legacy_id = _legacy_id(desktop_id)
+    legacy_file = APPLICATIONS_DIR / legacy_id if legacy_id else None
+    if not legacy_file or exec_command is None or not _legacy_kde_owned(
+            legacy_file, exec_command):
+        return
+    try:
+        legacy_file.unlink()
+    except OSError:
+        return
+    for key in ("_launch", "_k_friendly_name"):
+        try:
+            subprocess.run(
+                ["kwriteconfig6", "--notify", "--file", "kglobalshortcutsrc",
+                 "--group", "services", "--group", legacy_id,
+                 "--key", key, "--delete"],
+                capture_output=True, timeout=10,
+                creationflags=spawn.NO_WINDOW,
+            )
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+
+def install_kde_shortcut(shortcut, exec_command, name="Dikte (sertansipahitr): start/stop recording",
                          desktop_id=DESKTOP_ID):
     """Write the desktop file and the kglobalshortcutsrc entry.
 
@@ -627,10 +738,15 @@ def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recordi
     desktop_file = APPLICATIONS_DIR / desktop_id
     try:
         desktop_file.parent.mkdir(parents=True, exist_ok=True)
+        if desktop_file.is_symlink() or (desktop_file.exists() and
+                not _owns_kde_shortcut(desktop_file)):
+            return False, t("A different application owns this shortcut")
         desktop_file.write_text(
             "[Desktop Entry]\n"
             f"Exec={exec_command}\n"
             f"Name={name}\n"
+            f"X-Dikte-Owner={OWNER}\n"
+            f"X-Dikte-Source={SOURCE_ROOT}\n"
             "NoDisplay=true\n"
             "StartupNotify=false\n"
             "Type=Application\n"
@@ -651,6 +767,8 @@ def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recordi
     except (subprocess.SubprocessError, OSError) as exc:
         return False, t("Could not write kglobalshortcutsrc: {error}", error=exc)
 
+    _remove_legacy_kde_shortcut(desktop_id, exec_command)
+
     return True, t(
         "Shortcut saved: {shortcut}\nKWin only reads this file at startup, so it "
         "will not fire until you log out and back in. To use it right away, turn "
@@ -660,8 +778,11 @@ def install_kde_shortcut(shortcut, exec_command, name="Dikte: start/stop recordi
 
 
 def remove_kde_shortcut(desktop_id=DESKTOP_ID):
+    desktop_file = APPLICATIONS_DIR / desktop_id
+    if not _owns_kde_shortcut(desktop_file):
+        return
     try:
-        (APPLICATIONS_DIR / desktop_id).unlink(missing_ok=True)
+        desktop_file.unlink(missing_ok=True)
     except OSError:
         pass
     # kwriteconfig6 deletes keys rather than groups, so both of the ones KDE
@@ -681,7 +802,7 @@ def remove_kde_shortcut(desktop_id=DESKTOP_ID):
 
 def kde_shortcut_status(desktop_id=DESKTOP_ID):
     """The registered shortcut, or None."""
-    if not (APPLICATIONS_DIR / desktop_id).exists():
+    if not _owns_kde_shortcut(APPLICATIONS_DIR / desktop_id):
         return None
     try:
         text = SHORTCUTS_FILE.read_text(encoding="utf-8")
@@ -709,12 +830,20 @@ def conflicting_shortcuts(shortcut, desktop_id=DESKTOP_ID):
         text = SHORTCUTS_FILE.read_text(encoding="utf-8")
     except OSError:
         return []
+    legacy_id = _legacy_id(desktop_id)
+    legacy_owned = False
+    if legacy_id and (APPLICATIONS_DIR / legacy_id).is_file():
+        command = _expected_command(desktop_id)
+        if command is not None:
+            legacy_owned = _legacy_kde_owned(
+                APPLICATIONS_DIR / legacy_id, command)
     hits, section = [], ""
     for line in text.splitlines():
         if line.startswith("["):
             section = line.strip("[]").replace("][", " / ")
             continue
-        if "=" not in line or desktop_id in section:
+        if ("=" not in line or desktop_id in section or
+                (legacy_owned and section.endswith(" / " + legacy_id))):
             continue
         key, _, value = line.partition("=")
         if shortcut.lower() in value.lower().split(","):

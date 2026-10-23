@@ -7,6 +7,7 @@ next time anybody presses Save. That is the failure this catches.
 """
 
 import os
+from pathlib import Path
 import threading
 import time
 import unittest
@@ -14,8 +15,11 @@ from unittest import mock
 
 from PyQt6 import sip
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QPalette
-from PyQt6.QtWidgets import QApplication, QMessageBox, QTabWidget
+from PyQt6.QtGui import QFont, QFontDatabase, QPalette
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import (
+    QApplication, QDialogButtonBox, QMessageBox, QScrollArea, QTabWidget,
+)
 
 import assistant
 import audio
@@ -257,6 +261,35 @@ class Settings(DikteTest):
         self.assertEqual(tabs.count(), 10)
         self.assertEqual(window.windowTitle(), "Dikte Settings")
 
+    def test_categories_and_save_fit_a_small_desktop_window(self):
+        font_path = Path("C:/Windows/Fonts/segoeui.ttf")
+        if font_path.exists():
+            self.addCleanup(_app.setFont, QFont(_app.font()))
+            font_id = QFontDatabase.addApplicationFont(str(font_path))
+            self.assertGreaterEqual(font_id, 0)
+            _app.setFont(QFont("Segoe UI", 9))
+        conf = self.config(ui_theme="nord", transcribe_provider="openai",
+                           openai_api_key="sk-test")
+        window = self.window(conf)
+        window.resize(800, 600)
+        window.show()
+        _app.processEvents()
+        self.assertLessEqual(window.height(), 600)
+        self.assertEqual(window.category_list.count(), 10)
+        self.assertEqual(window.category_list.currentRow(), window.tabs.currentIndex())
+        window.category_list.setFocus()
+        QTest.keyClick(window.category_list, Qt.Key.Key_Down)
+        self.assertEqual(window.tabs.currentIndex(), 1)
+        for index in range(10):
+            window.category_list.setCurrentRow(index)
+            _app.processEvents()
+            self.assertEqual(window.tabs.currentIndex(), index)
+        self.assertTrue(all(isinstance(window.tabs.widget(i), QScrollArea)
+                            for i in range(10)))
+        save = window.findChildren(QDialogButtonBox)[0]
+        self.assertLess(save.mapTo(window, save.rect().bottomRight()).y(),
+                        window.height())
+
     def test_every_tab_answers_for_settings_of_its_own(self):
         """Save reads one dictionary off the tabs together, so two tabs
         claiming the same key would have one silently overrule the other,
@@ -301,7 +334,10 @@ class Settings(DikteTest):
         """An icacls refusal or a full disk came out of conf.save() as an
         OSError nobody caught: the hook printed it, no box appeared, and the
         merged values sat in memory until a restart lost them."""
-        window = self.window(cfg.Config())
+        conf = cfg.Config()
+        window = self.window(conf)
+        original = dict(conf.data)
+        window.general.max_seconds.setValue(120)
         with mock.patch.object(cfg.Config, "save", side_effect=OSError("disk full")), \
                 mock.patch.object(QMessageBox, "warning") as warned, \
                 mock.patch.object(QMessageBox, "information") as saved:
@@ -309,6 +345,10 @@ class Settings(DikteTest):
         warned.assert_called_once()
         self.assertIn("disk full", warned.call_args.args[2])
         saved.assert_not_called()
+        self.assertEqual(conf.data, original)
+        self.assertEqual(window.general.max_seconds.value(), 120)
+        window._save()
+        self.assertEqual(conf["max_seconds"], 120)
 
     def test_the_theme_a_save_chooses_paints_the_open_window(self):
         """A palette that only landed after a close and a reopen read as a
@@ -1157,7 +1197,10 @@ class LocalModels(DikteTest):
             while deliver.call_count < 1 and time.monotonic() < deadline:
                 time.sleep(0.01)
         gate.assert_called_once_with(window.api._test_done)
-        deliver.assert_called_once_with("openai", True, "Connection works.")
+        deliver.assert_called_once()
+        self.assertEqual(deliver.call_args.args[:3],
+                         ("openai", True, "Connection works."))
+        self.assertIsInstance(deliver.call_args.args[3], int)
 
     def test_switching_to_a_provider_lets_its_own_fetch_speak(self):
         """A provider fetched quietly at open, while another was chosen, had
@@ -1183,7 +1226,10 @@ class LocalModels(DikteTest):
 
     def test_a_list_arriving_while_the_window_is_open_lands(self):
         window = self.window(cfg.Config())
-        window.api._deliver(window.api._models_loaded, ["a/model", "b/model"], "")
+        number = window.api._begin_operation(
+            "openrouter", window.api.refresh_models, lambda: None)
+        window.api._deliver(window.api._models_loaded,
+                            ["a/model", "b/model"], "", number)
         self.assertEqual(window.api.cleanup_model.count(), 2)
 
     def test_only_the_chosen_cleaner_s_fetch_writes_the_line_under_it(self):
@@ -1200,7 +1246,8 @@ class LocalModels(DikteTest):
 
     def test_the_keep_audio_switch_names_where_they_are_kept(self):
         window = self.window(cfg.Config())
-        self.assertIn(str(cfg.RECORDINGS_DIR), window.general.keep_audio.text())
+        self.assertIn(str(cfg.RECORDINGS_DIR),
+                      window.general.keep_audio.toolTip())
 
     def test_a_paste_key_that_would_press_nothing_is_not_kept_in_a_profile(self):
         """"ctrl+" presses Ctrl and calls it a paste; the general setting

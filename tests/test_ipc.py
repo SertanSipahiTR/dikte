@@ -60,6 +60,17 @@ class FakeSocket:
         self.disconnected = True
 
 
+class InvalidTimeout(unittest.TestCase):
+    def test_invalid_timeout_is_rejected_before_socket_creation(self):
+        for timeout in (float("nan"), float("inf"), -1, 2147483.648,
+                        "wrong", None):
+            with self.subTest(timeout=timeout), \
+                    mock.patch.object(ipc, "QLocalSocket") as socket:
+                with self.assertRaises(ValueError):
+                    ipc.send("record", wait=True, timeout=timeout)
+                socket.assert_not_called()
+
+
 class Paths(unittest.TestCase):
     def test_script_path_points_at_dikte(self):
         self.assertTrue(ipc.script_path().endswith("dikte.py"))

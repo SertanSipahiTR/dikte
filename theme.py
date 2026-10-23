@@ -64,6 +64,7 @@ QPushButton {
 QPushButton:hover { background: @hover; }
 QPushButton:pressed, QPushButton:checked { background: @border; }
 QPushButton:focus, QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus,
+QDoubleSpinBox:focus,
 QListWidget:focus { border: 2px solid @accent; }
 QPushButton:disabled { color: @disabled_text; background: @disabled_bg; }
 QPushButton#primary { background: @accent; color: @accent_text; font-weight: 600; }
@@ -82,7 +83,7 @@ QPushButton#mode:focus { border: 2px solid @accent; }
 QPushButton#settings { padding: 0; min-height: 30px; min-width: 32px; }
 QGroupBox { border: 1px solid @border; border-radius: 8px; margin-top: 14px; padding: 8px; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
-QLineEdit, QPlainTextEdit, QListWidget, QComboBox, QSpinBox {
+QLineEdit, QPlainTextEdit, QListWidget, QComboBox, QSpinBox, QDoubleSpinBox {
     background: @surface; border: 1px solid @border; border-radius: 5px;
     padding: 5px 7px; selection-background-color: @accent; selection-color: @accent_text;
 }
@@ -92,16 +93,28 @@ QComboBox::drop-down {
     width: 26px; border: none; background: transparent;
 }
 QComboBox::down-arrow { image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 12px; height: 12px; }
-QSpinBox { padding: 2px 20px 2px 6px; min-height: 18px; }
-QSpinBox > QLineEdit { border: none; background: transparent; padding: 0; }
-QSpinBox::up-button, QSpinBox::down-button {
+QSpinBox, QDoubleSpinBox { padding: 2px 20px 2px 6px; min-height: 18px; }
+QSpinBox > QLineEdit, QDoubleSpinBox > QLineEdit {
+    border: none; background: transparent; padding: 0;
+}
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
     subcontrol-origin: border; width: 20px; border: none; background: transparent;
 }
-QSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 5px; }
-QSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 5px; }
-QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: @border; }
-QSpinBox::up-arrow { image: url("__ICONS__/chevron-up@arrow_suffix.svg"); width: 10px; height: 10px; }
-QSpinBox::down-arrow { image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 10px; height: 10px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-position: top right; border-top-right-radius: 5px;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-position: bottom right; border-bottom-right-radius: 5px;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover { background: @border; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url("__ICONS__/chevron-up@arrow_suffix.svg"); width: 10px; height: 10px;
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url("__ICONS__/chevron-down@arrow_suffix.svg"); width: 10px; height: 10px;
+}
 QCheckBox { spacing: 7px; }
 QCheckBox::indicator {
     width: 14px; height: 14px; border: 1px solid @border;

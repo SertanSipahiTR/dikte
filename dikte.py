@@ -11,6 +11,7 @@ command line says "there is no instance to talk to, so be one".
 import collections
 import contextlib
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -38,6 +39,7 @@ import audio  # noqa: E402
 import cleanup  # noqa: E402
 import cli  # noqa: E402
 import config as cfg  # noqa: E402
+import cues  # noqa: E402
 import focus  # noqa: E402
 import ggml  # noqa: E402
 import hotkey  # noqa: E402
@@ -228,6 +230,7 @@ class Dikte:
     def __init__(self, app, conf, parts):
         self.app = app
         self.conf = conf
+        self.cues = cues.AudioCues(conf["audio_cues"])
         # Set by run_app, which builds the home window after this; the
         # settings' Save tells it what changed.
         self.home = None
@@ -284,6 +287,11 @@ class Dikte:
         self.pipeline.stage.connect(self._on_stage)
         self.pipeline.finished.connect(self._on_finished)
         self.pipeline.failed.connect(self._on_error)
+        self.pipeline.cancelled.connect(self._on_dictation_cancelled)
+        self.pipeline.retry_stage.connect(self._on_stage)
+        self.pipeline.retry_finished.connect(self._on_retry_finished)
+        self.pipeline.retry_failed.connect(self._on_retry_failed)
+        self.pipeline.retry_cancelled.connect(self._refresh_history)
         self.ask_pipeline.stage.connect(self.ask_overlay.show_busy)
         self.ask_pipeline.finished.connect(self._on_ask_finished)
         self.ask_pipeline.failed.connect(self._on_ask_error)
@@ -360,6 +368,9 @@ class Dikte:
         self.cancel_action.triggered.connect(self._cancel)
         self.cancel_action.setEnabled(False)
         self.menu.addAction(self.cancel_action)
+        self.transcription_cancel_action = QAction(t("Stop transcription"), self.menu)
+        self.transcription_cancel_action.triggered.connect(self.pipeline.cancel)
+        self.menu.addAction(self.transcription_cancel_action)
         self.pause_action = QAction(t("Pause the recording"), self.menu)
         self.pause_action.triggered.connect(self._toggle_pause)
         self.pause_action.setEnabled(False)
@@ -496,6 +507,7 @@ class Dikte:
         )
         self.reset_action.setEnabled(runs.ask_state != BUSY)
         self.cancel_action.setEnabled(runs.recording)
+        self.transcription_cancel_action.setEnabled(bool(self.pipeline.busy))
         self.pause_action.setText(t("Resume the recording") if runs.paused
                                   else t("Pause the recording"))
         self.pause_action.setEnabled(runs.recording)
@@ -659,6 +671,7 @@ class Dikte:
                 "meeting-cancel": self.cancel_meeting,
                 "meeting-work-cancel": self.cancel_meeting_work,
                 "settings": self.open_settings,
+                "home": self.open_home,
                 "reload": self.reload_settings,
                 "restart": self.restart,
                 "quit": self.app.quit,
@@ -676,6 +689,16 @@ class Dikte:
 
     def _dictation_request(self, cmd, request, reply):
         runs = self.runs
+        seconds = 0.0
+        if cmd in ("start", "record"):
+            try:
+                seconds = float(request.get("seconds", 0))
+            except (TypeError, ValueError, OverflowError):
+                reply({"ok": False, "error": "seconds must be a finite nonnegative number"})
+                return
+            if not math.isfinite(seconds) or not 0 <= seconds <= 2147483.647:
+                reply({"ok": False, "error": "seconds must be a finite nonnegative number within the timer limit"})
+                return
         before = runs.state
         # Only a request that said something about pasting changes it, so that
         # the stop half of a `start --paste` does not undo the start half.
@@ -688,11 +711,10 @@ class Dikte:
             self.stop()
         else:
             self.start()
-            seconds = float(request.get("seconds") or 0)
             # Only a recording this request started is timed: one already
             # going by key refused the start, and is the user's to stop.
             if seconds > 0 and before != RECORDING and runs.state == RECORDING:
-                run = runs.run_id
+                run = runs.current.get(DICTATION)
                 QTimer.singleShot(int(seconds * 1000), lambda: self._auto_stop(run))
         if "paste" in request and runs.state == before:
             _put_back(runs.paste_override, DICTATION, earlier)
@@ -735,7 +757,7 @@ class Dikte:
 
     def _auto_stop(self, run):
         """The end of a `record --seconds`, if that recording is still the one."""
-        if self.runs.run_id == run and self.runs.state == RECORDING:
+        if self.runs.current.get(DICTATION) == run and self.runs.state == RECORDING:
             self.stop()
 
     def status(self):
@@ -800,12 +822,14 @@ class Dikte:
         if not self.runs.try_start(DICTATION, self._capture):
             return
         self.overlay.show_recording()
+        self._cue("start")
         self._prewarm_for_recording()
 
     def start_ask(self):
         if not self.runs.try_start(ASK, self._capture):
             return
         self.ask_overlay.show_recording(asking=True)
+        self._cue("start")
         self._prewarm_for_recording()
 
     def _capture(self):
@@ -1102,6 +1126,7 @@ class Dikte:
             self._report(message, self.overlay)
             return message
         _, wav_path = cfg.meeting_paths(base)
+        self.cues.cancel()
         started = self.meeting_recorder.start(
             str(wav_path),
             self.conf["meeting_mic_target"] or self.conf["mic_target"],
@@ -1389,6 +1414,7 @@ class Dikte:
             # here, and nothing that arrives late starts it.
             self.ask_pipeline.discard_recording(wav_path)
             return
+        self._cue("stop")
         # A flag from a run that never delivered, or none: spent, not inherited.
         self._ask_cancel_pending = None
         run = (owner, wav_path, duration, rms_values, wants_paste, profile)
@@ -1454,6 +1480,7 @@ class Dikte:
             self.overlay.show_busy(message)
 
     def _on_finished(self, _raw, text, warning):
+        self._cue("failed" if warning else "done")
         if warning:
             # The text was still pasted, but cleanup did not run. Say so loudly:
             # a rejected key otherwise looks exactly like working dictation.
@@ -1479,6 +1506,7 @@ class Dikte:
                                     "warning": warning})
 
     def _on_ask_finished(self, _raw, text, warning):
+        self._cue("failed" if warning else "done")
         agent = assistant.display_name(self.conf)
         if warning:
             # A tool the agent was not allowed to touch otherwise looks exactly
@@ -1503,6 +1531,11 @@ class Dikte:
     def _on_ask_cancelled(self):
         self.ask_overlay.show_done(t("Stopped."), 2000)
         self.runs.ended(ASK, {"ok": False, "cancelled": True, "error": "stopped"})
+
+    def _on_dictation_cancelled(self):
+        if not self.runs.recording:
+            self.overlay.show_done(t("Stopped."), 2000)
+        self.runs.ended(DICTATION, {"ok": False, "cancelled": True, "error": "stopped"})
 
     def _drop_live(self):
         """A recording thrown away takes its socket with it."""
@@ -1536,6 +1569,7 @@ class Dikte:
     def _on_recorder_error(self, message):
         """The microphone itself could not run, so it belongs to whoever asked."""
         owner = self.runs.recorder_failed()
+        self._cue("failed")
         self.ticker.stop()
         self._drop_live()
         if owner == ASK:
@@ -1549,6 +1583,8 @@ class Dikte:
         self.runs.dropped(owner, {"ok": False, "error": message})
 
     def _on_error(self, message):
+        self._cue("failed")
+        self._refresh_history()
         if self.runs.state == RECORDING:
             # The corner is the recording's; the tray says it instead.
             self.tray.showMessage("Dikte", message,
@@ -1558,6 +1594,7 @@ class Dikte:
         self.runs.ended(DICTATION, {"ok": False, "error": message})
 
     def _on_ask_error(self, message):
+        self._cue("failed")
         self._report(message, self.ask_overlay)
         self.runs.ended(ASK, {"ok": False, "error": message})
 
@@ -1581,11 +1618,53 @@ class Dikte:
 
     # ---- settings ---------------------------------------------------------
 
+    def _cue(self, name):
+        # An older job must not play into the microphone of the next one,
+        # and a meeting may be capturing the speaker output at the same time.
+        if (self.runs.quitting or self.runs.meeting_state == M_RECORDING
+                or self.meeting_recorder.active or self._meeting_finishing):
+            self.cues.cancel()
+            return
+        if self.runs.recording and name != "start":
+            return
+        self.cues.play(name)
+
+    def retry_dictation(self, row):
+        """A history retry has no recording state or waiting CLI request."""
+        if self.runs.quitting:
+            return False
+        return self.pipeline.run(row.get("audio", ""), row.get("duration", 0),
+                                 retry=row)
+
+    def _refresh_history(self, *_):
+        if self.home is not None:
+            self.home.refresh_results()
+            self.home.history_tab.reload()
+        if self.settings_window is not None:
+            self.settings_window.history.reload()
+
+    def _on_retry_finished(self, raw, text, warning):
+        self._refresh_history()
+        self._cue("failed" if warning else "done")
+        if not self.runs.recording:
+            self.overlay.show_done(t("Copied: {preview}", preview=_preview(text)))
+        self.tray.showMessage("Dikte", warning or t("Copied: {preview}",
+                                                  preview=_preview(text)),
+                              QSystemTrayIcon.MessageIcon.Warning if warning
+                              else QSystemTrayIcon.MessageIcon.Information, 5000)
+
+    def _on_retry_failed(self, message):
+        self._refresh_history()
+        self._cue("failed")
+        self.tray.showMessage("Dikte", message,
+                              QSystemTrayIcon.MessageIcon.Warning, 8000)
+
     def open_home(self):
         """Bring the main window back after its cross put it away. The tray
         is where it lives on from: without this, closing it was the last
         anyone saw of it until a restart."""
         if self.home is not None:
+            self.home.setWindowState(self.home.windowState() & ~Qt.WindowState.WindowMinimized)
             self.home.show()
             self.home.raise_()
             self.home.activateWindow()
@@ -1604,9 +1683,12 @@ class Dikte:
             self.settings_window = SettingsWindow(self.conf, self.meetings)
             self.settings_window.applied.connect(self._apply_settings)
             self.settings_window.finished.connect(self._settings_closed)
+            self.settings_window.history.retry_requested.connect(self.retry_dictation)
         if tab is not None:
             self.settings_window.tabs.setCurrentIndex(
                 self.settings_window.tab_index[tab])
+        self.settings_window.setWindowState(
+            self.settings_window.windowState() & ~Qt.WindowState.WindowMinimized)
         self.settings_window.show()
         self.settings_window.raise_()
         self.settings_window.activateWindow()
@@ -1652,6 +1734,7 @@ class Dikte:
             threading.Thread(target=warm, daemon=True).start()
 
     def _apply_settings(self):
+        self.cues.set_enabled(self.conf["audio_cues"])
         if self.home is not None:
             self.home.on_settings_applied()
         for indicator in (self.overlay, self.ask_overlay):
@@ -1681,6 +1764,7 @@ class Dikte:
     def shutdown(self):
         runs = self.runs
         runs.quitting = True
+        self.cues.cancel()
         self.evdev.stop()
         # The jobs the windows started, stopped the way closing each window
         # would have: the settings window's and the home window's file runs,
@@ -1826,7 +1910,9 @@ def log_when_windowed():
         log = cfg.DATA_DIR / "dikte.log"
         if not log.exists():
             log.touch()
-            cfg.restrict_to_owner(log)
+        # Retry on every launch, including a file created before an ACL
+        # failure. Never append private diagnostics to an unprotected log.
+        cfg.restrict_to_owner(log)
         mode = "w" if log.exists() and log.stat().st_size > 1_000_000 else "a"
         handle = open(log, mode, encoding="utf-8", errors="replace", buffering=1)
     except OSError:
@@ -1855,7 +1941,7 @@ def main():
     # Anything typed at a terminal is the command line's business, including
     # --help and the verbs that only need a message sent. It comes back here
     # with --gui when it turns out there is no instance to send one to.
-    if "--gui" not in argv:
+    if "--gui" not in argv and "--autostart" not in argv:
         return cli.run(argv)
     return run_app([arg for arg in argv if arg != "--gui"])
 
@@ -1972,6 +2058,8 @@ def make_reader(conn, dispatch):
 
 
 def run_app(args):
+    autostart = "--autostart" in args
+    args = [arg for arg in args if arg != "--autostart"]
     command = args[0] if args else ""
 
     # Asked before anything is built. The socket is what normally settles this,
@@ -1984,7 +2072,8 @@ def run_app(args):
     if not claim.held:
         # Whoever holds it is up by now, so the verb goes to them instead of
         # being lost - which is what a second click of the shortcut meant.
-        ipc.send(command or "settings")
+        if not autostart:
+            ipc.send(command or "home")
         return 0
 
     # Before anything Qt runs a slot, so that one which raises is a line on
@@ -2020,8 +2109,11 @@ def run_app(args):
     # ending anything.
     from home_ui import HomeWindow
     home = HomeWindow(dikte)
-    home.show()
     dikte.home = home
+    home.history_tab.retry_requested.connect(dikte.retry_dictation)
+    if not (autostart and conf["start_in_tray"]
+            and QSystemTrayIcon.isSystemTrayAvailable()):
+        home.show()
 
     server = QLocalServer()
     # Qt puts the socket in /tmp, so keep it to this user: commands like

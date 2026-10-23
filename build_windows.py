@@ -4,7 +4,7 @@
     python build_windows.py --setup             # and dist\\Dikte-<version>-x64-setup.exe
     python build_windows.py --shortcut          # and a Start Menu entry for the build
     python build_windows.py --clean             # throw the last build away first
-    python build_windows.py --no-build --shortcut   # a Start Menu entry for this checkout
+    python build_windows.py --no-build --shortcut   # a Start Menu entry for an existing EXE
 
 Two executables in one directory: Dikte.exe, windowed, which a shortcut
 starts, and dikte-cli.exe, with a console, which the `dikte` command runs
@@ -20,7 +20,7 @@ redrawn whenever it changes.
 ffmpeg is carried. Recording goes through its DirectShow input and Windows
 ships nothing like it, so a download without one was an application that
 could not record until the person who downloaded it installed one. A pinned
-release of eugeneware/ffmpeg-static (gyan.dev's essentials build, repackaged),
+release of Gyan's FFmpeg essentials build (linked by ffmpeg.org),
 checked against the checksum written here, is unpacked into bin\\ beside the
 executables, which spawn.add_bundled_tools puts in front of PATH at startup.
 
@@ -30,7 +30,6 @@ looks for it.
 """
 
 import argparse
-import gzip
 import hashlib
 import json
 import os
@@ -41,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import zipfile
 
 import hub
 import spawn
@@ -51,15 +51,17 @@ ICON = BUILD / "dikte.ico"
 DIST = HERE / "dist" / "Dikte"
 EXE = DIST / "Dikte.exe"
 CLI = DIST / "dikte-cli.exe"
+SHORTCUT_NAME = "Dikte (sertansipahitr).lnk"
+SHORTCUT_DESCRIPTION = "Dikte (sertansipahitr): press the shortcut, talk, and it types"
 
 # A tag and a checksum rather than whatever is newest: this binary goes out
 # inside something people run, so what it is has to be decided here and not
 # by whoever pushes to that repository next.
-FFMPEG_TAG = "b6.1.1"
-FFMPEG_ASSET = "ffmpeg-win32-x64.gz"
-FFMPEG_URL = ("https://github.com/eugeneware/ffmpeg-static/releases/download/"
-              f"{FFMPEG_TAG}/{FFMPEG_ASSET}")
-FFMPEG_SHA256 = "8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77"
+FFMPEG_TAG = "9.0.2"
+FFMPEG_ASSET = f"ffmpeg-{FFMPEG_TAG}-essentials_build.zip"
+FFMPEG_URL = f"https://www.gyan.dev/ffmpeg/builds/packages/{FFMPEG_ASSET}"
+# Published beside this versioned archive as FFMPEG_ASSET + ".sha256".
+FFMPEG_SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
 
 # Every size Windows asks an icon for: the taskbar, the Start Menu, the
 # large view in Explorer and the tray.
@@ -181,7 +183,8 @@ def check_runtime(dist):
 
 
 def verify_sha256(path, expected):
-    digest = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    with open(path, "rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
     if digest != expected.lower():
         raise SystemExit(f"{pathlib.Path(path).name}: expected sha256 {expected}, "
                          f"got {digest}")
@@ -196,9 +199,15 @@ def fetch_ffmpeg(build_dir):
         print(f"fetching {FFMPEG_URL}")
         request = urllib.request.Request(FFMPEG_URL,
                                          headers={"User-Agent": hub.USER_AGENT})
-        with urllib.request.urlopen(request, timeout=120) as response, \
-                open(archive, "wb") as out:
-            shutil.copyfileobj(response, out)
+        partial = archive.with_name(archive.name + ".part")
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, \
+                    open(partial, "wb") as out:
+                shutil.copyfileobj(response, out)
+            verify_sha256(partial, FFMPEG_SHA256)
+            partial.replace(archive)
+        finally:
+            partial.unlink(missing_ok=True)
     verify_sha256(archive, FFMPEG_SHA256)
     return archive
 
@@ -207,8 +216,17 @@ def unpack_ffmpeg(archive, dist):
     """ffmpeg.exe into bin\\ beside the executables. Its path."""
     target = pathlib.Path(dist) / "bin" / "ffmpeg.exe"
     target.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(archive, "rb") as packed, open(target, "wb") as out:
-        shutil.copyfileobj(packed, out)
+    try:
+        with zipfile.ZipFile(archive) as packed:
+            members = [name for name in packed.namelist()
+                       if name.endswith("/bin/ffmpeg.exe")]
+            if len(members) != 1:
+                raise SystemExit("FFmpeg archive must contain one bin/ffmpeg.exe")
+            with packed.open(members[0]) as binary, open(target, "wb") as out:
+                shutil.copyfileobj(binary, out)
+    except (OSError, zipfile.BadZipFile) as error:
+        target.unlink(missing_ok=True)
+        raise SystemExit(f"could not unpack FFmpeg archive: {error}") from error
     return target
 
 
@@ -283,8 +301,9 @@ def write_manifest(dist, version):
     files = {}
     for path in sorted(p for p in dist.rglob("*") if p.is_file()
                        and p.name != "build-manifest.json"):
-        files[path.relative_to(dist).as_posix()] = hashlib.sha256(
-            path.read_bytes()).hexdigest()
+        with open(path, "rb") as source:
+            files[path.relative_to(dist).as_posix()] = hashlib.file_digest(
+                source, "sha256").hexdigest()
     manifest = {"version": version, "source_commit": commit,
                 "source_dirty": dirty, "files": files}
     target = dist / "build-manifest.json"
@@ -316,21 +335,29 @@ def make_setup(dist, icon, version):
     return HERE / "dist" / f"Dikte-{version}-x64-setup.exe"
 
 
-def interpreter_shortcut():
-    """What to run Dikte with when there is no built application.
+def shortcut_executable():
+    """Prefer the installed application so a shortcut has one stable target.
 
-    A frozen build is one unsigned executable with a loader in front of it,
-    which is the shape endpoint protection on a managed machine distrusts on
-    sight - on the machine this was written on, two of them, and the loader
-    was removed from the build directory before it could be copied anywhere.
-    Running the checkout is the same application without that shape.
-
-    pythonw rather than python, so no console window opens behind it.
+    An unpacked build is useful before installation, but a source checkout is
+    never a fallback: it can differ from the installed release after every
+    edit and depends on the development environment remaining in place.
     """
-    windowed = pathlib.Path(sys.executable).with_name("pythonw.exe")
-    if not windowed.exists():
-        windowed = pathlib.Path(sys.executable)
-    return windowed, f'"{HERE / "dikte.py"}"'
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        installed = pathlib.Path(local) / "Programs" / "Dikte-sertansipahitr" / "Dikte.exe"
+        if installed.is_file():
+            return installed
+    if EXE.is_file():
+        return EXE
+    raise SystemExit("No packaged Dikte.exe was found. Build or install Dikte first.")
+
+
+def make_executable_shortcut():
+    """Verify the selected package before replacing its Start Menu shortcut."""
+    target = shortcut_executable()
+    check_executables(target.parent)
+    check_runtime(target.parent)
+    return make_shortcut(target)
 
 
 def make_shortcut(target, arguments="", working=None, icon=None):
@@ -338,8 +365,26 @@ def make_shortcut(target, arguments="", working=None, icon=None):
     menu = (pathlib.Path(os.environ["APPDATA"])
             / "Microsoft" / "Windows" / "Start Menu" / "Programs")
     menu.mkdir(parents=True, exist_ok=True)
-    link = menu / "Dikte.lnk"
+    link = menu / SHORTCUT_NAME
     quote = lambda value: str(value).replace("'", "''")
+    if link.is_symlink():
+        raise SystemExit(f"Start Menu shortcut is a link owned elsewhere: {link}")
+    if link.exists():
+        # Read the marker before Save(): even a fork-specific filename can be
+        # taken by somebody else's shortcut, and CreateShortcut would replace
+        # it without asking. The Description is set only by this helper.
+        inspect = (
+            "$s = (New-Object -ComObject WScript.Shell)"
+            f".CreateShortcut('{quote(link)}');"
+            "[Console]::Out.Write($s.Description)"
+        )
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", inspect],
+            check=True, capture_output=True, text=True,
+            creationflags=spawn.NO_WINDOW,
+        )
+        if result.stdout != SHORTCUT_DESCRIPTION:
+            raise SystemExit(f"Start Menu shortcut belongs to another application: {link}")
     script = (
         "$s = (New-Object -ComObject WScript.Shell)"
         f".CreateShortcut('{quote(link)}');"
@@ -347,7 +392,7 @@ def make_shortcut(target, arguments="", working=None, icon=None):
         f"$s.Arguments = '{quote(arguments)}';"
         f"$s.WorkingDirectory = '{quote(working or target.parent)}';"
         f"$s.IconLocation = '{quote(icon or target)}';"
-        "$s.Description = 'Dikte: press the shortcut, talk, and it types';"
+        f"$s.Description = '{SHORTCUT_DESCRIPTION}';"
         "$s.Save()"
     )
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive",
@@ -367,23 +412,22 @@ def main():
     parser.add_argument("--no-ffmpeg", action="store_true",
                         help="carry no ffmpeg; the build then wants one on the PATH")
     parser.add_argument("--no-build", action="store_true",
-                        help="only make the icon and the Start Menu entry, "
-                             "pointing at this checkout rather than a build")
+                        help="make a Start Menu entry for the installed EXE "
+                             "or an existing build, without rebuilding")
     opts = parser.parse_args()
 
     if sys.platform != "win32":
         raise SystemExit("this builds the Windows application; run it there")
 
+    if opts.no_build:
+        if opts.setup:
+            parser.error("--no-build cannot be combined with --setup")
+        print("Start Menu entry:", make_executable_shortcut())
+        return
+
     print("drawing the icon…")
     draw_icon(ICON)
     write_version_file(BUILD / "version.txt", hub.VERSION)
-
-    if opts.no_build:
-        target, arguments = interpreter_shortcut()
-        print("Start Menu entry:",
-              make_shortcut(target, arguments, working=HERE, icon=ICON))
-        print(f"  runs: {target} {arguments}")
-        return
 
     print("building…")
     run_pyinstaller(opts.clean)
@@ -392,9 +436,9 @@ def main():
             f"the build finished but {EXE} is not there.\n"
             "PyInstaller puts an unsigned loader in front of the application, "
             "and endpoint protection on a managed machine removes that shape "
-            "on sight. Either have it excluded, build somewhere without it, "
-            "or run the checkout instead:\n"
-            f"  {sys.executable} build_windows.py --no-build --shortcut"
+            "on sight. Check the endpoint protection report or build on a "
+            "machine whose policy permits this executable. No source shortcut "
+            "has been created."
         )
     check_executables(DIST)
     check_runtime(DIST)
@@ -415,7 +459,7 @@ def main():
     print(f"built {EXE} and {CLI.name}  ({size / (1 << 20):.0f} MB in {DIST})")
 
     if opts.shortcut:
-        print("Start Menu entry:", make_shortcut(EXE))
+        print("Start Menu entry:", make_executable_shortcut())
 
     if opts.setup:
         print("wrapping it in a setup program…")

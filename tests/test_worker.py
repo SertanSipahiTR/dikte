@@ -10,6 +10,8 @@ import getpass
 import io
 import os
 import pathlib
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -322,6 +324,59 @@ class Chain(DikteTest):
             kept = [pipeline._keep(first), pipeline._keep(second)]
         self.assertNotEqual(kept[0], kept[1])
         self.assertTrue(all(os.path.exists(path) for path in kept))
+
+    def test_another_process_cannot_sweep_a_live_claim(self):
+        recordings = cfg.RECORDINGS_DIR
+        recordings.mkdir(parents=True, exist_ok=True)
+        first, second = self.path("first.wav"), self.path("second.wav")
+        first.write_bytes(b"RIFF first recording")
+        second.write_bytes(b"RIFF second recording")
+        gate, release = self.path("claimed"), self.path("release")
+        script = r'''
+import pathlib, sys, time
+import config as cfg
+import worker
+cfg.RECORDINGS_DIR = pathlib.Path(sys.argv[1])
+worker.time.strftime = lambda *_: "20260908-101010"
+source, gate, release = map(pathlib.Path, sys.argv[2:5])
+if sys.argv[5] == "pause":
+    real_move = worker.shutil.move
+    def move(src, dst):
+        gate.write_text("ready")
+        deadline = time.monotonic() + 10
+        while not release.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return real_move(src, dst)
+    worker.shutil.move = move
+print(worker.Pipeline(None)._keep(str(source)), flush=True)
+'''
+        command = [sys.executable, "-c", script, str(recordings)]
+        a = subprocess.Popen(command + [str(first), str(gate), str(release),
+                                        "pause"], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        b = None
+        try:
+            deadline = time.monotonic() + 5
+            while not gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(gate.exists(), "first process never claimed its name")
+            b = subprocess.Popen(command + [str(second), str(gate),
+                                            str(release), "plain"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True)
+            time.sleep(0.2)
+            blocked = b.poll() is None
+        finally:
+            release.touch()
+        out_a, err_a = a.communicate(timeout=10)
+        out_b, err_b = b.communicate(timeout=10)
+        self.assertEqual(a.returncode, 0, err_a)
+        self.assertEqual(b.returncode, 0, err_b)
+        self.assertTrue(blocked, "second process swept a live empty claim")
+        destinations = [pathlib.Path(out_a.strip()), pathlib.Path(out_b.strip())]
+        self.assertEqual(len(set(destinations)), 2)
+        self.assertEqual({path.read_bytes() for path in destinations},
+                         {b"RIFF first recording", b"RIFF second recording"})
 
     def test_a_recording_that_could_not_be_moved_stays_where_it_is(self):
         """The recovery itself can fail: the disk full, the folder refused.
@@ -907,6 +962,72 @@ class Queue(DikteTest):
         self.assertEqual(len(threads), 1)
         self.assertFalse(pipeline.busy)
 
+    def test_queued_job_keeps_submission_settings_and_profile(self):
+        conf = self.config(language="tr", profiles=[{"rules": "first"}])
+        pipeline = worker.Pipeline(conf)
+        gate, entered = threading.Event(), threading.Event()
+        seen = []
+        profile = {"rules": "original"}
+
+        def work(path, *args):
+            if path == "first.wav":
+                entered.set()
+                gate.wait(5)
+            snapshot = args[-1]
+            seen.append((path, snapshot["language"],
+                         snapshot["profiles"][0]["rules"], args[-3]["rules"]))
+
+        with mock.patch.object(pipeline, "_work", side_effect=work):
+            pipeline.run("first.wav", 1.0, profile=profile)
+            self.assertTrue(entered.wait(5))
+            pipeline.run("second.wav", 1.0, profile=profile)
+            conf["language"] = "en"
+            conf["profiles"][0]["rules"] = "changed"
+            profile["rules"] = "changed"
+            gate.set()
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(seen, [("first.wav", "tr", "first", "original"),
+                                ("second.wav", "tr", "first", "original")])
+
+    def test_queued_local_job_targets_its_original_server_settings(self):
+        conf = self.config(transcribe_provider="local", local_model="model-A",
+                           local_threads=2, local_gpu=False,
+                           skip_silent=False, cleanup_enabled=False,
+                           auto_paste=False, restore_clipboard=False)
+        pipeline = worker.Pipeline(conf)
+        gate, entered = threading.Event(), threading.Event()
+        original_work = pipeline._work
+        targets = []
+        wav = make_wav(self.path("local.wav"), speech(2.0))
+
+        def work(path, *args):
+            if path == "first.wav":
+                entered.set()
+                gate.wait(5)
+                return
+            return original_work(path, *args)
+
+        def transcribe(target, *_args, **_kwargs):
+            targets.append(target)
+            return "spoken words"
+
+        with mock.patch.object(pipeline, "_work", side_effect=work), \
+                mock.patch.object(api, "transcribe", side_effect=transcribe), \
+                mock.patch.object(cfg, "append_history"), \
+                mock.patch.object(paste, "copy"), \
+                mock.patch.object(worker, "_sweep_empty_claims"):
+            pipeline.run("first.wav", 1.0)
+            self.assertTrue(entered.wait(5))
+            pipeline.run(wav, 2.0)
+            conf["local_model"] = "model-B"
+            conf["local_threads"] = 8
+            conf.apply_local()  # Settings changed while the second job waited.
+            gate.set()
+            pipeline._thread.join(timeout=5)
+        self.assertEqual(len(targets), 1)
+        self.assertEqual(targets[0].local_settings["model"], "model-A")
+        self.assertEqual(targets[0].local_settings["threads"], 2)
+
     def test_a_run_arriving_as_the_last_ends_is_not_left_behind(self):
         pipeline = worker.Pipeline(self.config())
         worked = []
@@ -1039,6 +1160,139 @@ class Busy(DikteTest):
         """The silence thresholds are read in seconds, so the two must agree."""
         self.assertAlmostEqual(worker.CHUNK_SECONDS, 1024 / 16000)
 
+
+class TransientRetries(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.pipeline = worker.Pipeline(self.config(
+            openai_api_key="synthetic", skip_silent=False,
+            cleanup_enabled=False, auto_paste=False, restore_clipboard=False))
+
+    def test_a_rate_limit_is_retried_and_the_stage_is_restored(self):
+        stages = []
+        self.pipeline.stage.connect(stages.append)
+        call = mock.Mock(side_effect=[api.ApiError("busy", 429), "heard"])
+        with mock.patch.object(self.pipeline._stop, "wait", return_value=False) as wait:
+            answer = self.pipeline._transcribe(call, "Transcribing…")
+        self.assertEqual(answer, "heard")
+        self.assertEqual(call.call_count, 2)
+        wait.assert_called_once_with(10)
+        self.assertIn("Retrying in 10 s", stages[0])
+        self.assertEqual(stages[-1], "Transcribing…")
+
+    def test_the_ladder_stops_after_five_attempts(self):
+        call = mock.Mock(side_effect=api.ApiError("busy", 503))
+        with mock.patch.object(self.pipeline._stop, "wait", return_value=False) as wait:
+            with self.assertRaises(api.ApiError):
+                self.pipeline._transcribe(call, "transcribing")
+        self.assertEqual(call.call_count, 5)
+        self.assertEqual(wait.call_args_list,
+                         [mock.call(10), mock.call(30), mock.call(60), mock.call(120)])
+
+    def test_a_rejected_key_is_not_retried(self):
+        call = mock.Mock(side_effect=api.ApiError("bad key", 401))
+        with mock.patch.object(self.pipeline._stop, "wait") as wait:
+            with self.assertRaises(api.ApiError):
+                self.pipeline._transcribe(call, "transcribing")
+        call.assert_called_once()
+        wait.assert_not_called()
+
+    def test_a_stop_interrupts_the_wait_without_another_request(self):
+        failure = api.ApiError("busy", 429)
+        call = mock.Mock(side_effect=failure)
+        self.pipeline._stop.set()
+        with self.assertRaises(api.ApiError) as caught:
+            self.pipeline._transcribe(call, "transcribing")
+        self.assertIs(caught.exception, failure)
+        call.assert_called_once()
+
+    def test_a_dropped_connection_is_retried_but_parse_errors_are_not(self):
+        for error, attempts in ((api.ApiError("connection lost", retryable=True), 2),
+                                (api.ApiError("bad JSON"), 1)):
+            with self.subTest(error=str(error)):
+                call = mock.Mock(side_effect=[error, "heard"])
+                with mock.patch.object(self.pipeline._stop, "wait", return_value=False):
+                    if attempts == 2:
+                        self.assertEqual(self.pipeline._transcribe(call, "working"), "heard")
+                    else:
+                        with self.assertRaises(api.ApiError):
+                            self.pipeline._transcribe(call, "working")
+                self.assertEqual(call.call_count, attempts)
+
+    def test_transient_retry_writes_one_success_and_keeps_its_snapshot(self):
+        wav = make_wav(self.path("clip.wav"), speech(2.0))
+        self.pipeline.conf["language"] = "tr"
+        snapshot = self.pipeline.conf.snapshot()
+        self.pipeline.conf["language"] = "en"
+        call = mock.Mock(side_effect=[api.ApiError("busy", 429), "spoken words"])
+        with mock.patch.object(api, "transcribe", call), \
+                mock.patch.object(self.pipeline._stop, "wait", return_value=False), \
+                mock.patch.object(paste, "copy"), \
+                mock.patch.object(paste, "press") as press:
+            self.pipeline._work(wav, 2.0, (), False, conf=snapshot)
+        self.assertEqual(len(cfg.read_history()), 1)
+        self.assertEqual(cfg.read_history()[0]["text"], "spoken words")
+        self.assertEqual([call.kwargs["language"] for call in call.call_args_list],
+                         ["tr", "tr"])
+        press.assert_not_called()
+
+    def test_stopping_a_dictation_wait_keeps_audio_and_a_retryable_history_row(self):
+        wav = make_wav(self.path("stopped.wav"), speech(2.0))
+        failures = []
+        self.pipeline.failed.connect(failures.append)
+        call = mock.Mock(side_effect=api.ApiError("busy", 429))
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", call), \
+                mock.patch.object(self.pipeline._stop, "wait", return_value=True), \
+                mock.patch.object(paste, "copy") as copied:
+            self.pipeline._work(wav, 2.0, (), False)
+        row, = cfg.read_history()
+        self.assertTrue(row["failed"])
+        self.assertTrue(worker.is_kept_recording(row["audio"]))
+        self.assertEqual(row["error"], "busy")
+        self.assertEqual(len(failures), 1)
+        call.assert_called_once()
+        copied.assert_not_called()
+
+    def test_stop_during_a_successful_request_prevents_late_clipboard_effects(self):
+        wav = make_wav(self.path("in-flight.wav"), speech(2.0))
+
+        def transcribe(*args, **kwargs):
+            self.pipeline.cancel()
+            return "words returned after Stop"
+
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(api, "transcribe", side_effect=transcribe), \
+                mock.patch.object(paste, "copy") as copied, \
+                mock.patch.object(paste, "press") as pressed:
+            self.pipeline._work(wav, 2.0, (), False)
+        row, = cfg.read_history()
+        self.assertTrue(row["failed"])
+        self.assertTrue(worker.is_kept_recording(row["audio"]))
+        copied.assert_not_called()
+        pressed.assert_not_called()
+
+    def test_stop_after_history_keeps_text_and_cancels_clipboard_effects(self):
+        wav = make_wav(self.path("saved.wav"), speech(2.0))
+        append = cfg.append_history
+        cancelled = []
+        self.pipeline.cancelled.connect(lambda: cancelled.append(True))
+
+        def save_then_stop(row):
+            append(row)
+            self.pipeline.cancel()
+
+        with mock.patch.object(api, "transcribe", return_value="safe words"), \
+                mock.patch.object(cfg, "append_history", side_effect=save_then_stop), \
+                mock.patch.object(paste, "copy") as copied, \
+                mock.patch.object(paste, "press") as pressed:
+            self.pipeline._work(wav, 2.0, (), False)
+        row, = cfg.read_history()
+        self.assertEqual(row["text"], "safe words")
+        self.assertFalse(row.get("failed"))
+        self.assertEqual(cancelled, [True])
+        copied.assert_not_called()
+        pressed.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,9 +30,13 @@ class MinutesTab(Tab):
 
         self.minutes_list = QListWidget()
         self.minutes_list.setWordWrap(True)
-        self.minutes_list.setMaximumHeight(170)
+        self.minutes_list.setMaximumHeight(118)
         self.minutes_list.currentItemChanged.connect(self._show_minutes)
         layout.addWidget(self.minutes_list)
+
+        self.minutes_empty = QLabel(t("No meetings yet. Record one to see its minutes here."))
+        self.minutes_empty.setWordWrap(True)
+        layout.addWidget(self.minutes_empty)
 
         self.minutes_status = QLabel("")
         self.minutes_status.setWordWrap(True)
@@ -46,11 +50,6 @@ class MinutesTab(Tab):
         self.minutes_warning.setFont(warning_font)
         self.minutes_warning.hide()
         layout.addWidget(self.minutes_warning)
-
-        self.minutes_view = QPlainTextEdit()
-        self.minutes_view.setReadOnly(True)
-        self.minutes_view.setPlaceholderText(t("Pick a meeting to read it."))
-        layout.addWidget(self.minutes_view, 1)
 
         copy = QPushButton(t("Copy"))
         copy.clicked.connect(
@@ -77,6 +76,11 @@ class MinutesTab(Tab):
         row.addWidget(delete)
         row.addWidget(reload_)
         layout.addLayout(row)
+
+        self.minutes_view = QPlainTextEdit()
+        self.minutes_view.setReadOnly(True)
+        self.minutes_view.setPlaceholderText(t("Pick a meeting to read it."))
+        layout.addWidget(self.minutes_view, 1)
 
         if self.meetings is not None:
             self.meetings.progress.connect(self._on_minutes_progress)
@@ -109,6 +113,9 @@ class MinutesTab(Tab):
             item.setData(Qt.ItemDataRole.UserRole, row)
             self.minutes_list.addItem(item)
         count = self.minutes_list.count()
+        self.minutes_list.setVisible(bool(count))
+        self.minutes_list.setMaximumHeight(min(118, max(46, 48 * count)))
+        self.minutes_empty.setVisible(not count)
         target = selected_base or preferred_base
         chosen = 0 if count else -1
         if target:

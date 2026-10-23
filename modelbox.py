@@ -43,7 +43,8 @@ class LocalModelBox(QGroupBox):
         super().__init__(title, parent)
         self.program = program
         self._models = models          # () -> [hub.Item], or (repo) -> [hub.Item]
-        self._model_path = model_path  # (name) -> Path
+        self._path_of = model_path     # (name, directory) -> Path
+        self._models_dir = ""          # this window's choice, never a global
         self._repos = repos            # None, or () -> [repo id]
         self._downloading = False
         self._pending = False
@@ -51,6 +52,7 @@ class LocalModelBox(QGroupBox):
         self._wanted = ""              # the model to select once a list arrives
         self._chosen_in = ""           # the publisher the selected model is from
         self._chosen_for = {}          # publisher -> the model chosen in it
+        self._model_fetch_number = 0   # rejects older lists for the same publisher
 
         form = QFormLayout(self)
 
@@ -124,6 +126,22 @@ class LocalModelBox(QGroupBox):
     def repository(self):
         return self.repo.currentText().strip() if self._repos is not None else ""
 
+    def _model_path(self, name):
+        return self._path_of(name, self._models_dir)
+
+    @property
+    def downloading(self):
+        return self._downloading
+
+    def set_models_dir(self, directory=""):
+        """Preview this folder without moving files or changing running jobs."""
+        chosen = str(ggml.models_dir(directory))
+        if self._downloading:
+            return False
+        self._models_dir = chosen
+        self._fill_models_from_current()
+        return True
+
     def load(self, model, repo=""):
         """Show what is stored. What else is on offer is asked for on the way up.
 
@@ -131,6 +149,7 @@ class LocalModelBox(QGroupBox):
         opening it, and a list nobody is looking at is not worth a request. What
         is already on this disk is shown straight away either way.
         """
+        self._model_fetch_number += 1
         self._wanted = model
         self._pending = True
         self._show_program()
@@ -340,10 +359,16 @@ class LocalModelBox(QGroupBox):
         def work():
             try:
                 found = ggml.llm_repos()
-            except RuntimeError:
-                return   # unreachable today; keeps the shape of _fetch_models
+            except TimeoutError:
+                found = []
+                error = t("Request timed out.")
+            except Exception:
+                found = []
+                error = t("Unexpected error. Please try again.")
+            else:
+                error = ""
             try:
-                self._listed.emit([("repos", found)], "")
+                self._listed.emit([("repos", found)], error)
             except RuntimeError:
                 pass   # the box was deleted under a slow list; nothing to tell
 
@@ -354,6 +379,8 @@ class LocalModelBox(QGroupBox):
             self._fetch_models(self.repository())
 
     def _fetch_models(self, repo=""):
+        self._model_fetch_number += 1
+        number = self._model_fetch_number
         self.status.setText(t("Fetching the model list…"))
 
         def work():
@@ -361,12 +388,17 @@ class LocalModelBox(QGroupBox):
                 found = self._models(repo) if self._repos is not None else self._models()
             except ggml.LocalError as exc:
                 message = str(exc)
+            except TimeoutError:
+                message = t("Request timed out.")
+            except Exception:
+                message = t("Unexpected error. Please try again.")
             else:
                 message = ""
             try:
                 # Said for the publisher it was asked for: the one on screen
                 # may be another by the time it lands.
-                self._quants.emit([("models", [] if message else found, repo)],
+                self._quants.emit([("models", [] if message else found, repo,
+                                    number)],
                                   message)
             except RuntimeError:
                 pass   # the box was deleted under a slow list
@@ -375,6 +407,12 @@ class LocalModelBox(QGroupBox):
 
     def _on_listed(self, payload, error):
         kind, found, *asked = payload[0]
+        if kind == "models" and len(asked) > 1 \
+                and asked[1] != self._model_fetch_number:
+            return
+        if kind == "repos" and error:
+            self.status.setText(error)
+            return
         if kind == "models" and self._repos is not None and asked \
                 and asked[0] != self.repository():
             # A list for a publisher no longer chosen: filling the box with
@@ -410,8 +448,9 @@ class LocalModelBox(QGroupBox):
         self._fill_models(found)
 
     def _on_disk(self):
-        return (ggml.installed_whisper_models() if self.program is ggml.WHISPER
-                else ggml.installed_llm_models())
+        return (ggml.installed_whisper_models(self._models_dir)
+                if self.program is ggml.WHISPER
+                else ggml.installed_llm_models(self._models_dir))
 
     # ---- fetching --------------------------------------------------------
 
@@ -425,6 +464,10 @@ class LocalModelBox(QGroupBox):
                 self._installed.emit("", "")
             except ggml.LocalError as exc:
                 self._installed.emit("", str(exc))
+            except TimeoutError:
+                self._installed.emit("", t("Request timed out."))
+            except Exception:
+                self._installed.emit("", t("Unexpected error. Please try again."))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -450,17 +493,25 @@ class LocalModelBox(QGroupBox):
         item = self._current_item()
         if item is None:
             return
+        # Capture the destination before the worker starts: a later window or
+        # settings change must not redirect an already requested download.
+        target = self._model_path(item.name)
         self._downloading, self._stop = True, False
         self._refresh_buttons()
+        self.changed.emit()
 
         def work():
             try:
-                landed = ggml.download(item, self._model_path(item.name),
+                landed = ggml.download(item, target,
                                        on_progress=self._report,
                                        should_stop=lambda: self._stop)
                 self._finished.emit(item.name if landed else "", "")
             except ggml.LocalError as exc:
                 self._finished.emit("", str(exc))
+            except TimeoutError:
+                self._finished.emit("", t("Request timed out."))
+            except Exception:
+                self._finished.emit("", t("Unexpected error. Please try again."))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -479,11 +530,10 @@ class LocalModelBox(QGroupBox):
 
     def _on_finished(self, name, error):
         self._downloading = False
-        if error:
-            self.status.setText(error)
-        elif not name:
-            self.status.setText(t("Download stopped."))
+        terminal = error or (t("Download stopped.") if not name else "")
         self._fill_models_from_current()
+        if terminal:
+            self.status.setText(terminal)
         self.changed.emit()
 
     def _fill_models_from_current(self):

@@ -8,7 +8,6 @@ made up a stamp nobody recorded.
 
 import contextlib
 import os
-import time
 import unittest
 import wave
 from unittest import mock
@@ -284,10 +283,10 @@ class ChunkSeconds(DikteTest):
         self.assertEqual(ft.chunk_seconds(self.file(1024), 600), 0.0)
 
     def test_a_file_over_the_limit_is_cut_by_what_it_measured(self):
-        # Twice the limit over an hour, so a little under half an hour fits.
-        seconds = ft.chunk_seconds(self.file(ft.UPLOAD_LIMIT * 2), 3600)
-        self.assertGreater(seconds, 1500)
-        self.assertLess(seconds, 1800)
+        # The upload constraint wins before the fifteen minute time limit.
+        seconds = ft.chunk_seconds(self.file(ft.UPLOAD_LIMIT * 2), 1200)
+        self.assertGreater(seconds, 500)
+        self.assertLess(seconds, 600)
 
     def test_a_file_with_no_length_is_left_whole(self):
         self.assertEqual(ft.chunk_seconds(self.file(ft.UPLOAD_LIMIT * 2), 0), 0.0)
@@ -307,8 +306,8 @@ class ChunkSeconds(DikteTest):
 
     def test_the_provider_decides_where_a_file_is_cut(self):
         big = self.file(ft.UPLOAD_LIMIT * 2)
-        shared = ft.chunk_seconds(big, 3600)
-        google = ft.chunk_seconds(big, 3600, provider="google")
+        shared = ft.chunk_seconds(big, 1200)
+        google = ft.chunk_seconds(big, 1200, provider="google")
         self.assertGreater(shared, 0.0)
         self.assertGreater(google, 0.0)
         self.assertLess(google, shared, "google was cut no smaller")
@@ -335,6 +334,46 @@ class Chunks(DikteTest):
             chunks = self.worker._chunks(self.wav, self.root, self.target("local"), True)
         self.assertEqual(chunks, [(self.wav, 0.0)])
         encode.assert_not_called()
+
+    def test_a_long_local_file_is_streamed_in_bounded_chunks_with_offsets(self):
+        wav = make_wav(self.path("long-local.wav"), silence(5))
+        worker = ft.FileTranscriber(self.config(
+            transcribe_provider="local", transcribe_prompt="Technical terms"))
+        done = []
+        seen = []
+        worker.finished.connect(lambda text, segments: done.append((text, segments)))
+        def transcribe(_target, path, **kwargs):
+            self.assertEqual(kwargs["prompt"], "Technical terms")
+            with contextlib.closing(wave.open(path, "rb")) as source:
+                self.assertLessEqual(source.getnframes(), 2 * source.getframerate())
+            seen.append(path)
+            self.assertLessEqual(len([name for name in os.listdir(os.path.dirname(path))
+                                      if name.startswith("chunk-")]), 1)
+            return [(0.2, 0.4, "word")]
+        with mock.patch.object(ft, "WAV_CHUNK_SECONDS", 2), \
+                mock.patch.object(ft, "OVERLAP_SECONDS", 1), \
+                mock.patch.object(ft, "_to_wav", return_value=wav), \
+                mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                mock.patch.object(api, "transcribe_segments", side_effect=transcribe):
+            worker._work(wav, True, False)
+        self.assertEqual(len(seen), 4)
+        self.assertEqual([round(start, 1) for start, _, _ in done[0][1]],
+                         [0.2, 1.2, 2.2, 3.2])
+
+    def test_cancellation_interrupts_a_chunk_while_it_is_written(self):
+        wav = make_wav(self.path("long-local.wav"), silence(5))
+        aborter = api.Aborter()
+        checks = [0]
+        original = aborter.check
+        def check():
+            checks[0] += 1
+            if checks[0] == 2:
+                aborter.abort()
+            original()
+        with mock.patch.object(aborter, "check", side_effect=check):
+            with self.assertRaises(api.Aborted):
+                next(ft.iter_wav_chunks(wav, self.root, 4, 0, aborter))
+        self.assertEqual(checks[0], 2)
 
     def test_a_hosted_model_is_handed_one_mp3(self):
         with mock.patch.object(ft, "_to_mp3", side_effect=lambda p, d, name, *a:
@@ -371,6 +410,15 @@ class Transcriber(DikteTest):
         super().setUp()
         self.source = make_wav(self.path("input.wav"), tone(1.0))
         self.conf = self.config(openrouter_api_key="sk-or-test")
+
+    def test_start_hands_the_thread_a_settings_snapshot(self):
+        worker = ft.FileTranscriber(self.conf)
+        with mock.patch.object(ft.threading, "Thread") as thread:
+            worker.start(self.source, False, False)
+        frozen = thread.call_args.kwargs["args"][3]
+        self.conf["language"] = "en"
+        self.assertIsNot(frozen, self.conf)
+        self.assertNotEqual(frozen["language"], self.conf["language"])
 
     def run_chain(self, timestamps=False, cleanup=False, transcript="raw text",
                   segments=None, cleaned="clean text", fail=None):
@@ -492,18 +540,13 @@ class Transcriber(DikteTest):
             worker._work(self.source, False, False)
         self.assertIs(call.call_args.kwargs["aborter"], worker._abort)
 
-    def test_stopping_a_local_run_stops_the_model_with_it(self):
-        """Closing the socket is nothing to a process of ours: it would grind on
-        to the end of the chunk with nobody left to hand the answer to."""
+    def test_stopping_a_local_run_aborts_only_its_own_request(self):
+        """The server may also be serving dictation from a different job."""
         worker = ft.FileTranscriber(self.conf)
         worker._local = mock.Mock()
         worker.stop()
         self.assertTrue(worker._abort.aborted)
-        for _ in range(100):
-            if worker._local.stop.called:
-                break
-            time.sleep(0.01)
-        worker._local.stop.assert_called_once_with()
+        worker._local.stop.assert_not_called()
 
     def test_a_run_that_is_over_leaves_the_model_alone(self):
         worker = ft.FileTranscriber(self.conf)

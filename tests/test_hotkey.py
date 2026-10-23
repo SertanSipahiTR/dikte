@@ -12,7 +12,7 @@ import config as cfg
 import hotkey
 from tests.support import DikteTest, FakeCompleted, linux_only, windows_only
 
-SHORTCUTS_RC = """[services][dikte-toggle.desktop]
+SHORTCUTS_RC = f"""[services][{hotkey.DESKTOP_ID}]
 _launch=Ctrl+Space
 
 [services][org.kde.spectacle.desktop]
@@ -325,11 +325,19 @@ class GnomeShortcut(DikteTest):
                                           {"XDG_CURRENT_DESKTOP": "GNOME"}))
         self.enterContext(mock.patch.object(hotkey.shutil, "which",
                                             return_value="/usr/bin/gsettings"))
+        self.enterContext(mock.patch.object(hotkey, "_expected_command",
+                                            return_value="dikte toggle"))
 
-    def gsettings(self, listed="@as []", binding="'<Primary>Space'"):
+    def gsettings(self, listed="@as []", binding="'<Primary>Space'",
+                  name="'Dikte (sertansipahitr): start/stop recording'",
+                  command="'dikte toggle'"):
         def run(cmd, **kwargs):
             if cmd[1] == "get" and cmd[3] == "custom-keybindings":
                 return FakeCompleted(stdout=listed)
+            if cmd[1] == "get" and cmd[-1] == "name":
+                return FakeCompleted(stdout=name)
+            if cmd[1] == "get" and cmd[-1] == "command":
+                return FakeCompleted(stdout=command)
             return FakeCompleted(stdout=binding)
         return mock.patch.object(subprocess, "run", side_effect=run)
 
@@ -346,7 +354,7 @@ class GnomeShortcut(DikteTest):
             ok, message = hotkey.install_shortcut("Ctrl+Space", "dikte toggle")
         self.assertTrue(ok)
         self.assertIn("Ctrl+Space", message)
-        self.assertIn(hotkey.DESKTOP_ID.removesuffix(".desktop"),
+        self.assertIn(hotkey._gnome_path(hotkey.DESKTOP_ID),
                       self.written(run, "custom-keybindings"))
         self.assertEqual(self.written(run, "command"), repr("dikte toggle"))
         self.assertEqual(self.written(run, "binding"), repr("<Primary>Space"))
@@ -391,6 +399,45 @@ class GnomeShortcut(DikteTest):
     def test_removing_one_that_was_never_installed(self):
         with self.gsettings(listed="@as []"):
             hotkey.remove_shortcut()   # must not raise
+
+    def test_foreign_path_is_not_updated_or_removed(self):
+        path = hotkey._gnome_path(hotkey.DESKTOP_ID)
+        with self.gsettings(listed=repr([path]), name="'Other app'") as run:
+            ok, _ = hotkey.install_shortcut("Ctrl+Space", "dikte toggle")
+            hotkey.remove_shortcut()
+        self.assertFalse(ok)
+        self.assertFalse(any(call.args and call.args[0][1] == "set"
+                             for call in run.mock_calls))
+        with self.gsettings(listed=repr([path]),
+                            command="'/other/dikte toggle'") as run:
+            ok, _ = hotkey.install_shortcut("Ctrl+Space", "dikte toggle")
+            hotkey.remove_shortcut()
+        self.assertFalse(ok)
+        self.assertFalse(any(call.args and call.args[0][1] == "set"
+                             for call in run.mock_calls))
+
+    def test_owned_legacy_path_is_retired_but_foreign_legacy_is_preserved(self):
+        old = hotkey._gnome_path("dikte-toggle.desktop")
+        new = hotkey._gnome_path(hotkey.DESKTOP_ID)
+        with self.gsettings(listed=repr([old]), command="'dikte toggle'") as run:
+            ok, _ = hotkey.install_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertEqual(self.written(run, "custom-keybindings"), repr([new]))
+        with self.gsettings(listed=repr([old]), command="'/other/dikte toggle'") as run:
+            ok, _ = hotkey.install_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertEqual(self.written(run, "custom-keybindings"),
+                         repr([old, new]))
+
+    def test_remove_cleans_only_owned_legacy_path(self):
+        old = hotkey._gnome_path("dikte-toggle.desktop")
+        with self.gsettings(listed=repr([old]), command="'dikte toggle'") as run:
+            hotkey.remove_shortcut()
+        self.assertEqual(self.written(run, "custom-keybindings"), repr([]))
+        with self.gsettings(listed=repr([old]),
+                            command="'/other/dikte toggle'") as run:
+            hotkey.remove_shortcut()
+        self.assertIsNone(self.written(run, "custom-keybindings"))
 
 
 @linux_only
@@ -437,7 +484,9 @@ class KdeShortcut(DikteTest):
         self.assertIn("kglobalshortcutsrc", message)
 
     def test_removing_takes_the_desktop_file_with_it(self):
-        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        (self.apps / hotkey.DESKTOP_ID).write_text(
+            f"[Desktop Entry]\nX-Dikte-Owner={hotkey.OWNER}\n"
+            f"X-Dikte-Source={hotkey.SOURCE_ROOT}\n", encoding="utf-8")
         with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
             hotkey.remove_kde_shortcut()
         self.assertFalse((self.apps / hotkey.DESKTOP_ID).exists())
@@ -448,9 +497,63 @@ class KdeShortcut(DikteTest):
             hotkey.remove_kde_shortcut()   # must not raise
 
     def test_the_registered_shortcut_is_read_back(self):
-        (self.apps / hotkey.DESKTOP_ID).write_text("[Desktop Entry]", encoding="utf-8")
+        (self.apps / hotkey.DESKTOP_ID).write_text(
+            f"[Desktop Entry]\nX-Dikte-Owner={hotkey.OWNER}\n"
+            f"X-Dikte-Source={hotkey.SOURCE_ROOT}\n", encoding="utf-8")
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
         self.assertEqual(hotkey.kde_shortcut_status(), "Ctrl+Space")
+
+    def test_foreign_file_is_not_overwritten_or_removed(self):
+        foreign = self.apps / hotkey.DESKTOP_ID
+        foreign.write_text("[Desktop Entry]\nExec=/other/program\n", encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            ok, _ = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+            hotkey.remove_kde_shortcut()
+        self.assertFalse(ok)
+        self.assertEqual(foreign.read_text(encoding="utf-8"),
+                         "[Desktop Entry]\nExec=/other/program\n")
+        run.assert_not_called()
+        foreign.write_text(
+            f"[Desktop Entry]\nX-Dikte-Owner={hotkey.OWNER}\n"
+            "X-Dikte-Source=/other/checkout\nExec=/other/program\n",
+            encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            ok, _ = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+            hotkey.remove_kde_shortcut()
+        self.assertFalse(ok)
+        self.assertTrue(foreign.exists())
+        run.assert_not_called()
+
+    def test_owned_legacy_file_is_retired_but_foreign_legacy_is_preserved(self):
+        old = self.apps / "dikte-toggle.desktop"
+        old.write_text("[Desktop Entry]\nExec=dikte toggle\n", encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            ok, _ = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertFalse(old.exists())
+        self.assertTrue(any("dikte-toggle.desktop" in call.args[0] and
+                            "--delete" in call.args[0] for call in run.mock_calls))
+        old.write_text("[Desktop Entry]\nExec=/other/dikte toggle\n",
+                       encoding="utf-8")
+        with mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            ok, _ = hotkey.install_kde_shortcut("Ctrl+Space", "dikte toggle")
+        self.assertTrue(ok)
+        self.assertTrue(old.exists())
+
+    def test_remove_cleans_only_owned_legacy_file(self):
+        old = self.apps / "dikte-toggle.desktop"
+        old.write_text("[Desktop Entry]\nExec=dikte toggle\n", encoding="utf-8")
+        with mock.patch.object(hotkey, "_expected_command", return_value="dikte toggle"), \
+                mock.patch.object(subprocess, "run", return_value=FakeCompleted()):
+            hotkey.remove_shortcut()
+        self.assertFalse(old.exists())
+        old.write_text("[Desktop Entry]\nExec=/other/dikte toggle\n",
+                       encoding="utf-8")
+        with mock.patch.object(hotkey, "_expected_command", return_value="dikte toggle"), \
+                mock.patch.object(subprocess, "run", return_value=FakeCompleted()) as run:
+            hotkey.remove_shortcut()
+        self.assertTrue(old.exists())
+        run.assert_not_called()
 
     def test_no_desktop_file_means_nothing_is_installed(self):
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
@@ -475,6 +578,18 @@ class KdeShortcut(DikteTest):
     def test_our_own_entry_is_not_a_conflict(self):
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")
         self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
+
+    def test_owned_legacy_entry_does_not_block_migration(self):
+        old = self.apps / "dikte-toggle.desktop"
+        old.write_text("[Desktop Entry]\nExec=dikte toggle\n", encoding="utf-8")
+        self.rc.write_text("[services][dikte-toggle.desktop]\n_launch=Ctrl+Space\n",
+                           encoding="utf-8")
+        with mock.patch("ipc.command_for", return_value="dikte toggle"):
+            self.assertEqual(hotkey.conflicting_shortcuts("Ctrl+Space"), [])
+        old.write_text("[Desktop Entry]\nExec=/other/dikte toggle\n",
+                       encoding="utf-8")
+        with mock.patch("ipc.command_for", return_value="dikte toggle"):
+            self.assertTrue(hotkey.conflicting_shortcuts("Ctrl+Space"))
 
     def test_a_free_combination(self):
         self.rc.write_text(SHORTCUTS_RC, encoding="utf-8")

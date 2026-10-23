@@ -8,3 +8,7 @@ __pycache__/
 # from what is here, and dist/ alone is over a hundred megabytes.
 build/
 dist/
+
+# The code graph graphify writes for the agents: regenerated from the source
+# on every update, dated snapshots included.
+graphify-out/

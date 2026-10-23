@@ -257,6 +257,45 @@ class ThePublisherLists(DikteTest):
         pump()
         self.assertIn("404", box.status.text())
 
+    def test_download_error_and_cancel_stay_visible_after_rows_refresh(self):
+        box = self.llm_box(lambda repo: [item("A-q4.gguf", 400 * MB)],
+                           ["a/repo"])
+        box.load("A-q4.gguf", "a/repo")
+        box._fill_models([item("A-q4.gguf", 400 * MB)])
+        box._downloading = True
+        box._on_finished("", "HTTP 503 while downloading")
+        self.assertIn("503", box.status.text())
+        self.assertTrue(box.download_button.isEnabled())
+        box._downloading = True
+        box._on_finished("", "")
+        self.assertEqual(box.status.text(), t("Download stopped."))
+        self.assertTrue(box.download_button.isEnabled())
+
+    def test_older_list_for_the_same_publisher_cannot_replace_newer_one(self):
+        first_started = threading.Event()
+        release_first = threading.Event()
+        calls = 0
+
+        def quants(_repo):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                release_first.wait(2)
+                return [item("old-q4.gguf", 400 * MB)]
+            return [item("new-q4.gguf", 300 * MB)]
+
+        box = self.llm_box(quants, ["a/repo"])
+        box.load("", "a/repo")
+        box._fetch_models("a/repo")
+        self.assertTrue(first_started.wait(1))
+        box._fetch_models("a/repo")
+        pump()
+        self.assertGreaterEqual(box.model.findData("new-q4.gguf"), 0)
+        release_first.set()
+        pump()
+        self.assertLess(box.model.findData("old-q4.gguf"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

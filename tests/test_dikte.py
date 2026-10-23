@@ -801,6 +801,27 @@ class ARecordingFromStartToEnd(DikteTest):
         app._auto_stop(app.runs.run_id)
         self.assertEqual(app.runs.state, dikte.BUSY)
 
+    def test_a_meeting_start_does_not_disarm_a_timed_dictation(self):
+        app = self.instance()
+        app.handle({"cmd": "record", "seconds": 5}, lambda *_: None)
+        dictation_run = app.runs.current[dikte.DICTATION]
+        app.runs.meeting_started("meeting-base")
+        self.assertNotEqual(app.runs.run_id, dictation_run)
+        app._auto_stop(dictation_run)
+        self.assertEqual(app.runs.state, dikte.BUSY)
+
+    def test_invalid_ipc_duration_replies_before_recording_starts(self):
+        for value in ("nan", "inf", "-inf", -1, 2147483.648,
+                      "not a number", None):
+            with self.subTest(value=value):
+                app = self.instance()
+                answers = []
+                app.handle({"cmd": "record", "seconds": value}, answers.append)
+                self.assertEqual(len(answers), 1)
+                self.assertFalse(answers[0]["ok"])
+                self.assertFalse(app.recorder.start.called)
+                self.assertEqual(app.runs.state, dikte.IDLE)
+
 
 class AQueueOfDictations(DikteTest):
     """The next dictation spoken while the last is still being cleaned up:
@@ -1225,6 +1246,27 @@ class RunningWithoutAConsole(DikteTest):
             dikte.log_when_windowed()
             self.addCleanup(dikte.sys.stderr.close)
         restrict.assert_called_once_with(cfg.DATA_DIR / "dikte.log")
+
+    def test_existing_log_is_restricted_again_before_append(self):
+        log = cfg.DATA_DIR / "dikte.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("previous\n", encoding="utf-8")
+        with mock.patch.object(dikte.sys, "stderr", None), \
+                mock.patch.object(cfg, "restrict_to_owner") as restrict:
+            dikte.log_when_windowed()
+            self.addCleanup(dikte.sys.stderr.close)
+        restrict.assert_called_once_with(log)
+
+    def test_acl_failure_does_not_append_to_existing_log(self):
+        log = cfg.DATA_DIR / "dikte.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("previous\n", encoding="utf-8")
+        with mock.patch.object(dikte.sys, "stderr", None), \
+                mock.patch.object(cfg, "restrict_to_owner",
+                                  side_effect=OSError("denied")):
+            dikte.log_when_windowed()
+            self.assertIsNone(dikte.sys.stderr)
+        self.assertEqual(log.read_text(encoding="utf-8"), "previous\n")
 
 
 class TheIndicatorsSettings(DikteTest):

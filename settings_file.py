@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 
+import api
 import filetranscribe
 from filetranscribe import FileTranscriber
 from i18n import t
@@ -42,10 +43,16 @@ class FileTab(Tab):
 
         self.file_timestamps = QCheckBox(t("Add timestamps"))
         self.file_timestamps.setToolTip(
-            t("Prefixes every segment with [mm:ss]. Uses whisper-1 on whichever "
-              "provider you picked, the only model that returns segment times.")
+            t("Prefixes every segment with [mm:ss]. Uses the selected file model "
+              "when the provider supports timestamps.")
         )
         layout.addWidget(self.file_timestamps)
+
+        self.file_speakers = QCheckBox(t("Tell the speakers apart"))
+        self.file_speakers.setToolTip(t(
+            "Labels voices as Speaker 1, Speaker 2… Available only for models "
+            "known to label speakers. Labels may change in long recordings."))
+        layout.addWidget(self.file_speakers)
 
         self.file_cleanup = QCheckBox(t("Run the cleanup model afterwards"))
         self.file_cleanup.setToolTip(
@@ -100,18 +107,23 @@ class FileTab(Tab):
         # filling the boxes in is not taken for the user ticking them.
         self.file_timestamps.toggled.connect(self.remember)
         self.file_cleanup.toggled.connect(self.remember)
+        self.file_speakers.toggled.connect(self.remember)
 
     def load(self):
         conf = self.conf
-        with QSignalBlocker(self.file_timestamps), QSignalBlocker(self.file_cleanup):
+        with QSignalBlocker(self.file_timestamps), QSignalBlocker(self.file_cleanup), \
+                QSignalBlocker(self.file_speakers):
             self.file_timestamps.setChecked(conf["file_timestamps"])
             self.file_cleanup.setChecked(conf["file_cleanup"])
+            self.file_speakers.setChecked(conf["file_speakers"])
+        self.file_speakers.setVisible(bool(api.diarize_model(conf.transcribe_target())))
         self.file_path = ""
 
     def entered(self):
         return {
             "file_timestamps": self.file_timestamps.isChecked(),
             "file_cleanup": self.file_cleanup.isChecked(),
+            "file_speakers": self.file_speakers.isChecked(),
         }
 
     def stop(self):
@@ -144,6 +156,7 @@ class FileTab(Tab):
         # stands, so a setting changed outside the window survives them.
         self.conf.merge({"file_timestamps": self.file_timestamps.isChecked(),
                          "file_cleanup": self.file_cleanup.isChecked(),
+                         "file_speakers": self.file_speakers.isChecked(),
                          "file_last_dir": self.conf["file_last_dir"]}, {})
         self.conf.save()
 
@@ -159,6 +172,7 @@ class FileTab(Tab):
             self.file_path,
             self.file_timestamps.isChecked(),
             self.file_cleanup.isChecked(),
+            self.file_speakers.isChecked(),
         )
 
     def _halt(self):

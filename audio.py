@@ -460,6 +460,9 @@ CAPTURE_RETRY_SECONDS = 0.5
 CAPTURE_RECOVERY_SECONDS = 12.0
 CAPTURE_MAX_ATTEMPTS = 8
 CAPTURE_STALL_SECONDS = 2.0
+# Drivers can take several seconds to open both endpoints on a cold start.
+# The short stall limit applies only after the first successful read.
+CAPTURE_STARTUP_SECONDS = 8.0
 CAPTURE_DEVICE_CHECK_SECONDS = 1.0
 
 
@@ -495,6 +498,7 @@ class _LoopbackCapture:
         self._started = time.monotonic()
         self._last_data = [self._started, self._started]
         self._last_return = [self._started, self._started]
+        self._received = [False, False]
         self._issues = []
         self._open_issues = [None, None]
         self._status_events = collections.deque()
@@ -600,12 +604,17 @@ class _LoopbackCapture:
                 with self._lock:
                     last_mic = self._last_data[0]
                     last_return = list(self._last_return)
+                    received = list(self._received)
                     issues = list(self._open_issues)
-                if now - last_mic >= CAPTURE_STALL_SECONDS:
+                mic_timeout = (CAPTURE_STALL_SECONDS if received[0]
+                               else CAPTURE_STARTUP_SECONDS)
+                if now - last_mic >= mic_timeout:
                     self._begin_issue(0, t("The microphone stopped delivering audio."),
                                       since=last_mic, observed=("data", last_mic))
                 for index in (0, 1):
-                    if now - last_return[index] >= CAPTURE_STALL_SECONDS:
+                    timeout = (CAPTURE_STALL_SECONDS if received[index]
+                               else CAPTURE_STARTUP_SECONDS)
+                    if now - last_return[index] >= timeout:
                         self._begin_issue(index, t("The audio device stopped responding."),
                                           since=last_return[index],
                                           observed=("return", last_return[index]))
@@ -726,6 +735,9 @@ class _LoopbackCapture:
                         block = stream.record(numframes=None)
                         now = time.monotonic()
                         with self._lock:
+                            if not self._received[index]:
+                                self._received[index] = True
+                                self._last_data[index] = now
                             self._last_return[index] = now
                         if self._stop.is_set():
                             return

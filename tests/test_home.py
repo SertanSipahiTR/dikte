@@ -6,9 +6,10 @@ from the history - with the application built the way run_app builds it
 and every machine behind it a fake."""
 
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from PyQt6.QtGui import QCloseEvent
+from PyQt6.QtGui import QCloseEvent, QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 import cleanup
@@ -235,6 +236,23 @@ class TheHome(DikteTest):
         tab._on_minutes_finished("20260910-130000", "Second")
         self.assertEqual(tab._selected_meeting()["base"], "20260910-120000")
         self.assertIn("First", tab.minutes_view.toPlainText())
+
+    def test_meeting_and_retry_controls_fit_the_home(self):
+        font_path = Path("C:/Windows/Fonts/segoeui.ttf")
+        if font_path.exists():
+            self.addCleanup(_app.setFont, QFont(_app.font()))
+            self.assertGreaterEqual(QFontDatabase.addApplicationFont(
+                str(font_path)), 0)
+            _app.setFont(QFont("Segoe UI", 9))
+        _, window = self.home()
+        window.resize(620, 560)
+        window.show_mode("meeting")
+        window.show()
+        _app.processEvents()
+        for control in (window.meeting_button, window.minutes_tab.minutes_retry):
+            self.assertTrue(control.isVisibleTo(window))
+            self.assertLess(control.mapTo(window, control.rect().bottomRight()).y(),
+                            window.height())
 
     def test_a_save_tells_the_home_window(self):
         """The settings Save reaches the home: the file tab's checkboxes

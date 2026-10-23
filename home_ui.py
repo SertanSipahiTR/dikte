@@ -329,7 +329,7 @@ class HomeWindow(QWidget):
         # The settings window's own minutes tab, carried whole.
         self.minutes_tab = MinutesTab(self.conf, self.controller.meetings)
         self.minutes_tab.load()
-        self.minutes_tab.setMinimumHeight(300)
+        self.minutes_tab.setMinimumHeight(245)
         layout.addWidget(self.minutes_tab, 1)
         return page
 
@@ -524,7 +524,8 @@ class HomeWindow(QWidget):
             self._history_seen = None
             return
         self._history_seen = seen
-        result = next((row for row in reversed(rows) if row.get("mode") != "ask"), {})
+        result = next((row for row in reversed(rows)
+                       if row.get("mode") != "ask" and not row.get("failed")), {})
         answer = next((row for row in reversed(rows) if row.get("mode") == "ask"), {})
         self._set_result(result, answer)
 

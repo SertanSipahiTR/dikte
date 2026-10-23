@@ -14,6 +14,7 @@ a pipe, and the exit code says which of the three things happened: 0 done,
 
 import argparse
 import json
+import math
 import os
 import shutil
 import signal
@@ -39,7 +40,7 @@ NOT_RUNNING = 3
 # Verbs that start the application when none is running, which is what the KDE
 # shortcut has always relied on: press the key on a fresh login and Dikte comes
 # up recording.
-GUI_VERBS = {"", "settings", "toggle", "ask", "meeting"}
+GUI_VERBS = {"", "home", "settings", "toggle", "ask", "meeting"}
 
 # Asking a process that is not there to stop, cancel or quit is not a failure;
 # it is already in the state that was asked for.
@@ -47,6 +48,18 @@ IDEMPOTENT_VERBS = {"cancel", "stop", "quit", "restart", "ask-cancel",
                     "ask-reset", "meeting-cancel", "pause"}
 
 _app = None
+
+
+def _duration(value):
+    """A Qt millisecond timer fits in a signed 32-bit integer."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise argparse.ArgumentTypeError("must be a finite nonnegative number") from exc
+    if not math.isfinite(seconds) or not 0 <= seconds <= 2147483.647:
+        raise argparse.ArgumentTypeError(
+            "must be a finite nonnegative number within the timer limit")
+    return seconds
 
 
 # --- talking to the terminal ----------------------------------------------
@@ -177,7 +190,7 @@ def cmd_cancel(opts):
 
 def cmd_plain(opts):
     """The verbs with nothing to say: settings, restart, quit, ask-reset…"""
-    reply = _ask_instance(opts, opts.verb)
+    reply = _ask_instance(opts, opts.verb or "home")
     if reply is None:
         return _not_running(opts)
     if not reply.get("ok"):
@@ -294,17 +307,30 @@ def cmd_transcribe(opts):
     conf = cfg.Config()
     timestamps = opts.srt or _pick(opts.timestamps, conf["file_timestamps"])
     worker = filetranscribe.FileTranscriber(conf)
+    completed = {}
 
     def begin(finish):
+        def done(text, segments):
+            completed.update(text=text, segments=segments)
+            finish(completed)
+
+        def failed(error):
+            completed["error"] = error
+            finish(completed)
+
         worker.progress.connect(lambda message: note(opts, message))
-        worker.finished.connect(
-            lambda text, segments: finish({"text": text, "segments": segments})
-        )
-        worker.failed.connect(lambda error: finish({"error": error}))
-        worker.start(path, timestamps, _pick(opts.cleanup, conf["file_cleanup"]))
+        worker.finished.connect(done)
+        worker.failed.connect(failed)
+        worker.start(path, timestamps, _pick(opts.cleanup, conf["file_cleanup"]),
+                     _pick(opts.speakers, conf["file_speakers"]))
 
     result = _headless(begin, on_interrupt=worker.stop)
-    if result.get("error"):
+    worker.wait(10)
+    # A partial result can be queued just before the error signal. The worker
+    # owns its terminal error before either signal leaves its thread.
+    if worker.error:
+        result["error"] = worker.error
+    if result.get("error") and not result.get("text"):
         return fail(opts, result["error"])
 
     text, segments = result["text"], result["segments"]
@@ -323,9 +349,14 @@ def cmd_transcribe(opts):
             return fail(opts, exc)
         note(opts, f"Saved: {written}")
 
-    return out(opts, {"ok": True, "text": text, "srt": srt or None,
-                      "segments": [list(item) for item in segments],
-                      "path": written or None},
+    payload = {"text": text, "srt": srt or None,
+               "segments": [list(item) for item in segments],
+               "path": written or None}
+    if result.get("error"):
+        if not opts.json and not written:
+            print(body)
+        return fail(opts, result["error"], partial=True, **payload)
+    return out(opts, {"ok": True, **payload},
                "" if written else body)
 
 
@@ -414,6 +445,7 @@ def cmd_meetings_retry(opts):
         pipeline.run(row)
 
     result = _headless(start, on_interrupt=pipeline.stop)
+    pipeline.wait(10)
     if result.get("error"):
         return fail(opts, result["error"], base=row["base"])
     doc_path, _wav = cfg.meeting_paths(result["base"])
@@ -583,7 +615,7 @@ def cmd_config_set(opts):
     conf[opts.key] = value
     try:
         conf.save()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return fail(opts, exc)
     _tell_instance_to_reload()
     return out(opts, {"ok": True, "key": opts.key, "value": value},
@@ -905,13 +937,13 @@ def build_parser():
 
     # --- dictation --------------------------------------------------------
     record = leaf(subs, "record", "record and print what was said")
-    record.add_argument("--seconds", type=float, default=0,
+    record.add_argument("--seconds", type=_duration, default=0,
                         help="stop on its own after this many seconds")
     record.add_argument("--paste", action="store_true",
                         help="paste into the focused window as well")
     record.add_argument("--no-wait", action="store_true",
                         help="start it and return, without the transcript")
-    record.add_argument("--timeout", type=float, default=0,
+    record.add_argument("--timeout", type=_duration, default=0,
                         help="give up waiting after this many seconds")
     record.set_defaults(func=cmd_record)
 
@@ -923,7 +955,7 @@ def build_parser():
                           help="wait for the run and print the transcript")
         page.add_argument("--paste", action="store_true",
                           help="paste into the focused window as well")
-        page.add_argument("--timeout", type=float, default=0)
+        page.add_argument("--timeout", type=_duration, default=0)
         page.set_defaults(func=cmd_toggle)
 
     leaf(subs, "cancel", "throw away the recording").set_defaults(func=cmd_cancel)
@@ -945,7 +977,7 @@ def build_parser():
     ask.add_argument("--copy", action="store_true", help="put the answer on the clipboard")
     ask.add_argument("--wait", action="store_true",
                      help="when recording, wait for the answer")
-    ask.add_argument("--timeout", type=float, default=0)
+    ask.add_argument("--timeout", type=_duration, default=0)
     ask.set_defaults(func=cmd_ask)
 
     session = leaf(subs, "session", "the agent's conversation")
@@ -966,6 +998,8 @@ def build_parser():
                             default=None, help="[mm:ss] in front of every line")
     transcribe.add_argument("--cleanup", action=argparse.BooleanOptionalAction,
                             default=None, help="run the cleanup model over it")
+    transcribe.add_argument("--speakers", action=argparse.BooleanOptionalAction,
+                            default=None, help="label speakers with a supported model")
     transcribe.set_defaults(func=cmd_transcribe)
 
     # --- meetings ---------------------------------------------------------
@@ -974,7 +1008,7 @@ def build_parser():
         page = leaf(subs, name, help_text)
         page.add_argument("--wait", action="store_true",
                           help="wait for the minutes to be written")
-        page.add_argument("--timeout", type=float, default=0)
+        page.add_argument("--timeout", type=_duration, default=0)
         page.set_defaults(func=cmd_meeting)
 
     meetings = leaf(subs, "meetings", "recorded meetings and their minutes")
@@ -998,7 +1032,7 @@ def build_parser():
                                   ("cancel", "meeting-cancel", "throw the recording away")):
         page = leaf(inner, name, help_text)
         page.add_argument("--wait", action="store_true")
-        page.add_argument("--timeout", type=float, default=0)
+        page.add_argument("--timeout", type=_duration, default=0)
         page.set_defaults(func=cmd_meeting, verb=verb)
 
     # --- history ----------------------------------------------------------
@@ -1082,6 +1116,7 @@ def build_parser():
     leaf(subs, "subscribe",
          "stream what it is doing, live").set_defaults(func=cmd_subscribe)
     for name, help_text in (("settings", "open the settings window"),
+                            ("home", "open the main window"),
                             ("restart", "reload the running instance"),
                             ("quit", "shut it down")):
         leaf(subs, name, help_text).set_defaults(func=cmd_plain)

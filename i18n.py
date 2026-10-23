@@ -240,9 +240,26 @@ TR = {
     "Shortcut": "Kısayol",
     "Shortcuts": "Kısayollar",
     "History": "Geçmiş",
+    "Settings categories": "Ayar kategorileri",
+    "Your dictations and assistant replies will appear here.":
+        "Dikte ettiklerin ve asistan yanıtları burada görünecek.",
     "Save": "Kaydet",
     "Saved successfully.": "Başarıyla kaydedildi.",
     "Could not save the settings: {error}": "Ayarlar kaydedilemedi: {error}",
+    "Provider keys": "Sağlayıcı anahtarları",
+    "Show all provider keys": "Tüm sağlayıcı anahtarlarını göster",
+    "Assistant and Meeting can use a different provider. Show all keys to manage theirs.":
+        "Asistan ve Toplantı farklı sağlayıcılar kullanabilir. Anahtarlarını yönetmek için tümünü göster.",
+    "Show advanced local options": "Gelişmiş yerel seçenekleri göster",
+    "Key changed. Fetch again.": "Anahtar değişti. Yeniden getir.",
+    "Key changed. Try again.": "Anahtar değişti. Yeniden dene.",
+    "Unexpected error. Please try again.": "Beklenmeyen bir hata oldu. Yeniden dene.",
+    "Request timed out.": "İstek zaman aşımına uğradı.",
+    "HTTP {code}: Could not read the error response: {error}":
+        "HTTP {code}: Hata yanıtı okunamadı: {error}",
+    "Could not prepare the agent directory {path}: {error}":
+        "Ajan klasörü {path} hazırlanamadı: {error}",
+    "Keep audio files": "Ses kayıtlarını sakla",
     "Interface language": "Arayüz dili",
     "Automatic (system)": "Otomatik (sistem)",
     "Turkish": "Türkçe",
@@ -612,6 +629,8 @@ TR = {
     "Saved: {path}": "Kaydedildi: {path}",
 
     # --- settings: shortcut ------------------------------------------------
+    "A different application owns this shortcut":
+        "Bu kısayolu başka bir uygulama kullanıyor",
     "Install as a KDE shortcut": "KDE kısayolu olarak kur",
     "Install as a global shortcut": "Global kısayol olarak kur",
     "Install as a {desktop} shortcut": "{desktop} kısayolu olarak kur",
@@ -862,7 +881,7 @@ TR = {
     "configuration already says.":
         "Her komutla birlikte ajana söylenir, kendi yapılandırmanın zaten "
         "söylediklerinin üstüne eklenir.",
-    "  ·  asked Claude: {question}": "  ·  Claude'a soruldu: {question}",
+    "  ·  asked assistant: {question}": "  ·  asistana soruldu: {question}",
 
     # --- meetings: tray and pipeline ---------------------------------------
     "Record a meeting": "Toplantı kaydet",
@@ -1074,6 +1093,8 @@ TR = {
     "System instruction given to the minutes model.":
         "Tutanak modeline verilen sistem talimatı.",
     "Pick a meeting to read it.": "Okumak için bir toplantı seç.",
+    "No meetings yet. Record one to see its minutes here.":
+        "Henüz toplantı yok. Tutanakları burada görmek için bir toplantı kaydet.",
     "Write it up": "Tutanağı çıkar",
     "Open the folder": "Klasörü aç",
     "waiting to be written up": "tutanak bekliyor",
@@ -1116,6 +1137,8 @@ TR = {
         "Henüz yerel bir temizleme modeli indirilmedi. Ayarlar → API ve "
         "modeller → İndir.",
     "{name} did not start: {error}": "{name} başlamadı: {error}",
+    "The model was stopped while it was waiting to load.":
+        "Model yüklenmeyi beklerken durduruldu.",
     "Could not start {name}: {error}": "{name} başlatılamadı: {error}",
     "no output": "çıktı yok",
     "Could not delete the model: {error}": "Model silinemedi: {error}",
@@ -1128,4 +1151,44 @@ TR = {
     "{repo} did not return a file list.": "{repo} bir dosya listesi döndürmedi.",
     "Hugging Face did not return a model list.":
         "Hugging Face bir model listesi döndürmedi.",
+    "  ·  transcription failed": "  ·  yazıya dönüştürme başarısız",
+    "A short pattern marks recording start, stop, completion and failure.":
+        "Kısa sesler kaydın başlamasını, durmasını, tamamlanmasını ve hataları bildirir.",
+    "Audio file model": "Ses dosyası modeli",
+    "Copied: {preview}": "Kopyalandı: {preview}",
+    "Could not read the model folder: {error}": "Model klasörü okunamadı: {error}",
+    "Default audio file model": "Varsayılan ses dosyası modeli",
+    "Downloads use the folder shown here. Save applies it to new runs. Existing models are not moved; the folder contains whisper and llm subfolders.":
+        "İndirmeler burada gösterilen klasöre yapılır. Kaydet, yeni işlemlere uygular. Mevcut modeller taşınmaz; klasör whisper ve llm alt klasörlerini içerir.",
+    "Labels voices as Speaker 1, Speaker 2… Available only for models known to label speakers. Labels may change in long recordings.":
+        "Sesleri Konuşmacı 1, Konuşmacı 2… olarak etiketler. Yalnızca konuşmacı ayırmayı destekleyen modellerde kullanılabilir. Uzun kayıtlarda etiketler değişebilir.",
+    "Model folder": "Model klasörü",
+    "Only affects starting at sign-in; opening Dikte normally still shows the window.":
+        "Yalnızca oturum açılışını etkiler; Dikte'yi normal açtığınızda pencere gösterilir.",
+    "Play audio cues when recording changes": "Kayıt durumunu sesle bildir",
+    "Prefixes every segment with [mm:ss]. Uses the selected file model when the provider supports timestamps.":
+        "Her bölümün başına [dd:ss] ekler. Sağlayıcı zaman damgalarını destekliyorsa seçilen dosya modelini kullanır.",
+    "Retry": "Yeniden dene",
+    "Retry the saved recording and copy the text to the clipboard.":
+        "Saklanan kaydı yeniden işle ve metni panoya kopyala.",
+    "Speaker {number}": "Konuşmacı {number}",
+    "Start in the tray when I log in": "Oturum açtığımda sistem tepsisinde başlat",
+    "Stop transcription": "Yazıya dönüştürmeyi durdur",
+    "Tell the speakers apart": "Konuşmacıları ayır",
+    "The OpenRouter model for audio files and meeting transcripts. Leave empty to use the default. Short dictations keep the model above.":
+        "Ses dosyaları ve toplantı dökümleri için OpenRouter modeli. Varsayılanı kullanmak için boş bırakın. Kısa dikteler yukarıdaki modeli kullanır.",
+    "The model folder must be an absolute path.": "Model klasörü tam bir yol olmalıdır.",
+    "The model folder points to a file.": "Model klasörü yolu bir dosyayı gösteriyor.",
+    "The provider returned an invalid model catalog.": "Sağlayıcı geçersiz bir model listesi döndürdü.",
+    "The recording is no longer there: {path}": "Kayıt artık bu konumda değil: {path}",
+    "The shared folder for whisper and llama models. On Windows, choose an ASCII-only path if your user folder contains characters the local backend cannot open. Empty uses the default.":
+        "Whisper ve llama modellerinin ortak klasörü. Windows kullanıcı klasörünüz yerel motorun açamadığı karakterler içeriyorsa yalnızca ASCII karakterlerden oluşan bir yol seçin. Boş bırakılırsa varsayılan kullanılır.",
+    "Use default": "Varsayılanı kullan",
+    "{error} Retrying in {seconds} s ({attempt}/{total})…":
+        "{error} {seconds} sn sonra yeniden denenecek ({attempt}/{total})…",
+    "{error} The transcript up to there is below.":
+        "{error} Buraya kadar tamamlanan döküm aşağıda.",
+    "{error} Trying again ({attempt}/{total})…":
+        "{error} Yeniden deneniyor ({attempt}/{total})…",
+    "{model} cannot tell speakers apart.": "{model} konuşmacıları ayıramıyor.",
 }

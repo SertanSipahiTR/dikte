@@ -1901,6 +1901,8 @@ class RecoveringLoopback(DikteTest):
         super().setUp()
         self.patch_attr(audio, "CAPTURE_RETRY_SECONDS", 0.03)
         self.patch_attr(audio, "CAPTURE_STALL_SECONDS", 0.15)
+        self.enterContext(mock.patch.object(audio, "CAPTURE_STARTUP_SECONDS",
+                                            0.15, create=True))
         self.patch_attr(audio, "CAPTURE_RECOVERY_SECONDS", 0.7)
         self.patch_attr(audio, "CAPTURE_DEVICE_CHECK_SECONDS", 0.04)
         self.enterContext(mock.patch("sys.stderr", new=io.StringIO()))
@@ -1985,6 +1987,23 @@ class RecoveringLoopback(DikteTest):
         time.sleep(0.3)
         self.finish(cap)
         self.assertEqual(cap.capture_issues, [])
+        self.assertEqual(cap.poll(), 0)
+
+    def test_slow_device_open_is_not_reported_as_a_disconnect(self):
+        import numpy  # Load before measuring device-open latency.
+        self.patch_attr(audio, "CAPTURE_STARTUP_SECONDS", 0.55)
+
+        class SlowOpen(self.Stream):
+            def __enter__(self):
+                time.sleep(0.3)
+                return super().__enter__()
+
+        cap = self.capture((lambda: (SlowOpen(0.5), "mic"),
+                            lambda: (SlowOpen(0, empty=True), "speaker")))
+        time.sleep(0.65)
+        left, _ = self.finish(cap)
+        self.assertEqual(cap.capture_issues, [])
+        self.assertTrue(any(left), "opened microphone delivered no audio")
         self.assertEqual(cap.poll(), 0)
 
     def test_samples_returned_late_are_not_replayed_over_an_already_written_gap(self):

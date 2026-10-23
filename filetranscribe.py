@@ -1,8 +1,9 @@
 """Transcribe an existing audio/video file with the same models.
 
 ffmpeg converts whatever comes in to 16 kHz mono WAV, and for a hosted API to
-mp3 on top of that. The upload limit is the only reason a file is ever cut up,
-and uncompressed audio reaches it after ten minutes where mp3 takes an hour.
+mp3 on top of that. Hosted chunks respect both the provider's upload limit and
+a fifteen minute duration ceiling, so a compressed recording cannot keep a
+gateway waiting for an hour. Speaker-labelled chunks are shorter still.
 
 That is worth the encoder, because a cut is not free. Whisper hears in thirty
 second windows and decides for itself where one cue ends and the next begins; a
@@ -20,6 +21,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import traceback
 import wave
 
@@ -27,15 +29,23 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 import api
 import cleanup
-import ggml
 import spawn
 from i18n import t
 
 UPLOAD_LIMIT = api.MULTIPART_UPLOAD_LIMIT  # what a provider takes lives in api
+MAX_CHUNK_SECONDS = 900     # keep hosted requests within a gateway's lifetime
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
 CLEANUP_CHUNK_CHARS = 12000  # keep each cleanup call comfortably small
+HOSTED_TIMEOUT = 600
+RETRIES = 7
+SLOW_RETRIES = 3
+QUICK_REFUSALS = frozenset({429, 502, 503})
+RETRY_WAIT = 5
+DIARIZE_CHUNK_SECONDS = 300
+DIARIZE_OVERLAP_SECONDS = 60
+TURN_CHARS = CLEANUP_CHUNK_CHARS // 4
 RATE = 16000
 MIN_SUBTITLE_SECONDS = 1.5   # how long a cue with no end time of its own stays up
 
@@ -58,40 +68,68 @@ class FileTranscriber(QObject):
         self.conf = conf
         self._thread = None
         self._abort = api.Aborter()
-        # The server on this machine the work is with, when it is with one.
-        self._local = None
+        self.error = ""
 
     @property
     def busy(self):
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, path, timestamps, do_cleanup):
+    def start(self, path, timestamps, do_cleanup, speakers=False):
         if self.busy:
             return
         self._abort = api.Aborter()      # the last one is spent
+        self.error = ""
         self._thread = threading.Thread(
-            target=self._work, args=(path, timestamps, do_cleanup), daemon=True
+            target=self._work,
+            args=(path, timestamps, do_cleanup, self.conf.snapshot(), speakers),
+            daemon=True
         )
         self._thread.start()
 
     def stop(self):
         """Cut the run off where it stands, rather than at the next step."""
         self._abort.abort()
-        # Closing the socket is nothing to a server on this machine: it is a
-        # process of ours, and it would grind on to the end of the chunk with
-        # nobody left to hand the answer to. Stopping it is what stops the
-        # work; the next run starts it again. Killing waits on the process, so
-        # not on the thread the window is drawn from.
-        local = self._local
-        if local is not None:
-            threading.Thread(target=local.stop, daemon=True).start()
+        # The aborter owns this job's socket. Stopping a shared local server
+        # here would also interrupt a simultaneous dictation or cleanup job.
 
     def _check(self):
         self._abort.check()
 
-    def _work(self, path, timestamps, do_cleanup):
-        conf = self.conf
+    def wait(self, timeout=None):
+        """Wait for scratch cleanup after the terminal signal has been sent."""
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout)
+
+    def _wait(self, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self._check()
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        self._check()
+
+    def _attempt(self, call, stage):
+        attempt = 0
+        while True:
+            attempt += 1
+            self._check()
+            try:
+                return call()
+            except api.ApiError as exc:
+                total = RETRIES if exc.status in QUICK_REFUSALS else SLOW_RETRIES
+                if not exc.retryable or attempt >= total:
+                    raise
+                self.progress.emit(t(
+                    "{error} Trying again ({attempt}/{total})…",
+                    error=exc, attempt=attempt + 1, total=total))
+                self._wait(RETRY_WAIT * 2 ** (attempt - 1))
+                self.progress.emit(stage)
+
+    def _work(self, path, timestamps, do_cleanup, conf=None, speakers=False):
+        conf = conf or self.conf.snapshot()
+        self.error = ""
         workdir = None
+        chunks = None
+        pieces, segments = [], []
         try:
             if not shutil.which("ffmpeg"):
                 raise api.ApiError(t("ffmpeg not found. Install it to transcribe files."))
@@ -102,106 +140,225 @@ class FileTranscriber(QObject):
             self._check()
 
             target = conf.transcribe_target()
-            self._local = ggml.whisper if target.provider == "local" else None
+            speakers = speakers and bool(api.diarize_model(target))
             # The same note the meeting pipeline says over its chunks: a run
             # that takes the times is heard by another model on two of the
             # providers, and progress is where this says so - the command line
             # turns it into a stderr line, the window into a status message.
-            if timestamps:
+            if timestamps and not speakers:
                 standing_in = api.timestamp_model_note(target)
                 if standing_in:
                     self.progress.emit(standing_in)
-            chunks = self._chunks(wav_path, workdir, target, timestamps)
-            if len(chunks) > 1:
-                self.progress.emit(t("Splitting into {count} chunks…", count=len(chunks)))
+            if target.provider == "local":
+                count = wav_chunk_count(wav_path, WAV_CHUNK_SECONDS,
+                                        OVERLAP_SECONDS if timestamps else 0)
+                chunks = iter_wav_chunks(wav_path, workdir, WAV_CHUNK_SECONDS,
+                                         OVERLAP_SECONDS if timestamps else 0,
+                                         self._abort)
+            else:
+                chunks = self._chunks(wav_path, workdir, target, timestamps, speakers)
+                count = len(chunks)
+            if count > 1:
+                self.progress.emit(t("Splitting into {count} chunks…", count=count))
 
-            pieces = []
-            segments = []
+            heard_before = []
+            voices = 0
             for index, (chunk_path, offset) in enumerate(chunks, start=1):
                 self._check()
-                self.progress.emit(
-                    t("Transcribing chunk {index}/{count}…",
-                      index=index, count=len(chunks))
-                    if len(chunks) > 1 else t("Transcribing…")
-                )
-                if timestamps:
-                    segments = stitch(segments, [
-                        (start + offset, end + offset, line)
-                        for start, end, line in api.transcribe_segments(
+                stage = (t("Transcribing chunk {index}/{count}…",
+                           index=index, count=count)
+                         if count > 1 else t("Transcribing…"))
+                self.progress.emit(stage)
+                try:
+                    if speakers:
+                        heard = self._attempt(lambda: api.transcribe_speakers(
+                            target, chunk_path, language=conf["language"],
+                            prompt=conf["transcribe_prompt"], timeout=HOSTED_TIMEOUT,
+                            aborter=self._abort), stage)
+                        heard = link_speakers(heard_before, [
+                            (start + offset, end + offset, line, who)
+                            for start, end, line, who in heard
+                        ], voices)
+                        heard_before = heard
+                        voices = max([voices] + [who + 1 for *_, who in heard])
+                        segments = stitch(segments, heard)
+                    elif timestamps:
+                        heard = self._attempt(lambda: api.transcribe_segments(
+                            target, chunk_path, language=conf["language"],
+                            prompt=conf["transcribe_prompt"], timeout=HOSTED_TIMEOUT,
+                            aborter=self._abort), stage)
+                        segments = stitch(segments, [
+                            (start + offset, end + offset, line)
+                            for start, end, line in heard
+                        ])
+                    else:
+                        pieces.append(self._attempt(lambda: api.transcribe(
                             target,
                             chunk_path,
                             language=conf["language"],
                             prompt=conf["transcribe_prompt"],
+                            timeout=HOSTED_TIMEOUT,
                             aborter=self._abort,
-                        )
-                    ])
-                else:
-                    pieces.append(api.transcribe(
-                        target,
-                        chunk_path,
-                        language=conf["language"],
-                        prompt=conf["transcribe_prompt"],
-                        aborter=self._abort,
-                    ))
+                        ), stage))
+                finally:
+                    if target.provider == "local" and chunk_path != wav_path:
+                        os.unlink(chunk_path)
 
-            if timestamps:
-                pieces = [f"[{format_timestamp(start)}] {line}"
-                          for start, _, line in segments]
-            text = "\n".join(pieces) if timestamps else " ".join(pieces)
+            text, cues = _result(pieces, segments, timestamps, speakers)
 
             if do_cleanup and text:
                 self._check()
                 self.progress.emit(t("Cleaning up…"))
-                text = self._cleanup(text, timestamps)
+                text = self._cleanup(text, timestamps, conf, speakers)
 
-            self.finished.emit(text, segments)
+            self._check()
+            self.finished.emit(text, cues)
 
         except Cancelled:
             self.progress.emit(t("Stopped."))
         except (api.ApiError, OSError, subprocess.SubprocessError, wave.Error) as exc:
-            self.failed.emit(str(exc))
+            self._failed(str(exc), pieces, segments, timestamps, speakers)
         except Exception as exc:  # noqa: BLE001 - every kind, on purpose
             # A reply in a shape nobody foresaw raised out of the reader, and
             # a thread dying of one nobody listed said nothing: the window's
             # buttons stayed disabled and `dikte transcribe` waited for good.
             traceback.print_exc()
-            self.failed.emit(t("Unexpected error: {error}", error=exc))
+            self._failed(t("Unexpected error: {error}", error=exc),
+                         pieces, segments, timestamps, speakers)
         finally:
-            self._local = None
+            if hasattr(chunks, "close"):
+                chunks.close()
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
 
-    def _chunks(self, wav_path, workdir, target, timestamps):
+    def _failed(self, message, pieces, segments, timestamps, speakers):
+        partial, cues = _result(pieces, segments, timestamps, speakers)
+        self.error = (t("{error} The transcript up to there is below.", error=message)
+                      if partial else message)
+        if partial:
+            self.finished.emit(partial, cues)
+        self.failed.emit(self.error)
+
+    def _chunks(self, wav_path, workdir, target, timestamps, speakers=False):
         """[(the file to send, its offset in seconds)], one entry where it can be.
 
         A server on this machine is handed the WAV as it is: nothing is being
         uploaded, so the encoder would cost quality and buy nothing.
         """
         if target.provider == "local":
-            return [(wav_path, 0.0)]
+            return split_wav(wav_path, workdir, WAV_CHUNK_SECONDS,
+                             OVERLAP_SECONDS if timestamps else 0)
 
         whole = _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
-        seconds = chunk_seconds(whole, wav_seconds(wav_path), target.provider)
+        duration = wav_seconds(wav_path)
+        seconds = chunk_seconds(whole, duration, target.provider)
+        if speakers:
+            seconds = min(seconds or duration, DIARIZE_CHUNK_SECONDS)
+            if seconds >= duration:
+                seconds = 0.0
         if not seconds:
             return [(whole, 0.0)]
 
         # Only a timestamped run can tell what it has already heard, so only it
         # can afford the overlap that keeps a cue off the cut.
         self._check()
-        pieces = split_wav(wav_path, workdir, seconds,
-                           OVERLAP_SECONDS if timestamps else 0)
+        overlap = (DIARIZE_OVERLAP_SECONDS if speakers
+                   else OVERLAP_SECONDS if timestamps else 0)
+        pieces = split_wav(wav_path, workdir, seconds, overlap)
         return [(_to_mp3(piece, workdir, f"chunk-{index:03d}.mp3", self._abort), offset)
                 for index, (piece, offset) in enumerate(pieces)]
 
-    def _cleanup(self, text, timestamps):
-        conf = self.conf
-        self._local = ggml.llm if cleanup.provider(conf) == "local" else None
-        prompt = conf.cleanup_prompt(with_timestamps=timestamps, subtitles=True)
+    def _cleanup(self, text, timestamps, conf=None, speakers=False):
+        conf = conf or self.conf
+        prompt = conf.cleanup_prompt(with_timestamps=timestamps, with_speakers=speakers,
+                                     subtitles=True, participants=False)
+        by_line = timestamps or speakers
         out = []
-        for block in split_text(text, timestamps):
+        stage = t("Cleaning up…")
+        for block in split_text(text, by_line):
             self._check()
-            out.append(cleanup.run(block, conf, prompt, aborter=self._abort))
-        return ("\n" if timestamps else "\n\n").join(out)
+            out.append(self._attempt(
+                lambda: cleanup.run(block, conf, prompt, aborter=self._abort), stage))
+        return ("\n" if by_line else "\n\n").join(out)
+
+
+def link_speakers(before, incoming, voices=0):
+    """`incoming` with its speaker labels swapped for the ones `before` uses.
+
+    A diarizing model numbers the voices afresh in every request, so one chunk's
+    "0" can be the next one's "1". The chunks overlap, and in the overlap both
+    of them heard the same people say the same things at the same moments: the
+    labels that keep talking over each other there are the same person. Each is
+    paired off with the one it shares the most time with. A voice that is silent
+    in the overlap is matched by elimination when exactly one known voice is left
+    over, and is taken for somebody new otherwise.
+
+    `voices` is how many have been numbered so far in the whole run, not only in
+    the chunk before: someone who sat out that chunk is still a known voice, and
+    a newcomer must not be handed their number. The labels that come out are
+    numbers from 0, in the order the voices were first heard.
+    """
+    known = list(range(max([voices] + [who + 1 for *_, who in before])))
+    shared = {}
+    for start, end, _, who in incoming:
+        for other_start, other_end, _, other in before:
+            overlap = min(end, other_end) - max(start, other_start)
+            if overlap > 0:
+                shared[(who, other)] = shared.get((who, other), 0.0) + overlap
+    mapping, taken = {}, set()
+    for (who, other), _ in sorted(shared.items(), key=lambda item: -item[1]):
+        if who not in mapping and other not in taken:
+            mapping[who] = other
+            taken.add(other)
+    fresh = len(known)
+    for *_, who in incoming:
+        if who in mapping:
+            continue
+        left = [other for other in known if other not in taken]
+        if len(left) == 1:
+            mapping[who] = left[0]
+        else:
+            mapping[who] = fresh
+            fresh += 1
+        taken.add(mapping[who])
+    return [(start, end, text, mapping[who]) for start, end, text, who in incoming]
+
+
+def speaker_name(number):
+    return t("Speaker {number}", number=number + 1)
+
+
+def _result(pieces, segments, timestamps, speakers):
+    """(text, cues) for the window: the transcript, and what an SRT is timed by.
+
+    With speakers, every cue carries the name in front of its text, so the SRT
+    and the timestamped lines both say who is talking. Without timestamps the
+    cues are joined into turns instead, one line for each time the voice changes.
+    """
+    if not speakers:
+        return _joined(pieces, segments, timestamps), (segments if timestamps else [])
+    named = [(start, end, f"{speaker_name(who)}: {line}")
+             for start, end, line, who in segments]
+    if timestamps:
+        return _joined([], named, True), named
+    turns = []
+    for _, _, line, who in segments:
+        # An hour of one voice would otherwise be one line, which cleanup takes
+        # whole whatever its size, since a block is never cut inside a line.
+        if (turns and turns[-1][0] == who
+                and sum(len(x) + 1 for x in turns[-1][1]) < TURN_CHARS):
+            turns[-1][1].append(line)
+        else:
+            turns.append((who, [line]))
+    return "\n".join(f"{speaker_name(who)}: {' '.join(lines)}"
+                     for who, lines in turns), []
+
+
+def _joined(pieces, segments, timestamps):
+    """The transcript as one string, out of whichever of the two is holding it."""
+    if timestamps:
+        pieces = [f"[{format_timestamp(start)}] {line}" for start, _, line in segments]
+    return "\n".join(pieces) if timestamps else " ".join(pieces)
 
 
 def format_timestamp(seconds):
@@ -246,9 +403,13 @@ def to_srt(text, segments):
 
     timing = {}
     for start, end, _ in segments:
-        timing.setdefault(int(start), (start, end))
+        timing.setdefault(int(start), []).append((start, end))
     for cue in cues:
-        cue[0], cue[1] = timing.get(cue[0], (float(cue[0]), 0.0))
+        found = timing.get(cue[0])
+        if found:
+            cue[0], cue[1] = found.pop(0) if len(found) > 1 else found[0]
+        else:
+            cue[0], cue[1] = float(cue[0]), 0.0
     for index, cue in enumerate(cues):
         following = cues[index + 1][0] if index + 1 < len(cues) else 0.0
         if following > cue[0]:
@@ -299,7 +460,7 @@ def _ffmpeg(args, out, aborter=None):
     proc = subprocess.Popen(
         ["ffmpeg", "-nostdin", "-y", *args],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, creationflags=spawn.NO_WINDOW,
+        text=True, encoding="utf-8", errors="replace", creationflags=spawn.NO_WINDOW,
     )
     # A two hour film is a minute of ffmpeg, which is a minute of a Stop button
     # doing nothing unless the abort reaches the process itself.
@@ -332,10 +493,12 @@ def chunk_seconds(path, duration, provider=""):
     """
     # No provider named means the limit the multipart ones share.
     limit = api.upload_limit(provider) if provider else api.MULTIPART_UPLOAD_LIMIT
-    size = os.path.getsize(path)
-    if size <= limit or duration <= 0:
+    if duration <= 0:
         return 0.0
-    return max(60.0, duration * limit / size * 0.95)
+    size = os.path.getsize(path)
+    fits = duration * limit / size * 0.95 if size > limit else duration
+    seconds = max(60.0, min(fits, MAX_CHUNK_SECONDS))
+    return 0.0 if seconds >= duration else seconds
 
 
 # What trim_silence hands back: one entry per piece it kept, saying where the
@@ -407,35 +570,65 @@ def split_wav(wav_path, workdir, seconds=WAV_CHUNK_SECONDS, overlap=OVERLAP_SECO
     so the sentence the cut fell in the middle of is heard whole by one of them.
     stitch() is what drops the telling that was cut short.
     """
+    return list(iter_wav_chunks(wav_path, workdir, seconds, overlap))
+
+
+def wav_chunk_count(wav_path, seconds=WAV_CHUNK_SECONDS,
+                    overlap=OVERLAP_SECONDS):
+    """Number of pieces before writing any, for progress on a lazy run."""
+    with contextlib.closing(wave.open(wav_path, "rb")) as src:
+        total = src.getnframes()
+        per_chunk = int(seconds * src.getframerate())
+        if per_chunk <= 0 or total <= per_chunk:
+            return 1
+        step = per_chunk - int(max(0.0, min(overlap, seconds / 2))
+                               * src.getframerate())
+        return 1 + max(0, (total - per_chunk + step - 1) // step)
+
+
+def iter_wav_chunks(wav_path, workdir, seconds=WAV_CHUNK_SECONDS,
+                    overlap=OVERLAP_SECONDS, aborter=None):
+    """Write and yield one bounded WAV chunk at a time.
+
+    The caller may unlink each yielded chunk after transcription, so a long
+    recording never leaves a second full copy of itself in the work directory.
+    """
     with contextlib.closing(wave.open(wav_path, "rb")) as src:
         rate = src.getframerate()
         total = src.getnframes()
         per_chunk = int(seconds * rate)
         if per_chunk <= 0 or total <= per_chunk:
-            return [(wav_path, 0.0)]
+            yield wav_path, 0.0
+            return
 
         # Half a chunk is the most an overlap can be and still be an overlap.
         step = per_chunk - int(max(0.0, min(overlap, seconds / 2)) * rate)
-        chunks = []
         position = 0
+        index = 0
         while position < total:
             # What is left is shorter than the overlap, so the chunk before this
             # one already holds all of it.
-            if chunks and total - position <= per_chunk - step:
+            if index and total - position <= per_chunk - step:
                 break
             src.setpos(position)
-            frames = src.readframes(per_chunk)
-            if not frames:
-                break
-            path = os.path.join(workdir, f"chunk-{len(chunks):03d}.wav")
+            path = os.path.join(workdir, f"chunk-{index:03d}.wav")
             with contextlib.closing(wave.open(path, "wb")) as dst:
                 dst.setnchannels(src.getnchannels())
                 dst.setsampwidth(src.getsampwidth())
                 dst.setframerate(rate)
-                dst.writeframes(frames)
-            chunks.append((path, position / rate))
+                remaining = min(per_chunk, total - position)
+                while remaining:
+                    if aborter is not None:
+                        aborter.check()
+                    frames = src.readframes(min(remaining, rate))
+                    if not frames:
+                        break
+                    dst.writeframes(frames)
+                    remaining -= len(frames) // (src.getsampwidth()
+                                                * src.getnchannels())
+            yield path, position / rate
+            index += 1
             position += step
-        return chunks
 
 
 def stitch(collected, incoming):

@@ -6,15 +6,18 @@ and pasted where your cursor is.
 ## Installing
 
 `Dikte-<version>-x64-setup.exe` installs for your account alone, so no
-administrator is asked for, and puts down a Start Menu entry, a `dikte`
-command for any terminal and, unless you untick it, a start at sign-in. It
+administrator is asked for, and puts down a Start Menu entry, a
+`dikte-sertansipahitr` command for any terminal and, unless you untick it, a start at
+sign-in. It also adds the short `dikte` command if that name is unused or
+already belongs to this installation. It
 carries its own ffmpeg, so nothing else has to be installed. It is signed with
 a release certificate before public distribution. A locally built unsigned
 copy may trigger SmartScreen or endpoint protection; use it only for local
 testing. Add/Remove Programs uninstalls it and leaves your settings and
 dictations alone. This fork installs under `Dikte-sertansipahitr`, so it does not
-overwrite an upstream installation, while both intentionally share the
-existing Dikte settings and data directories during migration.
+overwrite an upstream installation's autostart or command, while both
+intentionally share the existing Dikte settings and data directories during
+migration. On uninstall, only launchers still owned by this fork are removed.
 
 From a checkout instead, with Python 3.11+ and ffmpeg on the PATH
 (`winget install Gyan.FFmpeg`):
@@ -22,21 +25,21 @@ From a checkout instead, with Python 3.11+ and ffmpeg on the PATH
 ```powershell
 pip install -r requirements.txt
 python dikte.py                            # run it
-python build_windows.py --no-build --shortcut   # or a Start Menu entry for the checkout
+python build_windows.py --no-build --shortcut   # a Start Menu entry for an existing EXE
 ```
 
 ## Building the setup
 
 ```powershell
 winget install JRSoftware.InnoSetup
-pip install -r requirements.txt -r requirements-build.txt
+python -m pip install --require-hashes -r requirements-windows-build.lock
 python build_windows.py --setup            # dist\Dikte-<version>-x64-setup.exe
 ```
 
 `build_windows.py` draws the icon, builds two executables with PyInstaller
 (`Dikte.exe`, windowed, and `dikte-cli.exe`, with a console, for the `dikte`
 command), checks that the two really are two, downloads a pinned ffmpeg
-release and checks it against the checksum in the script, and hands the
+9.0.2 essentials archive and checks its published checksum, and hands the
 result to Inno Setup with `dikte.iss`. Without `--setup` it stops at
 `dist\Dikte`, which runs as it is. The build is refused if either the CLI or a
 minimal Qt window cannot start. `dist\Dikte\build-manifest.json` records the
@@ -56,6 +59,16 @@ setup must be Authenticode-signed before publication.
    nothing to install and no permission to grant.
 
 ## What is different from Linux
+
+Settings → General offers **Start in the tray when I log in** and recording
+audio cues. Both are off by default. The tray option applies only to sign-in
+startup; launching the Start Menu shortcut always opens the home window.
+Whether Windows starts Dikte at sign-in is a separate installer choice.
+
+History can retry a failed dictation from its saved recording and copy the
+result. File transcription can label speakers on supported models and keeps
+completed chunks if a later chunk fails. Under API and models, a model folder
+can be selected for downloads and new runs; existing models are not moved.
 
 - **Meetings record the speakers themselves** through WASAPI loopback, so the
   far side of a call is on the right channel and the microphone on the left.

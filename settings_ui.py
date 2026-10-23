@@ -8,8 +8,11 @@ merge a Save writes, and the threads a close calls off.
 
 import sys
 
-from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QTabWidget, QVBoxLayout
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QDialog, QDialogButtonBox, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox,
+    QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout,
+)
 
 import config as cfg
 import theme
@@ -25,6 +28,16 @@ from settings_minutes import MinutesTab
 from settings_profiles import ProfilesTab
 from settings_rules import RulesTab
 from settings_shortcuts import ShortcutsTab
+
+
+class _PageScroll(QScrollArea):
+    """A page's contents must not dictate the settings window's size."""
+
+    def sizeHint(self):
+        return QSize(480, 440)
+
+    def minimumSizeHint(self):
+        return QSize(0, 0)
 
 
 class SettingsWindow(QDialog):
@@ -51,7 +64,7 @@ class SettingsWindow(QDialog):
         # program that never said - the icon on the executable is a different
         # thing and never reaches a running window.
         self.setWindowIcon(trayicon.application())
-        self.resize(680, 640)
+        self.resize(800, 600)
 
         # First, because the Agent and Meeting tabs each put a shortcut row
         # of theirs on it.
@@ -71,16 +84,33 @@ class SettingsWindow(QDialog):
                       self.shortcuts, self.history)
 
         tabs = self.tabs = QTabWidget(self)
-        tabs.addTab(self.general, t("General"))
-        self.api_tab_index = tabs.addTab(self.api, t("API and models"))
-        tabs.addTab(self.rules, t("Cleanup rules"))
-        tabs.addTab(self.profiles, t("Profiles"))
-        tabs.addTab(self.agent, t("Agent"))
-        tabs.addTab(self.meeting, t("Meeting"))
-        tabs.addTab(self.minutes, t("Minutes"))
-        tabs.addTab(self.file, t("Audio file"))
-        tabs.addTab(self.shortcuts, t("Shortcuts"))
-        tabs.addTab(self.history, t("History"))
+        labels = ("General", "API and models", "Cleanup rules", "Profiles",
+                  "Agent", "Meeting", "Minutes", "Audio file", "Shortcuts",
+                  "History")
+        self.category_list = QListWidget(self)
+        self.category_list.setObjectName("settingsCategories")
+        self.category_list.setAccessibleName(t("Settings categories"))
+        self.category_list.setFixedWidth(164)
+        self.category_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        for page, label in zip(self.pages, labels):
+            scroller = _PageScroll()
+            scroller.setWidgetResizable(True)
+            scroller.setFrameShape(QScrollArea.Shape.NoFrame)
+            scroller.setHorizontalScrollBarPolicy(
+                Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroller.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                   QSizePolicy.Policy.Expanding)
+            scroller.setWidget(page)
+            tabs.addTab(scroller, t(label))
+            item = QListWidgetItem(t(label))
+            item.setSizeHint(QSize(0, 32))
+            self.category_list.addItem(item)
+        self.api_tab_index = 1
+        tabs.tabBar().hide()
+        self.category_list.currentRowChanged.connect(tabs.setCurrentIndex)
+        tabs.currentChanged.connect(self.category_list.setCurrentRow)
+        self.category_list.setCurrentRow(0)
         # Where a caller that means a tab by name - the home window's gear
         # and deep links - lands. The add order above is the truth; this
         # names it, against TAB_NAMES which holds the order.
@@ -101,7 +131,11 @@ class SettingsWindow(QDialog):
         buttons.accepted.connect(self._save)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(tabs)
+        content = QHBoxLayout()
+        content.setSpacing(12)
+        content.addWidget(self.category_list)
+        content.addWidget(tabs, 1)
+        layout.addLayout(content, 1)
         layout.addWidget(buttons)
 
         self._load()
@@ -162,28 +196,22 @@ class SettingsWindow(QDialog):
             )
             return
 
-        # The keys whose widgets moved since the window was filled in are
-        # written over the file as it stands now; the rest pass through from
-        # it, so a setting changed outside the window meanwhile - on the
-        # command line, say - survives this Save. The shared conf ends up
-        # holding the merged state.
+        # Merge on a detached config. A failed write must leave the shared
+        # live config exactly as it was; the widgets remain ready to retry.
         conf = self.conf
         entered = self._entered()
-        conf.merge(entered, self._snapshot)
-        # The line on the Meeting tab names the model that writes the
-        # minutes, which what was just saved may have changed. Reads only:
-        # nothing here decides what a Save writes.
-        self.api.show_cleaner()
+        candidate = conf.snapshot()
+        candidate.merge(entered, self._snapshot)
         try:
-            conf.save()
-        except OSError as exc:
-            # A disk that is full or a list that could not be set: said
-            # here, where the Save was pressed. The merged values stay in
-            # this conf and in the widgets, for the next press to write.
+            candidate.save()
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(self, t("Dikte Settings"),
                                 t("Could not save the settings: {error}",
                                   error=exc))
             return
+        conf.data = candidate.data
+        # The Meeting tab's model line follows only settings that landed.
+        self.api.show_cleaner()
         # The edits this Save wrote are on disk now, so they are what the
         # window was filled with as far as the next Save is concerned: read
         # against them, and a Save that touches nothing further leaves a

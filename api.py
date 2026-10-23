@@ -55,7 +55,31 @@ LOCAL_TIMEOUT = 3600
 # Where a transcription request goes; built by config.Config.transcribe_target().
 # `service` is the name the user sees in an error, `provider` the one the code
 # branches on.
-Target = collections.namedtuple("Target", "provider service api_key base_url model")
+Target = collections.namedtuple(
+    "Target", "provider service api_key base_url model local_settings file_model",
+    defaults=[None, ""],
+)
+
+# Only models whose speaker-labelled response is understood are offered.
+OPENROUTER_FILE_MODEL = "openai/whisper-1"
+OPENROUTER_DIARIZE = {
+    "microsoft/mai-transcribe-2": {"azure": {"diarization": {"enabled": True}}},
+    "elevenlabs/scribe-v2": {"elevenlabs": {"diarize": True}},
+    "x-ai/grok-stt-1.0": {"xai": {"diarize": True}},
+    "deepgram/nova-3": {"deepgram": {"diarize": True}},
+}
+OPENAI_DIARIZE = frozenset({"gpt-4o-transcribe-diarize"})
+
+
+def diarize_model(target):
+    """The supported model for file speaker labels, or an empty string."""
+    if target.provider == "openrouter":
+        for model in (target.file_model or OPENROUTER_FILE_MODEL, target.model):
+            if model in OPENROUTER_DIARIZE:
+                return model
+    elif target.provider == "openai" and target.model in OPENAI_DIARIZE:
+        return target.model
+    return ""
 
 
 MULTIPART_UPLOAD_LIMIT = 24 * 1024 * 1024   # the APIs take 25; leave the form room
@@ -82,7 +106,7 @@ def gives_timestamps(provider):
     return SPEECH[provider].timestamps
 
 
-def timestamp_model(provider, selected=""):
+def timestamp_model(provider, selected="", file_model=""):
     """Which model answers with segment times: the row's word on it.
 
     OpenAI keeps them to whisper-1 and OpenRouter namespaces that id. Everything
@@ -93,6 +117,8 @@ def timestamp_model(provider, selected=""):
     word, and "whisper-1" is not a name ElevenLabs answers to at all: swapping
     one in would fail a meeting on its first chunk, for a model nobody chose.
     """
+    if provider == "openrouter" and file_model:
+        return file_model
     return SPEECH[provider].timestamp_model(selected)
 
 
@@ -109,7 +135,7 @@ def timestamp_model_note(target):
         # Nothing was chosen, so the model filled in below is a default
         # rather than a substitution: no choice was overruled.
         return ""
-    standing_in = timestamp_model(target.provider, target.model)
+    standing_in = timestamp_model(target.provider, target.model, target.file_model)
     if standing_in == target.model:
         return ""
     return t("{service} gives segment times only through {model}, "
@@ -118,9 +144,11 @@ def timestamp_model_note(target):
 
 
 class ApiError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, retryable=None):
         super().__init__(message)
         self.status = status
+        self.retryable = (status in {408, 429, 500, 502, 503, 504}
+                          if retryable is None else bool(retryable))
 
 
 class Aborted(Exception):
@@ -287,18 +315,20 @@ def explain(exc, service):
     if exc.status in (401, 403):
         return ApiError(t("{service} rejected the API key (HTTP {code}). Open "
                           "Settings and check it.", service=service, code=exc.status),
-                        exc.status)
+                        exc.status, retryable=exc.retryable)
     if exc.status == 402:
         return ApiError(t("{service} says the account is out of credit (HTTP 402).",
-                          service=service), exc.status)
+                          service=service), exc.status, retryable=exc.retryable)
     if exc.status == 429:
         return ApiError(t("{service} is rate limiting you (HTTP 429). Try again in "
-                          "a moment.", service=service), exc.status)
+                          "a moment.", service=service), exc.status,
+                        retryable=exc.retryable)
     # The one branch with no wording of its own: whatever the provider said
     # about a status nobody foresaw is passed through behind a lead-in that
     # speaks the user's language.
     return ApiError(t("The call to {service} failed: {error}",
-                      service=service, error=exc), exc.status)
+                      service=service, error=exc), exc.status,
+                    retryable=exc.retryable)
 
 
 def _guard_transport(url):
@@ -322,7 +352,13 @@ def _request(url, data, headers, timeout=120, aborter=None):
         with _opened(req, timeout, aborter) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "replace")
+        try:
+            body = exc.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException) as read_exc:
+            if aborter is not None and aborter.aborted:
+                raise Aborted from None
+            raise ApiError(t("HTTP {code}: Could not read the error response: {error}",
+                             code=exc.code, error=read_exc), exc.code) from read_exc
         raise ApiError(f"HTTP {exc.code}: {_extract_error(body)}", exc.code) from exc
     except (OSError, http.client.HTTPException) as exc:
         # A socket that went out from under the read is this run being stopped,
@@ -330,7 +366,7 @@ def _request(url, data, headers, timeout=120, aborter=None):
         if aborter is not None and aborter.aborted:
             raise Aborted from None
         raise ApiError(t("Could not connect: {reason}",
-                         reason=getattr(exc, "reason", exc))) from exc
+                         reason=getattr(exc, "reason", exc)), retryable=True) from exc
     except ValueError as exc:
         # JSONDecodeError is one, and so is the UnicodeDecodeError of a body
         # that is not even text.
@@ -429,7 +465,7 @@ def local_failure(service, server, exc):
     """
     detail = server.error()
     return ApiError(f"{service}: {exc}" + (f" ({detail})" if detail else ""),
-                    exc.status)
+                    exc.status, retryable=exc.retryable)
 
 
 # What Google calls the two kinds of audio Dikte sends. Its own list, which is
@@ -559,7 +595,7 @@ def _scribe_transcribe(target, audio_path, language, response_format,
 
 
 def _transcribe_request(target, audio_path, language, prompt, response_format,
-                        granularity=None, timeout=300, aborter=None):
+                        granularity=None, timeout=300, aborter=None, extra=()):
     """The two refusals every provider shares, then the request in its own
     shape: what its row says it is."""
     row = SPEECH[target.provider]
@@ -571,21 +607,23 @@ def _transcribe_request(target, audio_path, language, prompt, response_format,
             "{service} returns the words without timestamps, so meetings and "
             "subtitles need one of the other providers.",
             service=target.service))
+    options = {"extra": extra} if extra else {}
     return row.request(target, audio_path, language, prompt, response_format,
-                       granularity, timeout, aborter)
+                       granularity, timeout, aborter, **options)
 
 
 def _multipart_transcribe(target, audio_path, language, prompt, response_format,
-                          granularity, timeout, aborter, hint=True):
+                          granularity, timeout, aborter, hint=True, extra=()):
     """/audio/transcriptions: the shape OpenAI set, and the one the others
     took up. `hint` is whether the prompt field is sent."""
-    fields = [("model", target.model), ("response_format", response_format)]
+    fields = [("model", target.model), ("response_format", response_format), *extra]
     if language and language != "auto":
         fields.append(("language", language))
     if prompt and hint:
         fields.append(("prompt", prompt))
     if granularity:
-        fields.append(("timestamp_granularities[]", granularity))
+        values = (granularity,) if isinstance(granularity, str) else granularity
+        fields.extend(("timestamp_granularities[]", value) for value in values)
     body, ctype = _multipart(fields, "file", audio_path)
     return _request(
         f"{target.base_url.rstrip('/')}/audio/transcriptions", body,
@@ -595,13 +633,13 @@ def _multipart_transcribe(target, audio_path, language, prompt, response_format,
 
 
 def _hosted_transcribe(target, audio_path, language, prompt, response_format,
-                       granularity, timeout, aborter, hint=True):
+                       granularity, timeout, aborter, hint=True, extra=()):
     """The multipart request to a service, its failure explained in the
     service's name."""
     try:
         return _multipart_transcribe(target, audio_path, language, prompt,
                                      response_format, granularity, timeout,
-                                     aborter, hint)
+                                     aborter, hint, extra)
     except ApiError as exc:
         raise explain(exc, target.service) from None
 
@@ -612,13 +650,14 @@ def _local_transcribe(target, audio_path, language, prompt, response_format,
     picks its own port and explains its own failures."""
     # The timeouts here are sized for a hosted API, where a slow answer is a
     # bill running. Locally the only thing being spent is time.
-    target = target._replace(base_url=serving(ggml.whisper))
     timeout = max(timeout, LOCAL_TIMEOUT)
     # Held for the length of the request: an hour of meeting takes the
     # server a while, and the idle unload has to count that as the model
     # being used rather than as nobody wanting it.
     try:
-        with ggml.whisper.busy():
+        with ggml.whisper.busy(aborter=aborter,
+                               settings=target.local_settings):
+            target = target._replace(base_url=serving(ggml.whisper))
             return _multipart_transcribe(target, audio_path, language, prompt,
                                          response_format, granularity, timeout,
                                          aborter)
@@ -680,6 +719,96 @@ def _merge_word_splits(segments):
     return merged
 
 
+# A cue built here is one a reader has time for: about two lines of subtitle,
+# and no longer on screen than a sentence takes to say. Neither is a hard rule
+# for a sentence that ends early, only the point past which one is broken.
+MAX_CUE_SECONDS = 7.0
+MAX_CUE_CHARS = 84
+# The other end of it: a cue nobody can read because it was gone before they
+# looked. A full stop this early in a cue is not the end of anything worth
+# breaking on, which is what "1." and "Dr." are, and a cue that ends up short
+# anyway is held on screen until the next one needs the space.
+MIN_CUE_SECONDS = 1.2
+# No whisper segment is longer than the window it was heard in, so a segment
+# that runs past this came from a model that is not marking segments at all.
+WHISPER_WINDOW = 30.0
+SENTENCE_END = ".!?…"
+
+
+def _too_coarse(segments):
+    """Whether these segments are too long to be cues, or are not there at all.
+
+    Not every model behind /audio/transcriptions marks segments the way whisper
+    does. Some fill the field with one entry per paragraph, or with a single one
+    covering the whole file, which turns a fourteen minute video into three
+    subtitles. Word times are what those models do give, and cues built from
+    them are better than what the segments would have been.
+    """
+    if not segments:
+        return True
+    return any(float(seg.get("end") or 0.0) - float(seg.get("start") or 0.0)
+               > WHISPER_WINDOW for seg in segments)
+
+
+def cues_from_words(words):
+    """[(start, end, text)] cut out of word times, where segments were no use.
+
+    A cue ends where a sentence does, and failing that wherever it has grown too
+    long to read or too long to leave up. Nothing is ever cut between two words:
+    the times that arrive are per word, and so are the ones that leave.
+    """
+    cues = []
+    start = end = 0.0
+    current = []
+
+    def flush():
+        nonlocal current
+        if current:
+            cues.append((start, max(end, start), " ".join(current)))
+            current = []
+
+    for word in words:
+        text = (word.get("word") or "").strip()
+        if not text:
+            continue
+        at = float(word.get("start") or 0.0)
+        until = float(word.get("end") or at)
+        if current:
+            grown = len(" ".join(current)) + 1 + len(text)
+            if grown > MAX_CUE_CHARS or until - start > MAX_CUE_SECONDS:
+                flush()
+        if not current:
+            start = at
+        current.append(text)
+        end = until
+        # A sentence can end inside the punctuation that closes a quote. What
+        # is too short to have been a sentence is a list marker or a shortened
+        # word, and the cue goes on rather than ending on it.
+        if (end - start >= MIN_CUE_SECONDS
+                and text.rstrip("\"')]»”’").endswith(tuple(SENTENCE_END))):
+            flush()
+    flush()
+    return _held(cues)
+
+
+def _held(cues):
+    """Keep a cue that is still too short on screen, without covering the next.
+
+    A one word sentence is a fifth of a second of audio and so a fifth of a
+    second of subtitle, which is a flicker. It stays up until the cue after it
+    starts, or for as long as it takes to read, whichever comes first.
+    """
+    out = []
+    for index, (start, end, text) in enumerate(cues):
+        if end - start < MIN_CUE_SECONDS:
+            room = start + MIN_CUE_SECONDS
+            if index + 1 < len(cues):
+                room = min(room, cues[index + 1][0])
+            end = max(end, room)
+        out.append((start, end, text))
+    return out
+
+
 def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=None):
     data = _transcribe_request(
         target, audio_path, language, prompt, "json", timeout=timeout, aborter=aborter
@@ -693,13 +822,29 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
 def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
                         aborter=None):
     """[(start_seconds, end_seconds, text)] using whisper-1's verbose response."""
-    data = _transcribe_request(
-        target._replace(model=timestamp_model(target.provider, target.model)),
-        audio_path, language, prompt, "verbose_json",
-        granularity="segment", timeout=timeout, aborter=aborter,
-    )
+    target = target._replace(model=timestamp_model(target.provider, target.model,
+                                                   target.file_model))
+    # The optional OpenRouter file model may report only word times. Keep the
+    # existing provider requests unchanged and ask for both only on this path.
+    words = (target.provider == "openrouter" and target.file_model
+             and target.file_model != OPENROUTER_FILE_MODEL)
+    try:
+        data = _transcribe_request(
+            target, audio_path, language, prompt, "verbose_json",
+            granularity=("segment", "word") if words else "segment",
+            timeout=timeout, aborter=aborter)
+    except ApiError as exc:
+        if not words or exc.status != 400:
+            raise
+        data = _transcribe_request(
+            target, audio_path, language, prompt, "verbose_json",
+            granularity="segment", timeout=timeout, aborter=aborter)
     row = SPEECH[target.provider]
     segments = row.segments(data.get("segments") or [])
+    if words and _too_coarse(segments):
+        cues = cues_from_words(data.get("words") or [])
+        if cues:
+            return cues
     out = []
     for seg in segments:
         text = (seg.get("text") or "").strip()
@@ -712,6 +857,76 @@ def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
         if not text:
             raise ApiError(t("Transcript came back empty."))
         out = [(0.0, 0.0, text)]
+    return out
+
+
+def transcribe_speakers(target, audio_path, language="", prompt="", timeout=300,
+                        aborter=None):
+    """[(start, end, text, speaker)] from a model that labels who is talking.
+
+    `speaker` is the model's own label as a string ("0", "A"), or None where it
+    gave none. Labels only mean something within one request: the same person
+    can be "0" in one chunk and "1" in the next, which the caller sorts out.
+    """
+    model = diarize_model(target)
+    if not model:
+        raise ApiError(t("{model} cannot tell speakers apart.", model=target.model))
+    target = target._replace(model=model)
+    if target.provider == "openai":
+        # This one takes no prompt and no granularity, and answers in a format
+        # of its own. Anything past thirty seconds has to name a chunking
+        # strategy or the request is refused.
+        data = _transcribe_request(target, audio_path, language, "", "diarized_json",
+                                   timeout=timeout, aborter=aborter,
+                                   extra=(("chunking_strategy", "auto"),))
+    else:
+        options = json.dumps({"options": OPENROUTER_DIARIZE[model]})
+        data = _transcribe_request(target, audio_path, language, prompt, "verbose_json",
+                                   granularity=("segment", "word"), timeout=timeout,
+                                   aborter=aborter, extra=(("provider", options),))
+    out = speaker_cues(data)
+    if not out:
+        text = (data.get("text") or "").strip()
+        if not text:
+            raise ApiError(t("Transcript came back empty."))
+        out = [(0.0, 0.0, text, None)]
+    return out
+
+
+def _label(value):
+    return None if value is None else str(value)
+
+
+def speaker_cues(data):
+    """Cues out of a diarized answer, never one that runs across two speakers.
+
+    Word times are the better source where they carry the label: a segment from
+    a diarizing model can be a whole two minute monologue, which is no
+    subtitle. Each speaker's run of words is cut into cues on its own, so a cue
+    never starts with one voice and ends with the other.
+    """
+    words = [w for w in data.get("words") or [] if (w.get("word") or "").strip()]
+    if words and any(w.get("speaker") is not None for w in words):
+        cues, run = [], []
+        for word in words + [None]:
+            if run and (word is None or _label(word.get("speaker")) != run[0][0]):
+                cues += [(start, end, text, run[0][0])
+                         for start, end, text in cues_from_words([w for _, w in run])]
+                run = []
+            if word is not None:
+                run.append((_label(word.get("speaker")), word))
+        # A short cue is held on screen until the next one in its run, but the
+        # other voice's answer is in another run and may come sooner.
+        return [(start, min(end, cues[i + 1][0]) if i + 1 < len(cues)
+                 and start < cues[i + 1][0] else end, text, who)
+                for i, (start, end, text, who) in enumerate(cues)]
+    out = []
+    for seg in data.get("segments") or []:
+        text = (seg.get("text") or "").strip()
+        if text:
+            start = float(seg.get("start") or 0.0)
+            end = float(seg.get("end") or 0.0)
+            out.append((start, max(end, start), text, _label(seg.get("speaker"))))
     return out
 
 
@@ -800,7 +1015,7 @@ def fence(text):
 
 
 def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
-                    service):
+                    service, base_url):
     """generateContent, asked to rewrite a transcript rather than to write
     one down: the same request the speech side makes, in its text shape."""
     body = json.dumps({
@@ -811,9 +1026,7 @@ def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
         # Not a job that wants invention, wherever it runs.
         "generationConfig": {"temperature": 0},
     }).encode("utf-8")
-    # Read at call time rather than bound at def time, so a test can point
-    # the request somewhere else.
-    url = f"{GOOGLE_URL.rstrip('/')}/models/{model}:generateContent"
+    url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
     try:
         data = _request(url, body,
                         _headers("google", api_key, "application/json"),
@@ -836,18 +1049,18 @@ def _google_cleanup(text, api_key, model, system_prompt, timeout, aborter,
 
 
 def cleanup(text, api_key, model, system_prompt, reasoning="",
-            base_url=OPENROUTER_URL, timeout=180, provider="openrouter",
+            base_url=None, timeout=180, provider="openrouter",
             service="OpenRouter", aborter=None, context=0):
     if not api_key and provider != "local-llm":
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service=service))
     if provider == "google":
-        # The Gemini API is not OpenAI-shaped, so the base_url this function
-        # defaults to is not the one it means. `reasoning` is dropped here:
+        # The Gemini API is not OpenAI-shaped. `reasoning` is dropped here:
         # v1 has no stable public knob for thinking, and guessing at a
         # parameter name would send the setting nowhere.
         return _google_cleanup(text, api_key, model, system_prompt, timeout,
-                               aborter, service)
+                               aborter, service, base_url or GOOGLE_URL)
+    base_url = base_url or OPENROUTER_URL
     if provider == "zai":
         # The coding plan's endpoint speaks the same shape OpenRouter does,
         # so the request below is the request, on the base the caller
@@ -933,15 +1146,20 @@ def _get_json(url, headers, timeout=20):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", "replace")
+        try:
+            body = exc.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException) as read_exc:
+            raise ApiError(t("HTTP {code}: Could not read the error response: {error}",
+                             code=exc.code, error=read_exc), exc.code) from read_exc
         raise ApiError(f"HTTP {exc.code}: {_extract_error(body)}", exc.code) from exc
-    except urllib.error.URLError as exc:
-        raise ApiError(t("Could not connect: {reason}", reason=exc.reason)) from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise ApiError(t("Could not connect: {reason}",
+                         reason=getattr(exc, "reason", exc)), retryable=True) from exc
     except ValueError as exc:
         raise ApiError(t("Could not parse the response: {error}", error=exc)) from exc
 
 
-def openrouter_key_status(api_key):
+def openrouter_key_status(api_key, base_url=OPENROUTER_URL):
     """Check the key against OpenRouter's own /key endpoint.
 
     Only a 401 or a 403 is a verdict on the key. Anything else - a network
@@ -953,7 +1171,7 @@ def openrouter_key_status(api_key):
         raise ApiError(t("{service} API key is empty. Add it in Settings.",
                          service="OpenRouter"))
     try:
-        data = _get_json(f"{OPENROUTER_URL}/key",
+        data = _get_json(f"{base_url.rstrip('/')}/key",
                          {"Authorization": f"Bearer {api_key}", "User-Agent": USER_AGENT})
     except ApiError as exc:
         if exc.status in (401, 403):
@@ -979,13 +1197,14 @@ def _models_key_status(url, headers, service, list_key):
     """
     try:
         data = _get_json(url, headers)
+        rows = _model_catalog(data, list_key, "name" if list_key == "models" else "id")
     except ApiError as exc:
         if exc.status in (401, 403):
             raise explain(exc, service) from None
         return t("The model list is unavailable ({error}), so the key was "
                  "not checked.", error=exc)
     return t("Key works. {count} models visible.",
-             count=len(data.get(list_key) or []))
+             count=len(rows))
 
 
 def google_key_status(api_key, base_url=GOOGLE_URL):
@@ -1026,10 +1245,13 @@ def google_models(api_key, base_url=GOOGLE_URL):
     try:
         data = _get_json(f"{base_url.rstrip('/')}/models",
                          {"x-goog-api-key": api_key, "User-Agent": USER_AGENT})
+        rows = _model_catalog(data, "models", "name")
+        for model in rows:
+            _catalog_strings(model, "supportedGenerationMethods")
     except ApiError:
         return list(GEMINI_MODELS)
     names = []
-    for model in data.get("models") or []:
+    for model in rows:
         if "generateContent" not in (model.get("supportedGenerationMethods") or []):
             continue
         name = (model.get("name") or "").split("/")[-1]
@@ -1060,10 +1282,11 @@ def zai_models(api_key, base_url=ZAI_URL):
         data = _get_json(f"{base_url.rstrip('/')}/models",
                          {"Authorization": f"Bearer {api_key}",
                           "User-Agent": USER_AGENT})
+        rows = _model_catalog(data)
     except ApiError:
         return list(ZAI_MODELS)
     names = []
-    for model in data.get("data") or []:
+    for model in rows:
         name = (model.get("id") or "").split("/")[-1]
         if "glm" in name:
             names.append(name)
@@ -1144,7 +1367,28 @@ def elevenlabs_key_status(api_key, base_url=ELEVENLABS_URL):
     return t("connection works, and the key may transcribe")
 
 
-def openrouter_models(api_key="", transcription=False):
+def _model_catalog(payload, field="data", identity="id"):
+    """Reject malformed catalogs before the UI tries to read their rows."""
+    if not isinstance(payload, dict) or not isinstance(payload.get(field), list):
+        raise ApiError(t("The provider returned an invalid model catalog."))
+    rows = payload[field]
+    if any(not isinstance(row, dict)
+           or not isinstance(row.get(identity, ""), str) for row in rows):
+        raise ApiError(t("The provider returned an invalid model catalog."))
+    return rows
+
+
+def _catalog_strings(row, field):
+    values = row.get(field)
+    if values is None:
+        return []
+    if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
+        raise ApiError(t("The provider returned an invalid model catalog."))
+    return values
+
+
+def openrouter_models(api_key="", transcription=False,
+                      base_url=OPENROUTER_URL):
     """Model ids available on OpenRouter (no key required).
 
     `transcription` narrows the list to the speech-to-text models, the only ones
@@ -1152,17 +1396,24 @@ def openrouter_models(api_key="", transcription=False):
     because a query parameter the API stops honouring would otherwise quietly
     hand back all several hundred models.
     """
-    url = f"{OPENROUTER_URL}/models"
+    url = f"{base_url.rstrip('/')}/models"
     if transcription:
         url += "?output_modalities=transcription"
     headers = {"User-Agent": USER_AGENT}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    models = _get_json(url, headers).get("data", [])
+    models = _model_catalog(_get_json(url, headers))
     if transcription:
-        models = [m for m in models
-                  if "transcription" in (m.get("architecture") or {}).get(
-                      "output_modalities", [])]
+        audio = []
+        for model in models:
+            architecture = model.get("architecture")
+            if architecture is None:
+                architecture = {}
+            if not isinstance(architecture, dict):
+                raise ApiError(t("The provider returned an invalid model catalog."))
+            if "transcription" in _catalog_strings(architecture, "output_modalities"):
+                audio.append(model)
+        models = audio
     return sorted(m["id"] for m in models if m.get("id"))
 
 
@@ -1182,7 +1433,7 @@ def openai_models(api_key, base_url=OPENAI_URL, service="OpenAI"):
         )
     except ApiError as exc:
         raise explain(exc, service) from None
-    ids = [m["id"] for m in data.get("data", []) if m.get("id")]
+    ids = [m["id"] for m in _model_catalog(data) if m.get("id")]
     audio = [i for i in ids if "transcribe" in i or "whisper" in i]
     return sorted(audio or ids)
 
@@ -1265,8 +1516,10 @@ SPEECH = {
         # No key is needed for the list, and the key reports credit rather
         # than a model count: it is the one that also pays for cleanup.
         models=lambda api_key, base_url, service, transcription:
-            openrouter_models(api_key, transcription=transcription),
-        status=lambda api_key, base_url, service: openrouter_key_status(api_key)),
+            openrouter_models(api_key, transcription=transcription,
+                              base_url=base_url),
+        status=lambda api_key, base_url, service:
+            openrouter_key_status(api_key, base_url=base_url)),
     "google": Speech(
         # A chat model told to transcribe: the words and nothing else, and the
         # audio goes into the JSON as base64, a third larger than it is.

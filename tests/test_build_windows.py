@@ -8,8 +8,8 @@ the two really are two.
 """
 
 import ast
-import gzip
 import hashlib
+import io
 import json
 import pathlib
 import shutil
@@ -17,6 +17,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 import build_windows
@@ -167,8 +168,10 @@ class BundledFfmpeg(unittest.TestCase):
     def test_the_archive_is_verified_before_it_is_unpacked(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-ffmpeg-"))
         self.addCleanup(shutil.rmtree, root, True)
-        archive = root / "ffmpeg.gz"
-        archive.write_bytes(gzip.compress(b"MZ not really ffmpeg"))
+        archive = root / "ffmpeg.zip"
+        with zipfile.ZipFile(archive, "w") as packed:
+            packed.writestr("ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe",
+                            b"MZ not really ffmpeg")
         with self.assertRaises(SystemExit):
             build_windows.verify_sha256(archive, "0" * 64)
         build_windows.verify_sha256(
@@ -176,6 +179,25 @@ class BundledFfmpeg(unittest.TestCase):
         placed = build_windows.unpack_ffmpeg(archive, root / "dist")
         self.assertEqual(placed, root / "dist" / "bin" / "ffmpeg.exe")
         self.assertEqual(placed.read_bytes(), b"MZ not really ffmpeg")
+
+    def test_archive_without_exactly_one_ffmpeg_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            archive = root / "bad.zip"
+            with zipfile.ZipFile(archive, "w") as packed:
+                packed.writestr("other/bin/ffprobe.exe", b"other")
+            with self.assertRaisesRegex(SystemExit, "one bin/ffmpeg.exe"):
+                build_windows.unpack_ffmpeg(archive, root / "dist")
+
+    def test_failed_download_does_not_leave_a_reusable_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            with mock.patch.object(build_windows.urllib.request, "urlopen",
+                                   return_value=io.BytesIO(b"truncated")):
+                with self.assertRaises(SystemExit):
+                    build_windows.fetch_ffmpeg(root)
+            self.assertFalse((root / build_windows.FFMPEG_ASSET).exists())
+            self.assertFalse((root / (build_windows.FFMPEG_ASSET + ".part")).exists())
 
 
 class TheVersionResource(unittest.TestCase):
@@ -225,6 +247,24 @@ class ReproducibleBuildInputs(unittest.TestCase):
         self.assertRegex(build, r"(?m)^pyinstaller==[0-9.]+$")
         self.assertNotIn("pyinstaller", runtime.lower())
 
+    def test_windows_package_uses_a_complete_hashed_lock(self):
+        lock = (SOURCE_DIR / "requirements-windows-build.lock").read_text(encoding="utf-8")
+        packages = {}
+        for line in lock.splitlines():
+            if not line or line.startswith(("#", "--")):
+                continue
+            self.assertRegex(line, r"^[A-Za-z0-9-]+==[^ ]+ --hash=sha256:[0-9a-f]{64}$")
+            name = line.split("==", 1)[0].lower()
+            self.assertNotIn(name, packages)
+            packages[name] = line
+        self.assertEqual(set(packages), {
+            "altgraph", "cffi", "numpy", "packaging", "pefile", "pycparser",
+            "pyinstaller-hooks-contrib", "pyinstaller", "pyqt6-qt6",
+            "pyqt6-sip", "pyqt6", "pywin32-ctypes", "setuptools", "soundcard",
+        })
+        workflow = (SOURCE_DIR / ".github/workflows/windows-package.yml").read_text(encoding="utf-8")
+        self.assertIn("--require-hashes -r requirements-windows-build.lock", workflow)
+
     def test_the_manifest_names_version_commit_and_file_hashes(self):
         root = pathlib.Path(tempfile.mkdtemp(prefix="dikte-manifest-"))
         self.addCleanup(shutil.rmtree, root, True)
@@ -252,6 +292,38 @@ class ShortcutQuoting(unittest.TestCase):
         self.assertIn("Dikte''s build", script)
         self.assertNotIn("Dikte's build", script.replace("Dikte''s build", ""))
 
+    def test_shortcut_uses_fork_name_and_preserves_foreign_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            appdata = pathlib.Path(directory)
+            link = (appdata / "Microsoft/Windows/Start Menu/Programs"
+                    / build_windows.SHORTCUT_NAME)
+            link.parent.mkdir(parents=True)
+            link.write_bytes(b"foreign shortcut")
+            foreign = mock.Mock(stdout="Another application")
+            with mock.patch.dict(build_windows.os.environ, {"APPDATA": str(appdata)}), \
+                    mock.patch.object(build_windows.subprocess, "run",
+                                      return_value=foreign) as run:
+                with self.assertRaisesRegex(SystemExit, "another application"):
+                    build_windows.make_shortcut(appdata / "Dikte.exe")
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(link.read_bytes(), b"foreign shortcut")
+
+    def test_owned_shortcut_can_be_updated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            appdata = pathlib.Path(directory)
+            link = (appdata / "Microsoft/Windows/Start Menu/Programs"
+                    / build_windows.SHORTCUT_NAME)
+            link.parent.mkdir(parents=True)
+            link.touch()
+            owned = mock.Mock(stdout=build_windows.SHORTCUT_DESCRIPTION)
+            with mock.patch.dict(build_windows.os.environ, {"APPDATA": str(appdata)}), \
+                    mock.patch.object(build_windows.subprocess, "run",
+                                      return_value=owned) as run:
+                build_windows.make_shortcut(appdata / "Dikte.exe")
+            self.assertEqual(run.call_count, 2)
+            self.assertIn(build_windows.SHORTCUT_DESCRIPTION,
+                          run.call_args.args[0][-1])
+
 
 class TheSetupProgram(unittest.TestCase):
     """What the Inno Setup script promises, read rather than compiled."""
@@ -269,7 +341,7 @@ class TheSetupProgram(unittest.TestCase):
     def test_it_names_both_executables_and_the_command(self):
         self.assertIn("Dikte.exe", self.script)
         self.assertIn("dikte-cli.exe", self.script)
-        self.assertIn("dikte.cmd", self.script)
+        self.assertIn("ShimPath('dikte')", self.script)
 
     def test_an_update_over_a_running_dikte_closes_it_first(self):
         self.assertIn("CloseApplications=yes", self.script)
@@ -286,6 +358,20 @@ class TheSetupProgram(unittest.TestCase):
         self.assertRegex(self.script, r'Name: "autostart"')
         self.assertIn("CurrentVersion\\Run", self.script)
 
+    def test_only_login_launch_is_marked_as_autostart(self):
+        self.assertIn("+ '\" --autostart';", self.script)
+        launch = self.script.split("[Run]", 1)[1].split("[Code]", 1)[0]
+        self.assertNotIn("--autostart", launch)
+        shortcut = self.script.split("procedure WriteOwnedShortcut();", 1)[1]
+        shortcut = shortcut.split("function ShimDir()", 1)[0]
+        self.assertNotIn("--autostart", shortcut)
+
+    def test_autostart_upgrade_accepts_only_this_installations_old_command(self):
+        self.assertIn("function OwnsRunCommand(Existing: String): Boolean;", self.script)
+        self.assertIn("(Existing = '\"' + ExpandConstant('{app}\\Dikte.exe') + '\"')",
+                      self.script)
+        self.assertEqual(self.script.count("OwnsRunCommand(Existing) then"), 3)
+
     def test_it_has_one_identity_an_update_recognises(self):
         self.assertRegex(self.script, r"(?m)^AppId=\S+")
 
@@ -293,6 +379,21 @@ class TheSetupProgram(unittest.TestCase):
         self.assertIn("AppId=io.github.sertansipahitr.dikte", self.script)
         self.assertIn("AppPublisher=Sertan Sipahi", self.script)
         self.assertNotIn("AppSupportURL=https://github.com/yusufipk/dikte", self.script)
+
+    def test_autostart_and_cli_launcher_preserve_foreign_owners(self):
+        self.assertIn("ForkRunName = 'Dikte-sertansipahitr'", self.script)
+        self.assertIn("WriteOwnedShim('dikte-sertansipahitr')", self.script)
+        self.assertIn("if not FileExists(Path) or OwnsShim(Path)", self.script)
+        self.assertIn("(Existing = RunCommand())", self.script)
+        self.assertNotIn("ValueName: \"Dikte\"", self.script)
+        self.assertNotIn('Name: "{userstartup}\\Dikte.lnk"', self.script)
+        self.assertIn(build_windows.SHORTCUT_DESCRIPTION, self.script)
+        self.assertIn("WriteOwnedShortcut();", self.script)
+        self.assertIn("FileOrDirExists(ShortcutPath()) and not OwnsShortcut(False)",
+                      self.script)
+        self.assertIn("if OwnsShortcut(True) then", self.script)
+        self.assertIn("CreateShellLink(ShortcutPath()", self.script)
+        self.assertNotIn("[Icons]", self.script)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 name: windows package candidate
 
 on:
+  # A workflow_dispatch button is unavailable until the workflow exists on
+  # the remote default branch. Candidate builds are also reachable by pushing
+  # this development branch or a future codex branch.
+  push:
+    branches: [feature/theme-port, 'codex/**']
   workflow_dispatch:
 
 jobs:
@@ -13,9 +18,10 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+          cache-dependency-path: requirements-windows-build.lock
 
-      - name: Install pinned runtime and build dependencies
-        run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Install hashed Windows build lock
+        run: python -m pip install --require-hashes -r requirements-windows-build.lock
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
@@ -36,4 +42,3 @@ jobs:
             dist/Dikte/**
             dist/Dikte-*-x64-setup.exe
           retention-days: 7
-

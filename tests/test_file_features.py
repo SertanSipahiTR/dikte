@@ -1,0 +1,269 @@
+"""File transcription features, exercised without a provider or real audio device."""
+
+import os
+import threading
+import unittest
+from unittest import mock
+
+import api
+import cleanup
+import filetranscribe as ft
+from tests.support import DikteTest, make_wav, tone, silence
+
+
+class LinkSpeakers(unittest.TestCase):
+    def test_the_first_chunk_is_numbered_in_the_order_voices_are_heard(self):
+        out = ft.link_speakers([], [(0, 1, "a", "B"), (1, 2, "b", "A"), (2, 3, "c", "B")])
+        self.assertEqual([who for *_, who in out], [0, 1, 0])
+
+    def test_labels_swapped_between_chunks_are_put_back(self):
+        before = [(0, 10, "x", 0), (10, 20, "y", 1)]
+        incoming = [(5, 10, "x", "1"), (10, 20, "y", "0"), (20, 30, "z", "1")]
+        out = ft.link_speakers(before, incoming)
+        self.assertEqual([who for *_, who in out], [0, 1, 0])
+
+    def test_a_voice_silent_in_the_overlap_is_matched_by_elimination(self):
+        before = [(0, 10, "x", 0), (10, 20, "y", 1)]
+        incoming = [(15, 20, "y", "0"), (25, 30, "z", "1")]
+        out = ft.link_speakers(before, incoming)
+        self.assertEqual([who for *_, who in out], [1, 0])
+
+    def test_a_voice_back_after_a_chunk_away_keeps_its_number(self):
+        # The chunk before held only voice 1; voice 0 sat it out and is back.
+        before = [(480, 540, "b", 1)]
+        incoming = [(480, 540, "b", "x"), (600, 700, "a", "y")]
+        out = ft.link_speakers(before, incoming, voices=2)
+        self.assertEqual([who for *_, who in out], [1, 0])
+
+    def test_a_newcomer_is_never_given_a_number_already_in_use(self):
+        before = [(0, 10, "x", 2)]
+        incoming = [(5, 10, "x", "a"), (12, 14, "new", "b"), (15, 16, "newer", "c")]
+        out = ft.link_speakers(before, incoming, voices=3)
+        self.assertEqual([who for *_, who in out], [2, 3, 4])
+
+    def test_a_third_voice_gets_a_number_of_its_own(self):
+        before = [(0, 10, "x", 0)]
+        incoming = [(5, 10, "x", "0"), (12, 14, "new", "1")]
+        out = ft.link_speakers(before, incoming)
+        self.assertEqual([who for *_, who in out], [0, 1])
+
+
+class Speakers(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.source = make_wav(self.path("input.wav"), tone(1.0))
+        self.conf = self.config(openrouter_api_key="sk-or-test",
+                                transcribe_provider="openrouter",
+                                openrouter_file_model="microsoft/mai-transcribe-2")
+
+    def run_chain(self, timestamps, heard):
+        worker = ft.FileTranscriber(self.conf)
+        done = []
+        worker.finished.connect(lambda *args: done.append(args))
+        with mock.patch.object(ft, "_to_wav", side_effect=lambda *a, **k: self.source), \
+                mock.patch.object(ft, "_to_mp3", side_effect=lambda path, *a, **k: path), \
+                mock.patch.object(ft.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch.object(api, "transcribe_speakers", return_value=heard) as call, \
+                mock.patch.object(api, "transcribe_segments",
+                                  return_value=[(0.0, 1.0, "plain")]):
+            worker._work(self.source, timestamps, False, speakers=True)
+        return done, call
+
+    def test_every_timestamped_line_and_cue_says_who_spoke(self):
+        done, _ = self.run_chain(True, [(0.0, 1.0, "hi", "A"), (2.0, 3.0, "yo", "B")])
+        text, cues = done[0]
+        self.assertEqual(text, "[00:00] Speaker 1: hi\n[00:02] Speaker 2: yo")
+        self.assertEqual(cues[1], (2.0, 3.0, "Speaker 2: yo"))
+
+    def test_without_timestamps_a_voice_is_one_line_until_it_changes(self):
+        done, _ = self.run_chain(False, [(0.0, 1.0, "hi", "A"), (1.0, 2.0, "there", "A"),
+                                         (2.0, 3.0, "yo", "B")])
+        self.assertEqual(done[0][0], "Speaker 1: hi there\nSpeaker 2: yo")
+        self.assertEqual(done[0][1], [])
+
+    def test_a_long_turn_goes_on_in_new_named_lines(self):
+        line = "word " * 200
+        done, _ = self.run_chain(False, [(float(i), i + 1.0, line, "A") for i in range(20)])
+        lines = done[0][0].split("\n")
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(all(x.startswith("Speaker 1: ") for x in lines))
+        self.assertTrue(all(len(x) < ft.CLEANUP_CHUNK_CHARS for x in lines))
+
+    def test_cleanup_is_not_handed_the_meetings_names(self):
+        self.conf["meeting_self_name"] = "Zeynep"
+        prompt = self.conf.cleanup_prompt(with_timestamps=True, with_speakers=True,
+                                          subtitles=True, participants=False)
+        self.assertNotIn("Zeynep", prompt)
+        self.assertIn("Zeynep", self.conf.cleanup_prompt(with_speakers=True))
+
+    def test_a_model_that_cannot_label_speakers_runs_without_them(self):
+        self.conf["openrouter_file_model"] = ""
+        done, call = self.run_chain(True, [])
+        call.assert_not_called()
+        self.assertEqual(done[0][0], "[00:00] plain")
+
+
+class FileRecovery(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.source = make_wav(self.path("input.wav"), tone(1))
+        self.conf = self.config(transcribe_provider="openrouter",
+                                openrouter_api_key="test-key")
+
+    def run_file(self, answers, *, chunks=1, timestamps=False, clean=False,
+                 clean_call=None, speakers=False):
+        worker = ft.FileTranscriber(self.conf)
+        done, errors, states = [], [], []
+        worker.finished.connect(lambda *args: done.append((*args, worker.error)))
+        worker.failed.connect(errors.append)
+        worker.progress.connect(states.append)
+        method = ("transcribe_speakers" if speakers else
+                  "transcribe_segments" if timestamps else "transcribe")
+        with mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                mock.patch.object(ft, "_to_wav", return_value=self.source), \
+                mock.patch.object(worker, "_chunks", return_value=[
+                    (self.source, 10.0 * i) for i in range(chunks)]), \
+                mock.patch.object(worker, "_wait") as waits, \
+                mock.patch.object(api, method, side_effect=answers) as call, \
+                mock.patch.object(cleanup, "run", side_effect=clean_call or ["clean"]):
+            worker._work(self.source, timestamps, clean, speakers=speakers)
+        return worker, done, errors, states, call, waits
+
+    def test_gateway_retry_keeps_the_same_chunk_and_then_continues(self):
+        worker, done, errors, _, call, waits = self.run_file(
+            [api.ApiError("busy", 503), "first", "second"], chunks=2)
+        self.assertEqual(done[0][0], "first second")
+        self.assertEqual(worker.error, "")
+        self.assertEqual(errors, [])
+        self.assertEqual(call.call_count, 3)
+        self.assertEqual(call.call_args_list[0].args, call.call_args_list[1].args)
+        self.assertEqual(call.call_args.kwargs["timeout"], ft.HOSTED_TIMEOUT)
+        waits.assert_called_once_with(ft.RETRY_WAIT)
+
+    def test_permanent_failure_keeps_text_and_reports_error_before_finished(self):
+        worker, done, errors, _, call, waits = self.run_file(
+            ["first", api.ApiError("bad key", 401)], chunks=2)
+        self.assertEqual(done[0][0], "first")
+        self.assertIn("bad key", done[0][2])
+        self.assertEqual(worker.error, errors[0])
+        self.assertEqual(call.call_count, 2)
+        waits.assert_not_called()
+
+    def test_cleanup_failure_returns_the_complete_raw_transcript(self):
+        _, done, errors, _, _, _ = self.run_file(
+            [[(0.2, 0.9, "raw words")]], timestamps=True, clean=True,
+            clean_call=[api.ApiError("no credit", 402)])
+        self.assertEqual(done[0][0], "[00:00] raw words")
+        self.assertEqual(done[0][1], [(0.2, 0.9, "raw words")])
+        self.assertIn("no credit", errors[0])
+
+    def test_exhausted_gateway_retries_keep_prior_timestamped_cues(self):
+        answers = [[(0.25, 1.25, "first")]] + [api.ApiError("busy", 502)] * ft.RETRIES
+        _, done, errors, _, call, waits = self.run_file(
+            answers, chunks=2, timestamps=True)
+        self.assertEqual(done[0][1], [(0.25, 1.25, "first")])
+        self.assertEqual(call.call_count, 1 + ft.RETRIES)
+        self.assertEqual(waits.call_count, ft.RETRIES - 1)
+        self.assertIn("busy", errors[0])
+
+    def test_connection_timeout_gets_fewer_tries_and_empty_result_is_not_published(self):
+        _, done, errors, _, call, _ = self.run_file(
+            [api.ApiError("timeout", retryable=True)] * ft.SLOW_RETRIES)
+        self.assertEqual(call.call_count, ft.SLOW_RETRIES)
+        self.assertLess(ft.SLOW_RETRIES, ft.RETRIES)
+        self.assertEqual(done, [])
+        self.assertEqual(errors, ["timeout"])
+
+    def test_stop_during_retry_does_not_publish_partial_as_a_success(self):
+        worker = ft.FileTranscriber(self.conf)
+        def wait(seconds):
+            worker.stop()
+            worker._check()
+        with mock.patch.object(worker, "_wait", side_effect=wait), \
+                self.assertRaises(api.Aborted):
+            worker._attempt(mock.Mock(side_effect=api.ApiError("busy", 429)), "transcribe")
+
+    def test_wait_finishes_scratch_cleanup_after_the_terminal_signal(self):
+        worker = ft.FileTranscriber(self.conf)
+        released = threading.Event()
+        worker._thread = threading.Thread(target=released.set)
+        worker._thread.start()
+        worker.wait(1)
+        self.assertTrue(released.is_set())
+        self.assertFalse(worker.busy)
+
+    def test_speaker_cleanup_and_partial_output_preserve_labels(self):
+        self.conf["openrouter_file_model"] = "microsoft/mai-transcribe-2"
+        _, done, errors, _, _, _ = self.run_file(
+            [[(0.0, 1.0, "hello", "A")], api.ApiError("bad", 400)],
+            chunks=2, speakers=True, timestamps=True)
+        self.assertEqual(done[0][0], "[00:00] Speaker 1: hello")
+        self.assertEqual(done[0][1], [(0.0, 1.0, "Speaker 1: hello")])
+        self.assertTrue(errors)
+
+
+class ChunkAndSubtitleLimits(DikteTest):
+    def test_a_compressed_hour_is_limited_by_time_even_below_upload_limit(self):
+        path = self.path("small.mp3")
+        path.write_bytes(b"small")
+        self.assertEqual(ft.chunk_seconds(path, 3600, "openrouter"), 900)
+
+    def test_speaker_chunks_are_five_minutes_with_one_minute_overlap(self):
+        path = make_wav(self.path("input.wav"), silence(1))
+        worker = ft.FileTranscriber(self.config())
+        target = api.Target("openrouter", "OpenRouter", "key", api.OPENROUTER_URL,
+                            "openai/gpt-4o-transcribe")
+        with mock.patch.object(ft, "_to_mp3", side_effect=lambda p, *a: p), \
+                mock.patch.object(ft, "wav_seconds", return_value=1200), \
+                mock.patch.object(ft, "split_wav", return_value=[(path, 0.0)]) as cut:
+            worker._chunks(path, self.root, target, False, speakers=True)
+        cut.assert_called_once_with(path, self.root, 300, 60)
+
+    def test_two_voices_in_one_second_keep_their_individual_srt_times(self):
+        text = "[00:00] Speaker 1: Yes.\n[00:00] Speaker 2: Right."
+        result = ft.to_srt(text, [(0.0, 0.2, "Yes."), (0.5, 0.9, "Right.")])
+        self.assertIn("00:00:00,000 --> 00:00:00,200", result)
+        self.assertIn("00:00:00,500 --> 00:00:00,900", result)
+
+
+class FileTabOptions(DikteTest):
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make_tab(self, **settings):
+        from settings_file import FileTab
+        conf = self.config(**settings)
+        tab = FileTab(conf)
+        tab.load()
+        self.addCleanup(tab.close)
+        return tab, conf
+
+    def test_only_supported_models_offer_the_speaker_switch(self):
+        tab, conf = self.make_tab(transcribe_provider="openrouter",
+                                 openrouter_file_model="microsoft/mai-transcribe-2",
+                                 file_speakers=True)
+        self.assertFalse(tab.file_speakers.isHidden())
+        self.assertTrue(tab.entered()["file_speakers"])
+        conf["transcribe_provider"] = "elevenlabs"
+        tab.load()
+        self.assertTrue(tab.file_speakers.isHidden())
+
+    def test_the_run_receives_the_speaker_choice(self):
+        tab, _ = self.make_tab(transcribe_provider="openai",
+                               transcribe_model="gpt-4o-transcribe-diarize",
+                               file_speakers=True, file_timestamps=True,
+                               file_cleanup=False)
+        tab.file_path = "recording.wav"
+        with mock.patch.object(tab.transcriber, "start") as start:
+            tab._run()
+        start.assert_called_once_with("recording.wav", True, False, True)
+
+    def test_partial_result_survives_the_failure_message(self):
+        tab, _ = self.make_tab()
+        tab._on_finished("[00:00] first", [(0.0, 1.0, "first")])
+        tab._on_failed("the next chunk failed")
+        self.assertEqual(tab.file_output.toPlainText(), "[00:00] first")
+        self.assertTrue(tab.file_save_srt.isEnabled())
+        self.assertIn("next chunk", tab.file_status.text())

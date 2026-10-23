@@ -41,6 +41,17 @@ def acl_entries(path):
 
 
 class Loading(DikteTest):
+    def test_snapshot_is_deeply_detached_without_loading_or_writing(self):
+        conf = cfg.Config()
+        conf.data["temporary_nested_setting"] = {"rows": ["old"]}
+        with mock.patch.object(cfg.Config, "load", side_effect=AssertionError), \
+                mock.patch.object(cfg.Config, "save", side_effect=AssertionError):
+            frozen = conf.snapshot()
+        conf.data["temporary_nested_setting"]["rows"].append("new")
+        self.assertEqual(frozen.data["temporary_nested_setting"],
+                         {"rows": ["old"]})
+        self.assertIsNot(frozen, conf)
+
     def test_nothing_stored_yet(self):
         conf = cfg.Config()
         self.assertEqual(conf["cleanup_model"], cfg.DEFAULTS["cleanup_model"])
@@ -1100,6 +1111,64 @@ class Recoveries(DikteTest):
         cfg.add_recovery(str(self.path("again.wav")))
         self.assertEqual(len(cfg.read_recoveries()), 1)
 
+    def test_two_processes_merge_paths_without_losing_the_first(self):
+        """Hold process A after its read; B must wait for A's whole write."""
+        ready = self.path("a-ready")
+        b_read = self.path("b-read")
+        release = self.path("a-release")
+        script = """
+import pathlib, sys, time
+import config as cfg
+data, path, ready, release = map(pathlib.Path, sys.argv[1:])
+cfg.DATA_DIR = data
+cfg.RECOVERIES_FILE = data / 'recoveries.json'
+cfg._restrict_windows = lambda path: None
+if ready.name == 'a-ready':
+    original = cfg._write_recoveries
+    def paused(known):
+        ready.touch()
+        until = time.monotonic() + 10
+        while not release.exists() and time.monotonic() < until:
+            time.sleep(.01)
+        original(known)
+    cfg._write_recoveries = paused
+else:
+    original = cfg.read_recoveries
+    def marked():
+        found = original()
+        ready.touch()
+        return found
+    cfg.read_recoveries = marked
+cfg.add_recovery(path)
+"""
+        data = str(cfg.DATA_DIR)
+        one = str(self.path("one.wav"))
+        two = str(self.path("two.wav"))
+        first = subprocess.Popen([sys.executable, "-c", script, data, one,
+                                  str(ready), str(release)], cwd=pathlib.Path(__file__).parents[1])
+        second = None
+        try:
+            until = time.monotonic() + 10
+            while not ready.exists() and time.monotonic() < until:
+                time.sleep(.01)
+            self.assertTrue(ready.exists())
+            second = subprocess.Popen([sys.executable, "-c", script, data, two,
+                                       str(b_read), str(release)], cwd=pathlib.Path(__file__).parents[1])
+            # B may run first under the old thread-only lock. With the process
+            # lock it waits until A has committed its ledger.
+            until = time.monotonic() + 2
+            while not b_read.exists() and time.monotonic() < until:
+                time.sleep(.01)
+        finally:
+            release.touch()
+            first.wait(timeout=10)
+            if second is not None:
+                second.wait(timeout=10)
+        self.assertEqual((first.returncode, second.returncode), (0, 0))
+        self.assertEqual(cfg.read_recoveries(),
+                         {str(pathlib.Path(one).resolve()),
+                          str(pathlib.Path(two).resolve())})
+
     def test_an_unreadable_or_absent_ledger_is_no_entries(self):
         self.assertEqual(cfg.read_recoveries(), set())
         cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -1269,6 +1338,31 @@ class Profiles(DikteTest):
 
 
 class LocalCleanup(DikteTest):
+    def test_local_target_carries_the_snapshot_backend_settings(self):
+        conf = self.config(transcribe_provider="local", local_model="model-a.gguf",
+                           local_threads=3, local_gpu=False,
+                           local_binary="whisper-a")
+        frozen = conf.snapshot()
+        conf["local_model"] = "model-b.gguf"
+        conf["local_threads"] = 8
+        target = frozen.transcribe_target()
+        self.assertEqual(target.model, "model-a.gguf")
+        self.assertEqual(target.local_settings, {
+            "model": "model-a.gguf", "threads": 3,
+            "gpu": False, "binary": "whisper-a",
+            "models_dir": str(ggml.models_dir())})
+        self.assertEqual(conf.transcribe_target().local_settings["model"],
+                         "model-b.gguf")
+
+    def test_local_llm_settings_come_from_the_snapshot(self):
+        conf = self.config(local_llm_model="llm-a.gguf", local_llm_threads=2,
+                           local_llm_context=4096)
+        frozen = conf.snapshot()
+        conf["local_llm_model"] = "llm-b.gguf"
+        self.assertEqual(frozen.local_llm_settings()["model"], "llm-a.gguf")
+        self.assertEqual(frozen.local_llm_settings()["threads"], 2)
+        self.assertEqual(frozen.local_llm_settings()["context"], 4096)
+
     def test_the_local_model_is_what_the_history_records(self):
         conf = self.config(cleanup_provider="local",
                            local_llm_model="gemma-3-4b-it-Q4_K_M.gguf")

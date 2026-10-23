@@ -42,6 +42,13 @@ class GeneralTab(Tab):
         ))
         form.addRow(t("Theme"), self.ui_theme)
 
+        self.start_in_tray = QCheckBox(t("Start in the tray when I log in"))
+        self.start_in_tray.setToolTip(t(
+            "Only affects starting at sign-in; opening Dikte normally still "
+            "shows the window."
+        ))
+        form.addRow("", self.start_in_tray)
+
         self.mic = QComboBox()
         self.mic.addItem(t("Default microphone"), "")
         for name, desc in audio.list_sources():
@@ -79,6 +86,12 @@ class GeneralTab(Tab):
         for screen in QApplication.screens():
             self.indicator_screen.addItem(screen.name(), screen.name())
         form.addRow(t("Indicator screen"), self.indicator_screen)
+
+        self.audio_cues = QCheckBox(t("Play audio cues when recording changes"))
+        self.audio_cues.setToolTip(t(
+            "A short pattern marks recording start, stop, completion and failure."
+        ))
+        form.addRow("", self.audio_cues)
 
         self.max_seconds = QSpinBox()
         self.max_seconds.setRange(10, 3600)
@@ -121,14 +134,16 @@ class GeneralTab(Tab):
         )
         form.addRow("", self.filter_hallucinations)
 
-        self.keep_audio = QCheckBox(t("Keep audio files ({path})",
-                                      path=str(cfg.RECORDINGS_DIR)))
+        self.keep_audio = QCheckBox(t("Keep audio files"))
+        self.keep_audio.setToolTip(t("Keep audio files ({path})",
+                                     path=str(cfg.RECORDINGS_DIR)))
         form.addRow("", self.keep_audio)
 
     def load(self):
         conf = self.conf
         select_data(self.ui_language, conf["ui_language"])
         select_data(self.ui_theme, conf["ui_theme"])
+        self.start_in_tray.setChecked(conf["start_in_tray"])
         select_device(self.mic, conf["mic_target"])
         select_data(self.language, conf["language"])
         self.auto_paste.setChecked(conf["auto_paste"])
@@ -143,6 +158,7 @@ class GeneralTab(Tab):
             self.indicator_screen.addItem(
                 t("{name} (not connected)", name=chosen), chosen)
         select_data(self.indicator_screen, chosen)
+        self.audio_cues.setChecked(conf["audio_cues"])
         self.max_seconds.setValue(conf["max_seconds"])
         self.vad_stop_seconds.setValue(float(conf["vad_stop_seconds"]))
         self.skip_silent.setChecked(conf["skip_silent"])
@@ -154,6 +170,7 @@ class GeneralTab(Tab):
         return {
             "ui_language": self.ui_language.currentData() or "auto",
             "ui_theme": self.ui_theme.currentData() or "system",
+            "start_in_tray": self.start_in_tray.isChecked(),
             "mic_target": self.mic.currentData() or "",
             "language": self.language.currentData() or "auto",
             "auto_paste": self.auto_paste.isChecked(),
@@ -161,6 +178,7 @@ class GeneralTab(Tab):
             "restore_clipboard": self.restore_clipboard.isChecked(),
             "overlay_corner": self.corner.currentData() or "bottom-left",
             "overlay_screen": self.indicator_screen.currentData() or "",
+            "audio_cues": self.audio_cues.isChecked(),
             "max_seconds": self.max_seconds.value(),
             "vad_stop_seconds": float(self.vad_stop_seconds.value()),
             "skip_silent": self.skip_silent.isChecked(),

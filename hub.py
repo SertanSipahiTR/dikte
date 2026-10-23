@@ -34,7 +34,7 @@ HF_FILES = "https://huggingface.co"
 # else that talks to a website (ggml imports it, api imports ggml), so anybody
 # who wants to say which Dikte this is - a flag, a user agent - can do so
 # without a cycle.
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 USER_AGENT = f"dikte/{VERSION}"
 
 CACHE_DIR = paths.CACHE_DIR
@@ -66,6 +66,13 @@ class PolicedRedirects(urllib.request.HTTPRedirectHandler):
     has always answered - could otherwise hand the key on to one it
     refuses."""
 
+    @staticmethod
+    def _origin(url):
+        parsed = urllib.parse.urlsplit(url)
+        scheme = parsed.scheme.lower()
+        port = parsed.port or (443 if scheme == "https" else 80)
+        return scheme, (parsed.hostname or "").lower(), port
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # urllib follows ftp too, headers and all; only https, or the
         # loopback over http, is somewhere a key may follow.
@@ -79,7 +86,11 @@ class PolicedRedirects(urllib.request.HTTPRedirectHandler):
                 "The address {url} speaks plaintext: the API key and the audio "
                 "would travel unencrypted. Set an https address in Settings.",
                 url=newurl))
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and self._origin(req.full_url) != self._origin(newurl):
+            for name in ("Authorization", "X-goog-api-key", "Xi-api-key"):
+                redirected.remove_header(name)
+        return redirected
 
 
 # Every request this program makes goes through urlopen, whose opener this

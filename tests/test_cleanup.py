@@ -71,7 +71,7 @@ class TheLocalModel(DikteTest):
         server.holding = False
 
         @contextlib.contextmanager
-        def busy():
+        def busy(aborter=None, settings=None):
             server.holding = True
             try:
                 yield
@@ -168,7 +168,8 @@ class GoogleAIStudio(DikteTest):
     def test_it_is_one_request_on_the_google_key_and_model(self):
         conf = self.config(cleanup_provider="google",
                            google_api_key="AIza-test",
-                           cleanup_google_model="gemini-3.5-flash")
+                           cleanup_google_model="gemini-3.5-flash",
+                           google_base_url="https://google-proxy.example/v1beta")
         with mock.patch.object(api, "cleanup", return_value="Done.") as call:
             self.assertEqual(cleanup.run("uh, done", conf, "the rules"),
                              "Done.")
@@ -178,6 +179,8 @@ class GoogleAIStudio(DikteTest):
                           "the rules"))
         self.assertEqual(call.call_args.kwargs["provider"], "google")
         self.assertEqual(call.call_args.kwargs["service"], "Google AI Studio")
+        self.assertEqual(call.call_args.kwargs["base_url"],
+                         "https://google-proxy.example/v1beta")
 
     def test_the_key_falls_back_to_the_environment(self):
         """One key, two uses: the speech side already reads it this way."""
@@ -603,9 +606,8 @@ class Here(DikteTest):
 
     def test_the_server_s_context_is_what_the_ceiling_is_measured_against(self):
         self.conf["local_llm_reasoning"] = "none"
-        with mock.patch.object(ggml.llm, "settings",
-                               return_value={"context": 1024}), \
-                fake_urlopen(chat_reply("Done.")) as calls:
+        self.conf["local_llm_context"] = 1024
+        with fake_urlopen(chat_reply("Done.")) as calls:
             cleanup.run("x" * 3000, self.conf, "the rules")
         # 1024 less (3009 characters / 2) is under the floor: the floor.
         self.assertEqual(sent_json(calls[0])["max_tokens"], 256)

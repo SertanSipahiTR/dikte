@@ -10,6 +10,7 @@ rather than trusted.
 
 import ast
 import pathlib
+import re
 import sys
 import unittest
 
@@ -102,8 +103,22 @@ class ContinuousIntegration(unittest.TestCase):
         if not branch or branch == "HEAD":
             self.skipTest("no branch to speak of")
         text = self.workflow()
-        self.assertTrue(branch in text or "pull_request" in text,
-                        f"nothing runs for {branch}")
+        triggers = text.split("\njobs:", 1)[0]
+        push = re.search(r"(?m)^  push:(.*?)(?=^  [a-z_]+:|\Z)",
+                         triggers, re.DOTALL)
+        self.assertIsNotNone(push, "tests need a push trigger")
+        self.assertNotIn("branches:", push.group(1),
+                         "tests must run on new development branches too")
+
+    def test_package_candidate_is_reachable_before_default_branch_merge(self):
+        text = (SOURCE_DIR / ".github/workflows/windows-package.yml").read_text(
+            encoding="utf-8")
+        triggers = text.split("\njobs:", 1)[0]
+        self.assertIn("workflow_dispatch:", triggers)
+        self.assertIn("  push:", triggers)
+        self.assertIn("feature/theme-port", triggers)
+        self.assertIn("codex/**", triggers)
+        self.assertIn("python build_windows.py --clean --setup", text)
 
 
 class Requirements(unittest.TestCase):
@@ -147,7 +162,7 @@ class Version(unittest.TestCase):
         self.assertRegex(hub.VERSION, r"^\d+\.\d+\.\d+$")
 
     def test_this_release_is_1_5_0(self):
-        self.assertEqual(hub.VERSION, "1.5.0")
+        self.assertEqual(hub.VERSION, "1.6.0")
 
     def test_the_user_agents_name_the_version(self):
         """Two user agents written down twice would drift apart on a bump."""

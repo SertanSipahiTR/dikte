@@ -11,6 +11,7 @@ a server of their own on the loopback interface.
 
 import contextlib
 import base64
+import http.client
 import http.server
 import json
 import os
@@ -628,6 +629,31 @@ class Cleanup(DikteTest):
             api._get_json("https://openrouter.ai/api/v1/models", {})
         self.assertIn("parse", str(caught.exception))
 
+    def test_a_list_read_failure_is_an_api_error(self):
+        for failure in (TimeoutError("read timed out"),
+                        ConnectionResetError("reset"),
+                        http.client.IncompleteRead(b"partial", 10)):
+            with self.subTest(failure=type(failure).__name__):
+                resp = raw_body("")
+                resp.read.side_effect = failure
+                with fake_urlopen(resp), self.assertRaises(api.ApiError) as caught:
+                    api._get_json("https://openrouter.ai/api/v1/models", {})
+                self.assertIsNone(caught.exception.status)
+
+    def test_an_http_error_whose_body_cannot_be_read_keeps_its_status(self):
+        error = http_error(429, "rate limited")
+        error.read = mock.Mock(side_effect=ConnectionResetError("reset"))
+        with fake_urlopen(error), self.assertRaises(api.ApiError) as caught:
+            api._get_json("https://openrouter.ai/api/v1/models", {})
+        self.assertEqual(caught.exception.status, 429)
+
+    def test_a_post_error_whose_body_cannot_be_read_keeps_its_status(self):
+        error = http_error(401, "unauthorized")
+        error.read = mock.Mock(side_effect=ConnectionResetError("reset"))
+        with fake_urlopen(error), self.assertRaises(api.ApiError) as caught:
+            api._request("https://openrouter.ai/api/v1/chat/completions", b"{}", {})
+        self.assertEqual(caught.exception.status, 401)
+
     def test_it_goes_to_chat_completions(self):
         _, calls = self.call(chat_reply("Hello."))
         self.assertEqual(calls[0].full_url,
@@ -718,6 +744,12 @@ class Chat(DikteTest):
 
 
 class KeyStatus(DikteTest):
+    def test_key_check_follows_the_configured_base(self):
+        with fake_urlopen({"data": {"limit": None}}) as calls:
+            api.openrouter_key_status("sk-or-test",
+                                      base_url="https://proxy.example/v1/")
+        self.assertEqual(calls[0].full_url, "https://proxy.example/v1/key")
+
     def test_a_key_with_no_limit(self):
         with fake_urlopen({"data": {"limit": None, "usage": 3}}):
             self.assertIn("no spending limit",
@@ -780,6 +812,18 @@ class ModelLists(DikteTest):
         with fake_urlopen({"data": []}) as calls:
             api.openrouter_models()
         self.assertIsNone(calls[0].get_header("Authorization"))
+
+    def test_openrouter_models_follow_the_configured_base(self):
+        with fake_urlopen({"data": []}) as calls:
+            api.openrouter_models(base_url="https://proxy.example/v1/")
+        self.assertEqual(calls[0].full_url, "https://proxy.example/v1/models")
+
+    def test_openrouter_speech_models_follow_the_target_base(self):
+        with fake_urlopen({"data": []}) as calls:
+            api.SPEECH["openrouter"].models(
+                "sk", "https://proxy.example/v1", "OpenRouter", True)
+        self.assertEqual(calls[0].full_url,
+                         "https://proxy.example/v1/models?output_modalities=transcription")
 
     def test_a_key_is_sent_when_there_is_one(self):
         with fake_urlopen({"data": []}) as calls:
@@ -956,7 +1000,7 @@ class FakeServer:
     holding = False
 
     @contextlib.contextmanager
-    def busy(self):
+    def busy(self, aborter=None, settings=None):
         self.holding = True
         try:
             yield
@@ -1418,6 +1462,13 @@ class GoogleCleanup(DikteTest):
             "https://generativelanguage.googleapis.com/v1beta/models/"
             "gemini-3.5-flash:generateContent")
 
+    def test_it_uses_the_configured_google_base(self):
+        _, calls = self.call(google_reply("Hello."),
+                             base_url="https://google-proxy.example/v1beta")
+        self.assertEqual(calls[0].full_url,
+                         "https://google-proxy.example/v1beta/models/"
+                         "gemini-3.5-flash:generateContent")
+
     def test_the_key_travels_in_googles_own_header(self):
         _, calls = self.call(google_reply("Hello."))
         headers = {k.lower(): v for k, v in calls[0].header_items()}
@@ -1875,3 +1926,179 @@ class TheSpeechTable(DikteTest):
                 self.assertTrue(api.SPEECH[name].timestamps)
                 self.assertEqual(api.SPEECH[name].upload_limit,
                                  api.MULTIPART_UPLOAD_LIMIT)
+
+
+class Retryable(unittest.TestCase):
+    """Which failures a second try can fix, and which will fail the same way."""
+
+    def test_a_gateway_that_gave_up_waiting(self):
+        for status in (408, 429, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.assertTrue(api.ApiError("x", status).retryable)
+
+    def test_a_request_that_was_wrong(self):
+        for status in (400, 401, 402, 403, 404, 413, 422):
+            with self.subTest(status=status):
+                self.assertFalse(api.ApiError("x", status).retryable)
+
+    def test_an_error_of_our_own_is_not_the_network(self):
+        self.assertFalse(api.ApiError("Transcript came back empty.").retryable)
+
+    def test_a_connection_that_dropped_is_worth_a_second_try(self):
+        with fake_urlopen(url_error("connection reset")):
+            with self.assertRaises(api.ApiError) as caught:
+                api._request("https://example.test", b"{}", {})
+        self.assertTrue(caught.exception.retryable)
+
+
+
+
+class Diarize(DikteTest):
+    def setUp(self):
+        super().setUp()
+        self.wav = str(self.path("clip.wav"))
+        os.makedirs(self.root, exist_ok=True)
+        with open(self.wav, "wb") as fh:
+            fh.write(b"RIFFfake")
+
+    def test_the_openrouter_file_model_is_the_one_asked_first(self):
+        target = OPENROUTER._replace(file_model="microsoft/mai-transcribe-2")
+        self.assertEqual(api.diarize_model(target), "microsoft/mai-transcribe-2")
+
+    def test_the_dictation_model_counts_when_the_file_model_cannot(self):
+        target = OPENROUTER._replace(model="elevenlabs/scribe-v2")
+        self.assertEqual(api.diarize_model(target), "elevenlabs/scribe-v2")
+
+    def test_a_model_nobody_has_seen_label_speakers_is_not_offered(self):
+        self.assertEqual(api.diarize_model(OPENROUTER), "")
+        self.assertEqual(api.diarize_model(OPENAI), "")
+        self.assertEqual(api.diarize_model(GROQ), "")
+
+    def test_openai_has_a_model_of_its_own_for_it(self):
+        target = OPENAI._replace(model="gpt-4o-transcribe-diarize")
+        self.assertEqual(api.diarize_model(target), "gpt-4o-transcribe-diarize")
+
+    def test_openrouter_is_handed_the_providers_own_option(self):
+        target = OPENROUTER._replace(file_model="microsoft/mai-transcribe-2")
+        reply = {"segments": [{"start": 0, "end": 1, "text": "hi", "speaker": 0}]}
+        with fake_urlopen(reply) as calls:
+            api.transcribe_speakers(target, self.wav)
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["model"], "microsoft/mai-transcribe-2")
+        self.assertEqual(fields["response_format"], "verbose_json")
+        self.assertEqual(json.loads(fields["provider"]),
+                         {"options": {"azure": {"diarization": {"enabled": True}}}})
+
+    def test_openai_is_asked_in_its_own_format_and_without_a_prompt(self):
+        target = OPENAI._replace(model="gpt-4o-transcribe-diarize")
+        reply = {"segments": [{"start": 0, "end": 1, "text": " hi", "speaker": "A"},
+                              {"start": 1, "end": 2, "text": "yo", "speaker": "B"}]}
+        with fake_urlopen(reply) as calls:
+            out = api.transcribe_speakers(target, self.wav, prompt="glossary")
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["response_format"], "diarized_json")
+        self.assertEqual(fields["chunking_strategy"], "auto")
+        self.assertNotIn("prompt", fields)
+        self.assertEqual(out, [(0.0, 1.0, "hi", "A"), (1.0, 2.0, "yo", "B")])
+
+    def test_a_model_that_cannot_is_refused_before_anything_is_sent(self):
+        with fake_urlopen({}) as calls, self.assertRaises(api.ApiError):
+            api.transcribe_speakers(OPENROUTER, self.wav)
+        self.assertEqual(calls, [])
+
+    def test_a_short_cue_is_not_held_over_the_other_voices_answer(self):
+        words = [{"word": "Yes.", "start": 0.0, "end": 0.2, "speaker": 0},
+                 {"word": "Right", "start": 0.5, "end": 0.9, "speaker": 1}]
+        cues = api.speaker_cues({"words": words})
+        self.assertLessEqual(cues[0][1], cues[1][0])
+
+    def test_word_labels_win_and_no_cue_spans_two_speakers(self):
+        words = [{"word": w, "start": i, "end": i + 0.5, "speaker": s}
+                 for i, (w, s) in enumerate([("Hello", 0), ("there.", 0),
+                                             ("Hi", 1), ("back", 1)])]
+        data = {"segments": [{"start": 0, "end": 4, "text": "all of it"}],
+                "words": words}
+        cues = api.speaker_cues(data)
+        self.assertEqual([(text, who) for _, _, text, who in cues],
+                         [("Hello there.", "0"), ("Hi back", "1")])
+
+    def test_direct_elevenlabs_is_not_mistaken_for_openrouter_scribe(self):
+        self.assertEqual(api.diarize_model(SCRIBE), "")
+        self.assertEqual(api.diarize_model(OPENAI._replace(provider="local")), "")
+
+    def test_every_supported_openrouter_model_sends_its_own_options(self):
+        for model, options in api.OPENROUTER_DIARIZE.items():
+            with self.subTest(model=model), fake_urlopen({"text": "hello"}) as calls:
+                api.transcribe_speakers(OPENROUTER._replace(file_model=model), self.wav)
+                fields = multipart_fields(calls[0])
+                self.assertEqual(json.loads(fields["provider"]), {"options": options})
+                self.assertEqual(fields["model"], model)
+
+    def test_file_model_word_times_build_cues_even_without_speaker_labels(self):
+        target = OPENROUTER._replace(file_model="microsoft/mai-transcribe-2")
+        reply = {"words": [{"start": 0.0, "end": 1.0, "word": "Hello"},
+                           {"start": 1.0, "end": 2.0, "word": "there."}]}
+        with fake_urlopen(reply) as calls:
+            cues = api.transcribe_segments(target, self.wav)
+        self.assertEqual(cues, [(0.0, 2.0, "Hello there.")])
+        self.assertEqual(multipart_fields(calls[0])["model"], target.file_model)
+
+    def test_a_file_model_that_refuses_word_times_can_use_segments(self):
+        target = OPENROUTER._replace(file_model="a/transcriber")
+        with fake_urlopen(http_error(400), {"segments": [
+            {"start": 0.0, "end": 1.0, "text": "hi"}]}) as calls:
+            cues = api.transcribe_segments(target, self.wav)
+        self.assertEqual(cues, [(0.0, 1.0, "hi")])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(multipart_fields(calls[-1])["timestamp_granularities[]"],
+                         "segment")
+
+
+class CatalogValidation(DikteTest):
+    def test_malformed_openai_and_openrouter_lists_raise_a_recoverable_error(self):
+        for payload in (None, [], {}, {"data": None}, {"data": {}},
+                        {"data": [None]}, {"data": [{"id": 4}]}):
+            for name, call in (("openai", lambda: api.openai_models("key")),
+                               ("openrouter", api.openrouter_models)):
+                with self.subTest(payload=payload, provider=name), \
+                        fake_urlopen(raw_body("null") if payload is None else payload), \
+                        self.assertRaises(api.ApiError) as caught:
+                    call()
+                self.assertFalse(caught.exception.retryable)
+                self.assertIn("model catalog", str(caught.exception))
+
+    def test_bad_nested_openrouter_metadata_is_not_an_attribute_error(self):
+        for architecture in ("bad", 3, {"output_modalities": "transcription"},
+                             {"output_modalities": [None]}):
+            with self.subTest(architecture=architecture), fake_urlopen({"data": [
+                {"id": "a", "architecture": architecture}]}), \
+                    self.assertRaises(api.ApiError):
+                api.openrouter_models(transcription=True)
+
+    def test_google_and_zai_keep_their_fallback_for_malformed_lists(self):
+        with fake_urlopen({"models": [{"name": 8}]}):
+            self.assertEqual(api.google_models("key"), list(api.GEMINI_MODELS))
+        with fake_urlopen({"models": [{"name": "gemini", "supportedGenerationMethods": 7}]}):
+            self.assertEqual(api.google_models("key"), list(api.GEMINI_MODELS))
+        with fake_urlopen({"data": ["bad"]}):
+            self.assertEqual(api.zai_models("key"), list(api.ZAI_MODELS))
+
+    def test_bad_model_list_does_not_claim_that_the_key_works(self):
+        with fake_urlopen({"data": None}):
+            result = api.zai_key_status("key")
+        self.assertIn("not checked", result)
+        self.assertNotIn("Key works", result)
+
+    def test_explain_keeps_explicit_retry_policy(self):
+        for status, retryable in ((None, True), (502, False), (401, False)):
+            error = api.explain(api.ApiError("message", status, retryable), "Provider")
+            self.assertEqual(error.retryable, retryable)
+
+    def test_file_model_does_not_replace_local_job_settings(self):
+        options = {"model": "local.gguf", "threads": 3}
+        target = api.Target("local", "Local", "", "", "local.gguf", options)
+        self.assertEqual(target.local_settings, options)
+        self.assertEqual(target.file_model, "")
+        self.assertEqual(api.timestamp_model("openrouter", "dictation",
+                                             "microsoft/mai-transcribe-2"),
+                         "microsoft/mai-transcribe-2")

@@ -7,6 +7,8 @@ done.
 """
 
 import collections
+import contextlib
+import copy
 import os
 import pathlib
 import shutil
@@ -29,6 +31,27 @@ import vad
 from i18n import t
 
 CHUNK_SECONDS = audio.CHUNK_FRAMES / audio.RATE
+RETRY_WAITS = (10, 30, 60, 120)
+
+
+def _recording_key(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def is_kept_recording(path):
+    """Only an existing WAV directly inside our recordings may be retried.
+
+    History is editable data: a forged path must not upload or delete another
+    file. Resolving both paths also refuses links escaping the directory.
+    """
+    if not isinstance(path, (str, os.PathLike)) or not str(path).lower().endswith(".wav"):
+        return False
+    try:
+        real = _recording_key(path)
+        return (os.path.dirname(real) == _recording_key(cfg.RECORDINGS_DIR)
+                and os.path.isfile(real))
+    except (OSError, ValueError, TypeError):
+        return False
 
 # A dictation and a command to the agent run side by side and can finish at the
 # same moment. Pasting is not one step but three that must not interleave: read
@@ -46,6 +69,71 @@ _keep_lock = threading.Lock()
 # exists until its recording has been moved into it, so that a sweep can
 # tell a leftover apart from a keeper still at work.
 _active_claims = set()
+
+# All keepers in this process share one OS lock while any of them has a live
+# placeholder. A second process cannot sweep it as a crashed claim and reuse
+# its name before the move finishes. Local keepers still move concurrently.
+_claim_users = 0
+_claim_file = None
+
+
+def _lock_claims_file():
+    lock = open(cfg.RECORDINGS_DIR.parent / ".dikte-keep.lock", "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0, os.SEEK_END)
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    except BaseException:
+        lock.close()
+        raise
+    return lock
+
+
+def _unlock_claims_file(lock):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    except OSError as exc:
+        # Closing also releases an OS lock. A failed explicit unlock must not
+        # turn a recording already moved safely into an unreported failure.
+        print(f"dikte: could not release kept-recording lock: {exc}",
+              file=sys.stderr)
+    finally:
+        try:
+            lock.close()
+        except OSError as exc:
+            print(f"dikte: could not close kept-recording lock: {exc}",
+                  file=sys.stderr)
+
+
+@contextlib.contextmanager
+def _claim_session():
+    global _claim_users, _claim_file
+    with _keep_lock:
+        if _claim_users == 0:
+            _claim_file = _lock_claims_file()
+        _claim_users += 1
+    try:
+        yield
+    finally:
+        with _keep_lock:
+            _claim_users -= 1
+            if _claim_users == 0:
+                lock, _claim_file = _claim_file, None
+                _unlock_claims_file(lock)
 
 # What a recording that could not be moved anywhere is renamed under, so the
 # startup sweep of the temp directory - which takes dikte-* by age - can tell
@@ -77,7 +165,9 @@ def _sweep_empty_claims():
     leaves an empty file where the kept ones are. An empty WAV is never a
     recording - the header alone is more than nothing - and left standing
     it pushes every later kept recording one name further out. A claim
-    still being filled is not a leftover, and is left alone.
+    still being filled is not a leftover. Callers hold the cross-process
+    claim lock throughout the sweep and subsequent move, so no live keeper
+    in another process can be mistaken for a crash.
     """
     try:
         for kept in cfg.RECORDINGS_DIR.glob("*.wav"):
@@ -101,6 +191,12 @@ class Pipeline(QObject):
     finished = pyqtSignal(str, str, str)  # raw transcript, final text, warning
     failed = pyqtSignal(str)
     cancelled = pyqtSignal()
+    # A history retry has no CLI waiter. Its terminal signals must never consume
+    # the response belonging to an ordinary dictation queued beside it.
+    retry_stage = pyqtSignal(str)
+    retry_finished = pyqtSignal(str, str, str)
+    retry_failed = pyqtSignal(str)
+    retry_cancelled = pyqtSignal()
 
     def __init__(self, conf, parent=None):
         super().__init__(parent)
@@ -122,6 +218,7 @@ class Pipeline(QObject):
         self._jobs = collections.deque()
         self._draining = False
         self._jobs_lock = threading.Lock()
+        self._retrying = set()
         # Clipboard and keyboard effects are one small critical section. A
         # quit takes the same lock to close the gate, so restart cannot race a
         # late transcription and receive its copy or paste in the new focus.
@@ -133,7 +230,7 @@ class Pipeline(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     def run(self, wav_path, duration, rms_values=(), ask=False, paste=None,
-            profile=None, text=None):
+            profile=None, text=None, retry=None):
         """`paste` overrides the setting for this one run, which is what a
         dictation asked for from a terminal wants: the text comes back down the
         socket, and pasting it into whatever had focus is nobody's intention.
@@ -141,18 +238,44 @@ class Pipeline(QObject):
         A run started while one is going waits its turn rather than being
         dropped: the next dictation can be spoken while the last one is
         still being cleaned up, and each one is finished, pasted and
-        reported in the order it was spoken."""
+        reported in the order it was spoken.
+
+        `retry` identifies a failed history row. Accepted retries return True,
+        copy without pasting, and report through retry-only signals. An unsafe
+        recording or a duplicate queued/running retry returns False.
+        """
+        if retry is not None:
+            if not isinstance(retry, dict) or not retry.get("failed") \
+                    or not is_kept_recording(wav_path) \
+                    or not is_kept_recording(retry.get("audio")) \
+                    or _recording_key(wav_path) != _recording_key(retry.get("audio", "")):
+                return False
+            wav_path = os.path.realpath(wav_path)
+            retry = copy.deepcopy(retry)
+            ask, paste, text = False, False, None
         stop = threading.Event()
+        # Capture settings before queuing: a later Settings edit must not
+        # change the provider, prompt, or history metadata of this recording.
+        conf = self.conf.snapshot()
+        profile = copy.deepcopy(profile)
         with self._jobs_lock:
-            # Its own cancel flag rides at the end of the job.
+            if self._quitting.is_set():
+                return False
+            if retry is not None:
+                key = _recording_key(wav_path)
+                if key in self._retrying:
+                    return False
+                self._retrying.add(key)
+            # The cancel flag and retry metadata belong to this queued job.
             self._jobs.append((wav_path, duration, list(rms_values), ask, paste,
-                               profile, text, stop))
+                               profile, text, conf, stop, retry))
             self._latest_stop = stop
             if self._draining:
-                return
+                return True if retry is not None else None
             self._draining = True
         self._thread = threading.Thread(target=self._drain, daemon=True)
         self._thread.start()
+        return True if retry is not None else None
 
     def _drain(self):
         while True:
@@ -160,10 +283,13 @@ class Pipeline(QObject):
                 if not self._jobs:
                     self._draining = False
                     return
-                *job, self._stop = self._jobs.popleft()
-                self._current = job[0]
+                *job, self._stop, retry = self._jobs.popleft()
+                self._current = job[0] if retry is None else None
             try:
-                self._work(*job)
+                if retry is None:
+                    self._work(*job)
+                else:
+                    self._work(*job, retry=retry)
             except Exception as exc:    # noqa: BLE001 - one job's failure, not the queue's
                 # The thread going down with a job left the queue marked busy,
                 # and every run after it waited for good without a word. The
@@ -173,19 +299,22 @@ class Pipeline(QObject):
                 traceback.print_exc()
                 message = t("Unexpected error: {error}", error=exc)
                 try:
-                    message = self._failure(message, job[0], False)
+                    message = self._failure(message, job[0], False, job[1],
+                                            job[3], job[-1], retry)
                 except Exception:    # noqa: BLE001
                     traceback.print_exc()
-                self.failed.emit(message)
+                (self.failed if retry is None else self.retry_failed).emit(message)
             finally:
                 self._current = None
+                if retry is not None:
+                    with self._jobs_lock:
+                        self._retrying.discard(_recording_key(job[0]))
 
     def cancel(self):
         """Give up on a job already under way.
 
-        Only the Claude call can honour this, and it is the only one long enough
-        to be worth interrupting: a transcription is over in seconds, a command
-        that went looking through the web is not.
+        The assistant call and the waits between transcription attempts honour
+        this. An in-flight transcription still finishes its current request.
 
         The job under way and the one delivered last, which are one and the
         same unless the last was delivered while the one before it was
@@ -212,7 +341,10 @@ class Pipeline(QObject):
             # may still be waiting behind the current one.
             self._stop.set()
             self._latest_stop.set()
-            waiting = [job[0] for job in self._jobs]
+            waiting = [job[0] for job in self._jobs if job[-1] is None]
+            for job in self._jobs:
+                if job[-1] is not None:
+                    self._retrying.discard(_recording_key(job[0]))
             self._jobs.clear()
             current = self._current
         # A run that failed has already kept its recording among the kept
@@ -221,11 +353,20 @@ class Pipeline(QObject):
                 if os.path.exists(path)]
 
     def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
-              profile=None, text=None):
+              profile=None, text=None, conf=None, retry=None):
         """`text` is a transcript that arrived while the words were spoken,
         which skips the transcription; empty or None, the recording is
         transcribed here as usual."""
-        conf = self.conf
+        conf = conf if conf is not None else self.conf
+        stage = (self.stage if retry is None else self.retry_stage).emit
+        failed = (self.failed if retry is None else self.retry_failed).emit
+        finished = (self.finished if retry is None else self.retry_finished).emit
+        cancelled = (self.cancelled if retry is None else self.retry_cancelled).emit
+        if retry is not None:
+            if not is_kept_recording(wav_path):
+                failed(t("The recording is no longer there: {path}", path=wav_path))
+                return
+            ask, paste_override, text = False, False, None
         # The application's own choices, where its profile makes any: the
         # language it is spoken in, rules of its own after the general ones,
         # and the key that pastes there. An empty field is the general setting.
@@ -252,37 +393,49 @@ class Pipeline(QObject):
         # hallucinated sentence back. Not over a transcript that arrived
         # while the words were spoken: the socket heard words, and the
         # level meter's opinion of the room is the weaker evidence.
-        if conf["skip_silent"] and not live:
+        if conf["skip_silent"] and not live and retry is None:
             stats = vad.analyse(rms_values, CHUNK_SECONDS, conf["speech_margin_db"])
             if vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
                              conf["min_voiced_seconds"]):
-                self._discard(wav_path)
-                self.failed.emit(
+                self._discard(wav_path, conf)
+                failed(
                     t("No speech detected ({level} dB)", level=round(stats["speech_db"]))
                 )
                 return
 
         try:
-            if ask and self._stop.is_set():
+            if self._stop.is_set():
                 # Called off while it waited its turn: nothing of it - the
                 # transcription, the command - goes anywhere.
-                raise assistant.Cancelled()
+                if ask or retry is not None:
+                    raise assistant.Cancelled()
+                raise api.ApiError(t("Stopped."))
             if live:
                 raw, model = live, stream.MODEL
             else:
-                self.stage.emit(t("Transcribing…"))
+                transcribing = t("Transcribing…")
+                stage(transcribing)
                 target = conf.transcribe_target()
-                raw = api.transcribe(
-                    target,
-                    wav_path,
-                    language=language,
-                    prompt=conf["transcribe_prompt"],
+                raw = self._transcribe(
+                    lambda: api.transcribe(target, wav_path, language=language,
+                                           prompt=conf["transcribe_prompt"]),
+                    transcribing, stage,
                 )
                 model = target.model
 
+            if not ask and self._stop.is_set():
+                if retry is not None:
+                    raise assistant.Cancelled()
+                raise api.ApiError(t("Stopped."))
+
             if conf["filter_hallucinations"] and vad.looks_like_hallucination(raw, duration):
-                self._discard(wav_path)
-                self.failed.emit(t("Discarded a stock phrase: “{text}”", text=raw[:60]))
+                if retry is not None:
+                    failed(self._failure(
+                        t("Discarded a stock phrase: “{text}”", text=raw[:60]),
+                        wav_path, False, duration, ask, conf, retry))
+                    return
+                self._discard(wav_path, conf)
+                failed(t("Discarded a stock phrase: “{text}”", text=raw[:60]))
                 return
 
             text = raw
@@ -301,7 +454,7 @@ class Pipeline(QObject):
             # on its way there is normally sent as it was heard, one API call and
             # a second or two lighter.
             if (conf["assistant_cleanup"] if ask else conf["cleanup_enabled"]):
-                self.stage.emit(t("Cleaning up…"))
+                stage(t("Cleaning up…"))
                 instruction = conf.cleanup_prompt()
                 if rules:
                     instruction += "\n\n" + rules
@@ -318,15 +471,20 @@ class Pipeline(QObject):
             question = ""
             if ask:
                 question = text
-                self.stage.emit(t("Asking {name}…", name=i18n.name(
+                stage(t("Asking {name}…", name=i18n.name(
                     assistant.display_name(conf), "dative")))
                 text, denied = assistant.ask(
                     question, conf,
-                    on_stage=self.stage.emit,
+                    on_stage=stage,
                     should_stop=self._stop.is_set,
                     spoken=True,
                 )
                 warning = "\n".join(x for x in (warning, denied) if x)
+
+            if not ask and self._stop.is_set():
+                if retry is not None:
+                    raise assistant.Cancelled()
+                raise api.ApiError(t("Stopped."))
 
             wants_paste = (conf["assistant_paste"] if ask else conf["auto_paste"])
             if paste_override is not None:
@@ -337,7 +495,7 @@ class Pipeline(QObject):
             # in, used to lose it - not on the clipboard, not in the history,
             # and the audio thrown away underneath. The History tab can copy
             # it from here.
-            cfg.append_history({
+            record = {
                 "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "duration": round(duration, 1),
                 "elapsed": round(time.monotonic() - started, 1),
@@ -354,8 +512,16 @@ class Pipeline(QObject):
                 "assistant_model": conf["assistant_model"] if ask else "",
                 "raw": raw,
                 "text": text,
-            })
-            recorded = True
+            }
+            if retry is not None:
+                record["ts"] = retry.get("ts") or record["ts"]
+            if retry is None:
+                cfg.append_history(record)
+                recorded = True
+            else:
+                # A row deleted during the request stays deleted. The result
+                # still reaches the clipboard and retry_finished below.
+                recorded = cfg.replace_history(retry, record) is not None
             # The words are in the history: the recording is no longer the
             # only copy of them, and a quit has nothing of this run to keep.
             self._current = None
@@ -363,54 +529,99 @@ class Pipeline(QObject):
             with self._effects_lock:
                 if self._quitting.is_set():
                     return
+                if not ask and self._stop.is_set():
+                    # The transcript is already safe in history. A stop that
+                    # arrived while it was written must still prevent paste.
+                    cancelled()
+                    return
                 with _paste_lock:
+                    # Another pipeline may have held this lock while Stop
+                    # arrived. Check at the point effects can actually begin.
+                    if not ask and self._stop.is_set():
+                        cancelled()
+                        return
                     previous = (paste.read_clipboard()
-                                if conf["restore_clipboard"] else None)
+                                if conf["restore_clipboard"] and wants_paste else None)
                     paste.copy(text)
+                    # A deleted retry row cannot hold the result. Only now is
+                    # another copy safe; Stop or a clipboard failure before
+                    # this point must leave the recording available.
+                    recorded = True
 
                     if wants_paste:
-                        self.stage.emit(t("Pasting…"))
+                        stage(t("Pasting…"))
                         paste.press(paste_shortcut)
                         # Only when the clipboard still holds what we copied:
                         # paste.restore looks before it puts anything back.
                         paste.restore(previous, text)
 
-            self.finished.emit(raw, text, warning)
+            finished(raw, text, warning)
 
         except assistant.Cancelled:
-            self.cancelled.emit()
+            cancelled()
         except (api.ApiError, paste.PasteError, assistant.AssistantError) as exc:
             print(f"dikte: {exc}", file=sys.stderr)
-            self.failed.emit(self._failure(str(exc), wav_path, recorded))
+            if retry is not None and not recorded and self._stop.is_set():
+                # Cancelling a retry leaves the already saved failure alone.
+                # A new dictation instead records its failure below, so Stop
+                # cannot discard words that have no history entry yet.
+                cancelled()
+            else:
+                failed(self._failure(str(exc), wav_path, recorded, duration,
+                                     ask, conf, retry))
         except Exception as exc:  # never fail silently
             traceback.print_exc()
-            self.failed.emit(self._failure(
-                t("Unexpected error: {error}", error=exc), wav_path, recorded))
+            failed(self._failure(
+                t("Unexpected error: {error}", error=exc), wav_path, recorded,
+                duration, ask, conf, retry))
         finally:
             if recorded:
                 # After the paste rather than before it: a trim rewrites the
                 # history and locks it down anew, a fraction of a second on
                 # Windows paid on every dictation once the history is full.
-                self._trim()
-            self._discard(wav_path)
+                self._trim(conf["history_limit"])
+            if retry is None or recorded:
+                self._discard(wav_path, conf)
 
-    def _trim(self):
+    def _transcribe(self, call, stage, on_stage=None):
+        """Retry only transient failures, keeping the job's settings and stop."""
+        on_stage = on_stage or self.stage.emit
+        waits = RETRY_WAITS + (None,)
+        for attempt, wait in enumerate(waits):
+            try:
+                return call()
+            except api.ApiError as exc:
+                if wait is None or not exc.retryable:
+                    raise
+                on_stage(t("{error} Retrying in {seconds} s ({attempt}/{total})…",
+                           error=exc, seconds=wait, attempt=attempt + 2,
+                           total=len(waits)))
+                if self._stop.wait(wait):
+                    raise
+                on_stage(stage)
+
+    def _trim(self, limit):
         # Whatever it raises is said and left here: this runs in the run's
         # last step, where raising skipped the recording's cleanup and took
         # the queue down with it.
         try:
-            cfg.trim_history(self.conf["history_limit"])
+            cfg.trim_history(limit)
         except Exception as exc:    # noqa: BLE001
             print(f"dikte: could not trim the history: {exc}", file=sys.stderr)
 
-    def _failure(self, message, wav_path, recorded):
+    def _failure(self, message, wav_path, recorded, duration=0, ask=False,
+                 conf=None, retry=None):
         """The failure, and where the recording went when it is the only
-        copy of what was said: kept whatever the setting says, since the
-        File tab can try again from it, and named so it can be found."""
+        copy of what was said: kept whatever the setting says, with a failed
+        history row when it is a dictation. Stranded temporary recordings are
+        still named for manual recovery even though History cannot retry them.
+        """
         if recorded:
             return message
-        kept = self._keep(wav_path)
+        kept = str(wav_path) if is_kept_recording(wav_path) else self._keep(wav_path)
         if kept:
+            if not ask:
+                self._record_failure(message, kept, duration, conf, retry)
             return message + "\n" + t("The recording is kept: {path}", path=kept)
         if os.path.exists(wav_path):
             # Nowhere it could be moved to: it stays where it lies, named,
@@ -424,8 +635,30 @@ class Pipeline(QObject):
             protected = _protect_last_copy(wav_path)
             self._unmovable = protected
             cfg.add_recovery(protected)
+            if not ask:
+                self._record_failure(message, protected, duration, conf, retry)
             return message + "\n" + t("The recording is at {path}", path=protected)
         return message
+
+    def _record_failure(self, message, audio_path, duration, conf=None, retry=None):
+        conf = conf if conf is not None else self.conf
+        try:
+            target = conf.transcribe_target()
+            model = target.model or target.provider
+        except Exception:  # a broken setting may be why the run failed
+            model = ""
+        record = {"ts": (retry or {}).get("ts") or time.strftime("%Y-%m-%d %H:%M:%S"),
+                  "duration": round(duration, 1), "model": model, "mode": "",
+                  "failed": True, "error": message.splitlines()[0] if message else "",
+                  "audio": audio_path, "raw": "", "text": ""}
+        try:
+            if retry is None:
+                cfg.append_history(record)
+            else:
+                cfg.replace_history(retry, record)
+            self._trim(conf["history_limit"])
+        except Exception as exc:  # recording retention must survive history failure
+            print(f"dikte: could not record the failure: {exc}", file=sys.stderr)
 
     def _keep(self, wav_path):
         """Move the recording in with the kept ones: its new path, or "" when
@@ -433,6 +666,14 @@ class Pipeline(QObject):
         lies, being the only copy of what was said."""
         try:
             cfg.make_private_dir(cfg.RECORDINGS_DIR)
+            with _claim_session():
+                return self._keep_locked(wav_path)
+        except OSError:
+            return ""
+
+    def _keep_locked(self, wav_path):
+        """Claim and fill one name while other processes cannot sweep it."""
+        try:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             with _keep_lock:
                 _sweep_empty_claims()
@@ -509,14 +750,16 @@ class Pipeline(QObject):
         without it - and never left in the temp directory untracked."""
         self._discard(wav_path)
 
-    def _discard(self, wav_path):
+    def _discard(self, wav_path, conf=None):
         if not os.path.exists(wav_path):
             return
         if wav_path == getattr(self, "_unmovable", None):
             # A failure already said where it is; nowhere it could be moved
             # to is no reason to delete the only copy of it.
             return
-        if self.conf["keep_audio"]:
+        if (conf if conf is not None else self.conf)["keep_audio"]:
+            if is_kept_recording(wav_path):
+                return
             if self._keep(wav_path):
                 return
             # Left behind as the only copy of it: renamed under the kept-

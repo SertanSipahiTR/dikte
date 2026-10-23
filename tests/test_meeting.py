@@ -9,6 +9,7 @@ after the transcription and must not pay for it twice.
 import array
 import contextlib
 import getpass
+import os
 import pathlib
 import subprocess
 import sys
@@ -441,6 +442,44 @@ print(base)
         self.assertFalse(cfg.meeting_claim_busy(base))
         self.assertEqual([row["base"] for row in cfg.read_meetings()], [base])
         self.assertTrue(final.exists())
+
+
+class StreamingMeetingChunks(DikteTest):
+    def test_run_hands_the_thread_a_settings_snapshot(self):
+        conf = self.config()
+        worker = meeting.MeetingPipeline(conf)
+        with mock.patch.object(meeting.threading, "Thread") as thread:
+            self.assertTrue(worker.run(meeting.new_entry("test", 1)))
+        frozen = thread.call_args.kwargs["args"][1]
+        conf["language"] = "en"
+        self.assertIsNot(frozen, conf)
+        self.assertNotEqual(frozen["language"], conf["language"])
+
+    def test_only_one_chunk_per_channel_exists_during_transcription(self):
+        source = pathlib.Path(make_wav(self.path("meeting.wav"),
+                             stereo(speech(5), speech(5)), channels=2))
+        workdir = self.path("work")
+        workdir.mkdir()
+        worker = meeting.MeetingPipeline(self.config(skip_silent=False))
+        heard = []
+        peak = [0]
+        def transcribe(_target, path, **_kwargs):
+            with contextlib.closing(wave.open(path, "rb")) as wav:
+                self.assertLessEqual(wav.getnframes(), 2 * wav.getframerate())
+            chunk_dir = os.path.dirname(path)
+            self.assertLessEqual(len([p for p in os.listdir(chunk_dir)
+                                      if p.startswith("chunk-")]), 1)
+            peak[0] = max(peak[0], source.stat().st_size + sum(
+                item.stat().st_size for item in workdir.rglob("*.wav")))
+            heard.append(path)
+            return [(0.2, 0.4, "hello")]
+        with mock.patch.object(ft, "WAV_CHUNK_SECONDS", 2), \
+                mock.patch.object(api, "transcribe_segments", side_effect=transcribe):
+            text = worker._transcribe(str(source), str(workdir))
+        self.assertEqual(len(heard), 8)
+        self.assertIn("hello", text)
+        self.assertEqual(list(workdir.rglob("*.wav")), [])
+        self.assertLess(peak[0], source.stat().st_size * 2.5)
 
 
 class TrimmingBeforeUpload(DikteTest):
@@ -1143,7 +1182,8 @@ class MinutesByTheCleanupProvider(DikteTest):
                 chosen.assert_called_once()
                 args, kwargs = chosen.call_args
                 self.assertIn("hello", args[0])
-                self.assertIs(args[1], self.conf)
+                self.assertIsNot(args[1], self.conf)
+                self.assertEqual(args[1].data, self.conf.data)
                 self.assertEqual(args[2], self.conf.meeting_prompt())
                 self.assertEqual(kwargs["timeout"], 600)
                 self.assertIs(kwargs["aborter"], worker._abort)

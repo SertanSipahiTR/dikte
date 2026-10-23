@@ -295,8 +295,9 @@ def working_dir(conf):
     own = default_dir()
     try:
         cfg.make_private_dir(own)
-    except OSError:
-        return os.path.expanduser("~")
+    except OSError as exc:
+        raise AssistantError(t("Could not prepare the agent directory {path}: {error}",
+                               path=own, error=exc)) from exc
     return own
 
 

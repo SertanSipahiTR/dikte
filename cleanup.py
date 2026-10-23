@@ -254,7 +254,8 @@ def _google(text, conf, system_prompt, timeout, aborter=None):
     return api.cleanup(
         text, conf.google_key(), conf["cleanup_google_model"],
         system_prompt, timeout=timeout, provider="google",
-        service="Google AI Studio", aborter=aborter,
+        service="Google AI Studio", base_url=conf["google_base_url"],
+        aborter=aborter,
     )
 
 
@@ -274,10 +275,11 @@ def _local(text, conf, system_prompt, timeout, aborter=None):
     the only thing being spent is time.
     """
     service = t("Local model")
+    settings = conf.local_llm_settings()
     try:
         # Held for the length of the request, so the idle unload does not
         # take the model away from a block still being cleaned up.
-        with ggml.llm.busy():
+        with ggml.llm.busy(aborter=aborter, settings=settings):
             return api.cleanup(
                 text, "", conf["local_llm_model"], system_prompt,
                 reasoning=conf["local_llm_reasoning"],
@@ -286,7 +288,7 @@ def _local(text, conf, system_prompt, timeout, aborter=None):
                 provider="local-llm", service=service, aborter=aborter,
                 # The ceiling is held below the context the server was
                 # started with; above that the context is what stops it.
-                context=ggml.llm.settings()["context"],
+                context=settings["context"],
             )
     except api.ApiError as exc:
         # A server that died mid-request would otherwise report only that the

@@ -1,6 +1,6 @@
 """The History tab: what was dictated, and how much of it is kept."""
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -8,11 +8,13 @@ from PyQt6.QtWidgets import (
 )
 
 import config as cfg
+import worker
 from i18n import t
 from settings_widgets import Tab
 
 
 class HistoryTab(Tab):
+    retry_requested = pyqtSignal(dict)
 
     def __init__(self, conf):
         super().__init__(conf)
@@ -24,10 +26,14 @@ class HistoryTab(Tab):
         )
         self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.history.customContextMenuRequested.connect(self._history_menu)
+        self.history.itemSelectionChanged.connect(self._update_retry)
         delete_key = QShortcut(QKeySequence.StandardKey.Delete, self.history)
         delete_key.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete_key.activated.connect(self._delete_history)
         layout.addWidget(self.history, 1)
+        self.history_empty = QLabel(t("Your dictations and assistant replies will appear here."))
+        self.history_empty.setWordWrap(True)
+        layout.addWidget(self.history_empty)
 
         self.history_limit = QSpinBox()
         self.history_limit.setRange(0, 10000)
@@ -49,6 +55,10 @@ class HistoryTab(Tab):
 
         copy = QPushButton(t("Copy selected to clipboard"))
         copy.clicked.connect(self._copy_history)
+        self.retry_history = QPushButton(t("Retry"))
+        self.retry_history.setToolTip(t("Retry the saved recording and copy the text to the clipboard."))
+        self.retry_history.setEnabled(False)
+        self.retry_history.clicked.connect(self._retry_history)
         delete = QPushButton(t("Delete selected"))
         delete.clicked.connect(self._delete_history)
         clear = QPushButton(t("Clear history"))
@@ -57,6 +67,7 @@ class HistoryTab(Tab):
         reload_.clicked.connect(self.reload)
         row = QHBoxLayout()
         row.addWidget(copy)
+        row.addWidget(self.retry_history)
         row.addWidget(delete)
         row.addStretch(1)
         row.addWidget(clear)
@@ -73,7 +84,7 @@ class HistoryTab(Tab):
     def reload(self):
         self.history.clear()
         for row in reversed(cfg.read_history(self.conf["history_limit"])):
-            text = (row.get("text") or "").replace("\n", " ")
+            text = ((row.get("error") if row.get("failed") else row.get("text")) or "").replace("\n", " ")
             preview = text[:110] + ("…" if len(text) > 110 else "")
             header = t("{ts}  ({duration} s)",
                        ts=row.get("ts", ""), duration=row.get("duration", 0))
@@ -81,11 +92,28 @@ class HistoryTab(Tab):
                 # The text of an answer says nothing about what was asked, and
                 # out of that context half of them read like non sequiturs.
                 asked = (row.get("question") or row.get("raw") or "").replace("\n", " ")
-                header += t("  ·  asked Claude: {question}",
+                header += t("  ·  asked assistant: {question}",
                             question=asked[:60] + ("…" if len(asked) > 60 else ""))
+            elif row.get("failed"):
+                header += t("  ·  transcription failed")
             item = QListWidgetItem(f"{header}\n{preview}")
             item.setData(Qt.ItemDataRole.UserRole, row)
+            if row.get("failed"):
+                item.setToolTip(row.get("audio") or "")
             self.history.addItem(item)
+        self.history_empty.setVisible(not self.history.count())
+        self._update_retry()
+
+    def _retryable_rows(self):
+        return [row for row in self._selected_rows()
+                if row.get("failed") and worker.is_kept_recording(row.get("audio"))]
+
+    def _update_retry(self):
+        self.retry_history.setEnabled(bool(self._retryable_rows()))
+
+    def _retry_history(self):
+        for row in self._retryable_rows():
+            self.retry_requested.emit(row)
 
     def _selected_rows(self):
         """Selected entries, newest first, the order they are listed in."""
@@ -139,6 +167,8 @@ class HistoryTab(Tab):
             self.history.setCurrentItem(item)
         menu = QMenu(self)
         copy = menu.addAction(t("Copy selected to clipboard"))
+        retry = menu.addAction(t("Retry"))
+        retry.setEnabled(bool(self._retryable_rows()))
         delete = menu.addAction(t("Delete selected"))
         menu.addSeparator()
         clear = menu.addAction(t("Clear history"))
@@ -149,6 +179,8 @@ class HistoryTab(Tab):
         chosen = menu.exec(self.history.viewport().mapToGlobal(pos))
         if chosen is copy:
             self._copy_history()
+        elif chosen is retry:
+            self._retry_history()
         elif chosen is delete:
             self._delete_history()
         elif chosen is clear:

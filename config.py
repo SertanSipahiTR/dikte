@@ -438,6 +438,8 @@ UI_THEMES = ("system", "nord", "dark", "light", "dracula")
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
     "ui_theme": "system",           # UI_THEMES
+    "start_in_tray": False,         # only for --autostart, never a normal launch
+    "audio_cues": False,
     "openai_api_key": "",
     "openai_base_url": "https://api.openai.com/v1",
     "groq_api_key": "",
@@ -450,6 +452,7 @@ DEFAULTS = {
     "transcribe_model": "gpt-4o-transcribe",           # used when provider is openai
     "groq_transcribe_model": "whisper-large-v3-turbo",
     "openrouter_transcribe_model": "openai/gpt-4o-transcribe",
+    "openrouter_file_model": "",
     # Google names its models rather than offering one that transcribes, so
     # this is a chat model asked to write down what it hears. Whichever one is
     # typed in Settings is the one asked.
@@ -476,6 +479,7 @@ DEFAULTS = {
     # Pointed at the suggestion rather than at nothing, so the settings window
     # opens with the Download button already on the right model.
     "local_model": ggml.SUGGESTED_WHISPER,
+    "models_dir": "",               # empty -> the normal model directory
     "local_threads": 0,             # 0 -> whisper.cpp picks
     "local_gpu": True,
     "local_preload": True,          # load the model while Dikte starts, rather
@@ -570,6 +574,7 @@ DEFAULTS = {
     "profiles": [],
     "history_limit": 200,
     "file_timestamps": False,
+    "file_speakers": False,
     "file_cleanup": True,
     "file_cleanup_prompt": "",      # empty -> language-specific default
     "file_last_dir": "",
@@ -673,6 +678,12 @@ class Config:
         self.data = copy.deepcopy(DEFAULTS)
         self.load()
 
+    def snapshot(self):
+        """The settings for one job, detached from later edits and disk I/O."""
+        frozen = object.__new__(Config)
+        frozen.data = copy.deepcopy(self.data)
+        return frozen
+
     def load(self):
         try:
             with open(CONFIG_FILE, encoding="utf-8") as fh:
@@ -703,6 +714,13 @@ class Config:
         # repaint this line does not do to anybody.
         if self.data["ui_theme"] not in UI_THEMES:
             self.data["ui_theme"] = "system"
+        for key in ("start_in_tray", "audio_cues", "file_speakers"):
+            if not isinstance(self.data[key], bool):
+                self.data[key] = DEFAULTS[key]
+        try:
+            ggml.models_dir(self.data["models_dir"])
+        except (ValueError, TypeError, OSError):
+            self.data["models_dir"] = ""
         stored_prompt = self.data["cleanup_prompt"].strip()
         if stored_prompt and _fingerprint(stored_prompt) in LEGACY_PROMPTS:
             self.data["cleanup_prompt"] = ""
@@ -761,6 +779,7 @@ class Config:
         tmp.replace(bak)
 
     def save(self):
+        ggml.models_dir(self["models_dir"])
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         self._back_up_the_previous_file(self.data)
         tmp = CONFIG_FILE.with_suffix(".json.tmp")
@@ -854,7 +873,7 @@ class Config:
         name = self["transcribe_provider"]
         if name == "local":
             return api.Target("local", t("Local whisper"), "", "",
-                              self["local_model"])
+                              self["local_model"], self.local_whisper_settings())
         if name not in TRANSCRIBERS:
             # A config written by a fork, or by a version that dropped one. The
             # shipped default is not in the table, so this names the hosted one
@@ -862,7 +881,9 @@ class Config:
             name = "openai"
         who = TRANSCRIBERS[name]
         return api.Target(name, who.service, self.api_key(who.key),
-                          self[who.url], self[who.model])
+                          self[who.url], self[who.model],
+                          file_model=self["openrouter_file_model"]
+                          if name == "openrouter" else "")
 
     def transcribe_ready(self):
         """Whether speech to text could run right now, without opening Settings."""
@@ -873,30 +894,42 @@ class Config:
     def local_whisper_ready(self):
         return bool(ggml.program_path(ggml.WHISPER, self["local_binary"])
                     and self["local_model"]
-                    and ggml.have_model(ggml.configured_whisper_model(self["local_model"])))
+                    and ggml.have_model(ggml.configured_whisper_model(
+                        self["local_model"], self["models_dir"])))
 
     def local_llm_ready(self):
         return bool(ggml.program_path(ggml.LLAMA, self["local_llm_binary"])
                     and self["local_llm_model"]
-                    and ggml.have_model(ggml.configured_llm_model(self["local_llm_model"])))
+                    and ggml.have_model(ggml.configured_llm_model(
+                        self["local_llm_model"], self["models_dir"])))
 
     def apply_local(self):
         """Hand the local settings to the servers, restarting what they change."""
-        ggml.whisper.configure(
+        ggml.whisper.configure(**self.local_whisper_settings())
+        ggml.llm.configure(**self.local_llm_settings())
+        ggml.whisper.set_idle(self.idle_seconds())
+        ggml.llm.set_idle(self.idle_seconds())
+
+    def local_whisper_settings(self):
+        """The exact whisper backend choices captured with a job's settings."""
+        return dict(
             model=self["local_model"],
             threads=int(self["local_threads"]),
             gpu=bool(self["local_gpu"]),
             binary=self["local_binary"],
+            models_dir=str(ggml.models_dir(self["models_dir"])),
         )
-        ggml.llm.configure(
+
+    def local_llm_settings(self):
+        """The exact llama backend choices captured with a job's settings."""
+        return dict(
             model=self["local_llm_model"],
             threads=int(self["local_llm_threads"]),
             gpu=bool(self["local_llm_gpu"]),
             binary=self["local_llm_binary"],
+            models_dir=str(ggml.models_dir(self["models_dir"])),
             context=int(self["local_llm_context"]),
         )
-        ggml.whisper.set_idle(self.idle_seconds())
-        ggml.llm.set_idle(self.idle_seconds())
 
     def idle_seconds(self):
         """How long a loaded model may sit unused. 0 means it is kept."""
@@ -909,7 +942,7 @@ class Config:
         return self["cleanup_provider"] == "local"
 
     def cleanup_prompt(self, with_timestamps=False, with_speakers=False,
-                       subtitles=False):
+                       subtitles=False, participants=True):
         turkish = i18n.language() == "tr"
         if subtitles:
             prompt = (self["file_cleanup_prompt"].strip()
@@ -917,7 +950,7 @@ class Config:
         else:
             prompt = self["cleanup_prompt"].strip() or default_cleanup_prompt()
         glossary = self["transcribe_prompt"].strip()
-        if with_speakers:
+        if with_speakers and participants:
             glossary = "\n".join(x for x in (glossary, self.participants()) if x)
         if glossary:
             rule = GLOSSARY_RULE_TR if turkish else GLOSSARY_RULE_EN
@@ -1159,6 +1192,32 @@ def trim_history(limit):
 
 def _row_key(row):
     return json.dumps(row, ensure_ascii=False, sort_keys=True)
+
+
+@_locked
+def replace_history(old_row, new_row):
+    """Replace one still-current row without reviving an entry the user deleted.
+
+    Match the content the list displayed, under the same process lock as append
+    and delete. Unrelated rows keep their original bytes, including damaged UTF-8.
+    """
+    try:
+        lines = HISTORY_FILE.read_bytes().splitlines(keepends=True)
+    except FileNotFoundError:
+        return None
+    old_key = _row_key(old_row)
+    for index, line in enumerate(lines):
+        try:
+            row = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if _row_key(row) == old_key:
+            replacement = dict(new_row)
+            lines[index] = (json.dumps(replacement, ensure_ascii=False)
+                            + "\n").encode("utf-8")
+            _write_history(lines)
+            return replacement
+    return None
 
 
 @_locked
@@ -1520,8 +1579,12 @@ def _write_recoveries(known):
     unrecorded in silence."""
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
-        tmp = RECOVERIES_FILE.with_suffix(".json.tmp")
-        tmp.touch()
+        # A unique replacement is important even when another process is
+        # writing a ledger of its own (or a stale .tmp survived a crash).
+        fd, name = tempfile.mkstemp(prefix=".recoveries-", suffix=".tmp",
+                                    dir=DATA_DIR)
+        os.close(fd)
+        tmp = pathlib.Path(name)
         try:
             restrict_to_owner(tmp)
         except OSError as exc:
@@ -1529,19 +1592,22 @@ def _write_recoveries(known):
             # the one thing between a recording and the sweep.
             print(f"dikte: could not lock the recovery ledger down ({exc})",
                   file=sys.stderr)
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(sorted(known), ensure_ascii=False))
-        os.replace(tmp, RECOVERIES_FILE)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(sorted(known), ensure_ascii=False))
+            os.replace(tmp, RECOVERIES_FILE)
+        finally:
+            tmp.unlink(missing_ok=True)
     except OSError as exc:
         print(f"dikte: could not record where a kept recording is ({exc})",
               file=sys.stderr)
 
 
+@_locked
 def add_recovery(path):
     """Record a path the user was told their recording is at."""
     recorded = str(pathlib.Path(path).resolve())
-    with _FILES_LOCK:
-        _write_recoveries(read_recoveries() | {recorded})
+    _write_recoveries(read_recoveries() | {recorded})
 
 
 @_locked

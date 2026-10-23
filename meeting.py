@@ -72,6 +72,11 @@ class MeetingPipeline(QObject):
         self._stop = threading.Event()
         self._abort = api.Aborter()
         self._base = ""
+        self._job_state = threading.local()
+
+    @property
+    def _conf(self):
+        return getattr(self._job_state, "conf", self.conf)
 
     @property
     def busy(self):
@@ -88,7 +93,8 @@ class MeetingPipeline(QObject):
         self._stop.clear()
         self._abort = api.Aborter()      # the last one is spent
         self._base = entry.get("base", "")
-        self._thread = threading.Thread(target=self._work, args=(dict(entry),),
+        self._thread = threading.Thread(target=self._work,
+                                        args=(dict(entry), self.conf.snapshot()),
                                         daemon=True)
         self._thread.start()
         return True
@@ -99,6 +105,13 @@ class MeetingPipeline(QObject):
         # the event is only read once that request has already been answered.
         self._abort.abort()
 
+    def wait(self, timeout=None):
+        """Wait for terminal cleanup before a command-line process exits."""
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+        return not self.busy
+
     def _check(self):
         if self._stop.is_set():
             raise Cancelled
@@ -108,7 +121,8 @@ class MeetingPipeline(QObject):
 
     # ---- the chain -------------------------------------------------------
 
-    def _work(self, entry):
+    def _work(self, entry, conf=None):
+        self._job_state.conf = conf or self.conf.snapshot()
         base = entry["base"]
         doc_path, wav_path = cfg.meeting_paths(base)
         workdir = None
@@ -125,7 +139,7 @@ class MeetingPipeline(QObject):
                 # starts from the document instead of the audio.
                 self._write(doc_path, "", transcript, entry)
                 cfg.update_meeting(base, status="transcribed", error="")
-                if self.conf["meeting_cleanup"]:
+                if self._conf["meeting_cleanup"]:
                     self._check()
                     self._say(t("Cleaning up…"))
                     transcript = self._cleanup(transcript)
@@ -145,9 +159,9 @@ class MeetingPipeline(QObject):
             # meeting model when the cleanup runs there, and anywhere else
             # the model that cleanup choice already made - the same one
             # _minutes dispatched to.
-            writer = (self.conf["meeting_model"]
-                      if cleanup.provider(self.conf) == "openrouter"
-                      else cleanup.model(self.conf))
+            writer = (self._conf["meeting_model"]
+                      if cleanup.provider(self._conf) == "openrouter"
+                      else cleanup.model(self._conf))
             cfg.update_meeting(base, status="done", error="", title=title,
                                model=writer)
             self._discard_audio(wav_path, entry)
@@ -165,6 +179,7 @@ class MeetingPipeline(QObject):
             self._note(base, status="failed", error=str(exc))
             self.failed.emit(base, str(exc))
         finally:
+            del self._job_state.conf
             if workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
 
@@ -190,18 +205,18 @@ class MeetingPipeline(QObject):
         the minutes too, on the model that setting already chose - the same
         one-call bargain the cleanup itself runs on.
         """
-        if cleanup.provider(self.conf) == "openrouter":
+        if cleanup.provider(self._conf) == "openrouter":
             return api.cleanup(
                 transcript,
-                self.conf.openrouter_key(),
-                self.conf["meeting_model"],
-                self.conf.meeting_prompt(),
-                reasoning=self.conf["meeting_reasoning"],
-                base_url=self.conf["openrouter_base_url"],
+                self._conf.openrouter_key(),
+                self._conf["meeting_model"],
+                self._conf.meeting_prompt(),
+                reasoning=self._conf["meeting_reasoning"],
+                base_url=self._conf["openrouter_base_url"],
                 timeout=600,
                 aborter=self._abort,
             )
-        return cleanup.run(transcript, self.conf, self.conf.meeting_prompt(),
+        return cleanup.run(transcript, self._conf, self._conf.meeting_prompt(),
                            timeout=600, aborter=self._abort)
 
     def _stored_transcript(self, doc_path):
@@ -217,8 +232,8 @@ class MeetingPipeline(QObject):
             return ""
 
     def _transcribe(self, wav_path, workdir):
-        conf = self.conf
-        mine, theirs = split_channels(wav_path, workdir)
+        conf = self._conf
+        mine, theirs = split_channels(wav_path, workdir, self._abort)
         # The microphone's copy of the far side through the speakers is
         # dropped from the transcript anyway; this is what stops it being
         # paid for. The echo blocks are held down before the silence
@@ -230,6 +245,8 @@ class MeetingPipeline(QObject):
             mine = gate_echo(mine, theirs,
                              os.path.join(workdir, "mine-gated.wav"),
                              conf["speech_margin_db"], conf["silence_db"])
+            if mine.endswith("mine-gated.wav"):
+                os.unlink(os.path.join(workdir, "mine.wav"))
         target = conf.transcribe_target()
         language = conf["meeting_language"] or conf["language"]
         hint = conf.meeting_hint()
@@ -247,31 +264,39 @@ class MeetingPipeline(QObject):
             # the second channel would otherwise write over the first one's.
             chunk_dir = os.path.join(workdir, speaker)
             os.makedirs(chunk_dir, exist_ok=True)
-            chunks = filetranscribe.split_wav(path, chunk_dir)
+            count = filetranscribe.wav_chunk_count(
+                path, filetranscribe.WAV_CHUNK_SECONDS)
+            chunks = filetranscribe.iter_wav_chunks(
+                path, chunk_dir, filetranscribe.WAV_CHUNK_SECONDS,
+                aborter=self._abort)
             heard = []
             for index, (chunk_path, offset) in enumerate(chunks, start=1):
                 self._check()
                 self._say(t("Transcribing {side}: {index}/{count}…",
-                            side=side, index=index, count=len(chunks)))
+                            side=side, index=index, count=count))
                 # Nobody spoke on this side for these ten minutes: an API call
                 # would cost money to be told so, and can invent a sentence.
-                if self._silent(chunk_path):
-                    continue
-                # Only the parts of it anybody spoke in, and where they came
-                # from, so the answer can be put back on the recording's clock
-                # before anything else uses the times.
-                sent, kept = self._trimmed(chunk_path, chunk_dir, index)
-                heard_here = filetranscribe.restore_times(
-                    api.transcribe_segments(target, sent, language=language,
-                                            prompt=hint, aborter=self._abort),
-                    kept)
-                # The chunks overlap, so what the cut fell in the middle of is
-                # in two of them; stitch keeps the one that heard it whole.
-                heard = filetranscribe.stitch(heard, [
-                    (start + offset, end + offset, text)
-                    for start, end, text in heard_here
-                ])
+                sent = chunk_path
+                try:
+                    if self._silent(chunk_path):
+                        continue
+                    # Restore trimmed times before adding this chunk's offset.
+                    sent, kept = self._trimmed(chunk_path, chunk_dir, index)
+                    heard_here = filetranscribe.restore_times(
+                        api.transcribe_segments(target, sent, language=language,
+                                                prompt=hint, aborter=self._abort),
+                        kept)
+                    heard = filetranscribe.stitch(heard, [
+                        (start + offset, end + offset, text)
+                        for start, end, text in heard_here
+                    ])
+                finally:
+                    if sent != chunk_path:
+                        os.unlink(sent)
+                    if chunk_path != path:
+                        os.unlink(chunk_path)
             segments.extend((start, end, text, speaker) for start, end, text in heard)
+            os.unlink(path)
         if not segments:
             raise api.ApiError(t("Neither side of the recording had any speech in it."))
 
@@ -279,9 +304,9 @@ class MeetingPipeline(QObject):
         return render_turns(merge_turns(segments), *names)
 
     def _silent(self, path):
-        if not self.conf["skip_silent"]:
+        if not self._conf["skip_silent"]:
             return False
-        conf = self.conf
+        conf = self._conf
         stats = vad.analyse(rms_series(path), LEVEL_FRAMES / wav_rate(path),
                             conf["speech_margin_db"])
         return vad.is_silent(stats, conf["silence_db"], conf["speech_margin_db"],
@@ -302,9 +327,9 @@ class MeetingPipeline(QObject):
         the switch is off. A channel of pure silence is left alone too: the
         check above this one is what says so, and it runs first.
         """
-        if not self.conf["skip_silent"]:
+        if not self._conf["skip_silent"]:
             return chunk_path, []
-        conf = self.conf
+        conf = self._conf
         spans = vad.voiced_spans(rms_series(chunk_path),
                                  LEVEL_FRAMES / wav_rate(chunk_path),
                                  conf["speech_margin_db"], conf["silence_db"])
@@ -315,7 +340,7 @@ class MeetingPipeline(QObject):
         return (out, kept) if kept else (chunk_path, [])
 
     def _cleanup(self, transcript):
-        conf = self.conf
+        conf = self._conf
         prompt = conf.cleanup_prompt(with_timestamps=True, with_speakers=True)
         out = []
         blocks = filetranscribe.split_text(transcript, True)
@@ -349,7 +374,7 @@ class MeetingPipeline(QObject):
         return title
 
     def _discard_audio(self, wav_path, entry=None):
-        if self.conf["meeting_keep_audio"] or recording_label(entry or {}):
+        if self._conf["meeting_keep_audio"] or recording_label(entry or {}):
             return
         try:
             wav_path.unlink(missing_ok=True)
@@ -359,7 +384,7 @@ class MeetingPipeline(QObject):
 
 # --- audio ----------------------------------------------------------------
 
-def split_channels(path, workdir):
+def split_channels(path, workdir, aborter=None):
     """Pull the stereo recording apart into (mine, theirs) mono files."""
     with contextlib.closing(wave.open(path, "rb")) as src:
         if src.getnchannels() != 2 or src.getsampwidth() != 2:
@@ -374,6 +399,8 @@ def split_channels(path, workdir):
                 out.setsampwidth(2)
                 out.setframerate(rate)
             while True:
+                if aborter is not None:
+                    aborter.check()
                 frames = src.readframes(rate)  # a second at a time
                 if not frames:
                     break

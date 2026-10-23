@@ -6,7 +6,6 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$(command -v python3 || true)"
-USER_NAME="$(id -un)"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
 AUTOSTART_DIR="$HOME/.config/autostart"
@@ -65,7 +64,7 @@ echo "──────────────────"
 # Handed to Dikte while it can still run, because it is the half that knows
 # whether they went into KDE's kglobalshortcutsrc or GNOME's gsettings.
 if [[ -n "$PY" ]] && python3 -c 'import PyQt6.QtWidgets' 2>/dev/null; then
-  for which in toggle cancel ask meeting; do
+  for which in toggle cancel ask meeting pause; do
     "$PY" "$DIR/dikte.py" shortcut remove "$which" >/dev/null 2>&1 || true
   done
   ok "Global shortcuts unregistered"
@@ -75,37 +74,66 @@ else
   say  "Remove them in your desktop's shortcut settings."
 fi
 
-# 2. The running instance --------------------------------------------------
-# It holds a tray icon and a socket; asking it to quit is tidier than pulling
-# its launchers out from under it.
-if pgrep -u "$USER_NAME" -f 'dikte\.py' >/dev/null 2>&1; then
-  [[ -n "$PY" ]] && "$PY" "$DIR/dikte.py" quit >/dev/null 2>&1 || true
-  sleep 0.5
-  if pgrep -u "$USER_NAME" -f 'dikte\.py' >/dev/null 2>&1; then
-    warn "Dikte is still running; close it from the tray icon"
-  else
-    ok "Stopped the running instance"
-  fi
-fi
+# 2. Running instances -----------------------------------------------------
+# The IPC socket is shared by Dikte checkouts. A generic `pgrep dikte.py`
+# cannot prove which checkout owns it, and sending `quit` could stop upstream.
+# A running window can be closed from its own tray menu after uninstall.
+say "If this checkout is running, close it from its tray menu."
 
 # 3. Launchers -------------------------------------------------------------
-# Only our own symlink goes: a file of the same name that somebody else put
-# there is not ours to delete.
-if [[ -L "$BIN_DIR/dikte" ]]; then
-  remove "$BIN_DIR/dikte"
-elif [[ -e "$BIN_DIR/dikte" ]]; then
-  warn "$BIN_DIR/dikte is not our symlink, leaving it alone"
-else
-  gone "Was not there: $BIN_DIR/dikte"
-fi
-remove "$APP_DIR/dikte.desktop"
-remove "$AUTOSTART_DIR/dikte.desktop"
+# Only a symlink to this checkout belongs to this uninstaller. A foreign or
+# broken symlink to another checkout must survive.
+remove_owned_command() {
+  local path="$BIN_DIR/$1"
+  if [[ -L "$path" && "$(readlink "$path")" == "$DIR/dikte.py" ]]; then
+    remove "$path"
+  elif [[ -e "$path" || -L "$path" ]]; then
+    warn "$path is not our symlink, leaving it alone"
+  else
+    gone "Was not there: $path"
+  fi
+}
+remove_owned_command dikte-sertansipahitr
+remove_owned_command dikte
+owns_desktop() {
+  local file="$1" line
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  grep -Fqx "X-Dikte-Source=$DIR" "$file" && return 0
+  if grep -Fqx "X-Dikte-Owner=io.github.sertansipahitr.dikte" "$file" \
+     && grep -Fqx "X-Dikte-Source=$DIR" "$file"; then
+    return 0
+  fi
+  # Legacy entries had no marker. Only an Exec line naming this checkout is
+  # enough to establish ownership; comments and labels are not.
+  while IFS= read -r line; do
+    if [[ "$line" == Exec=* && "$line" == *"$DIR/dikte.py"* ]]; then
+      return 0
+    fi
+  done < "$file"
+  return 1
+}
+remove_owned_desktop() {
+  if owns_desktop "$1"; then
+    remove "$1"
+  elif [[ -e "$1" || -L "$1" ]]; then
+    warn "Foreign launcher at $1 preserved"
+  else
+    gone "Was not there: $1"
+  fi
+}
+remove_owned_desktop "$APP_DIR/io.github.sertansipahitr.dikte.desktop"
+remove_owned_desktop "$AUTOSTART_DIR/io.github.sertansipahitr.dikte.desktop"
+remove_owned_desktop "$APP_DIR/dikte.desktop"
+remove_owned_desktop "$AUTOSTART_DIR/dikte.desktop"
 # Removing the shortcut takes its desktop file with it, but an install from
 # before this script existed may have left one behind on a desktop that never
 # used them.
-for id in dikte-toggle dikte-cancel dikte-ask dikte-meeting; do
-  if [[ -e "$APP_DIR/$id.desktop" ]]; then
-    remove "$APP_DIR/$id.desktop"
+for id in dikte-toggle dikte-cancel dikte-ask dikte-meeting dikte-pause \
+          io.github.sertansipahitr.dikte-toggle io.github.sertansipahitr.dikte-cancel \
+          io.github.sertansipahitr.dikte-ask io.github.sertansipahitr.dikte-meeting \
+          io.github.sertansipahitr.dikte-pause; do
+  if [[ -e "$APP_DIR/$id.desktop" || -L "$APP_DIR/$id.desktop" ]]; then
+    remove_owned_desktop "$APP_DIR/$id.desktop"
   fi
 done
 

@@ -4,9 +4,10 @@ cleans the transcript up - hosted, or on a model downloaded here."""
 import shutil
 import threading
 
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QGroupBox, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QLabel, QLineEdit,
+    QMessageBox,
     QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -67,12 +68,12 @@ CLEANUP_CLAUDE_MODELS = ["haiku", "sonnet", "opus", "fable"]
 
 
 class ApiTab(Tab):
-    _models_loaded = pyqtSignal(list, str)
-    _google_models_loaded = pyqtSignal(list, str)
-    _zai_models_loaded = pyqtSignal(list, str)
-    _transcribe_models_loaded = pyqtSignal(list, str)
+    _models_loaded = pyqtSignal(list, str, int)
+    _google_models_loaded = pyqtSignal(list, str, int)
+    _zai_models_loaded = pyqtSignal(list, str, int)
+    _transcribe_models_loaded = pyqtSignal(list, str, str, int)
     # Which key was tested, whether it worked, and what to write under it.
-    _test_done = pyqtSignal(str, bool, str)
+    _test_done = pyqtSignal(str, bool, str, int)
     # Who is chosen to clean up - the provider, what the box calls it, and
     # the model on screen for it - for the Meeting tab, whose minutes follow
     # the same choice.
@@ -82,6 +83,7 @@ class ApiTab(Tab):
     # The models agy offers, asked of it at open: the Agent tab's box is
     # filled from the same answer as the cleanup box here.
     agy_models = pyqtSignal(list)
+    _agy_models_failed = pyqtSignal(str)
 
     def __init__(self, conf):
         super().__init__(conf)
@@ -89,14 +91,23 @@ class ApiTab(Tab):
         # provider back and forth never overwrites the other one's.
         self._models = dict.fromkeys(cfg.TRANSCRIBERS, "")
         self._key_fields = {}
+        self._key_rows = {}
         self._testers = {}
         self._shown_provider = ""
+        self._request_number = 0
+        self._operations = {}
+        self._transcribe_context = None
         outer = QVBoxLayout(self)
 
         # Keys first, then the two jobs, because OpenRouter can now do both of
         # them and a key no longer belongs to a single job.
-        keys = QGroupBox(t("Keys"))
-        keys_form = QFormLayout(keys)
+        keys = QGroupBox(t("Provider keys"))
+        keys_form = self.keys_form = QFormLayout(keys)
+        self.show_all_keys = QCheckBox(t("Show all provider keys"))
+        self.show_all_keys.setToolTip(t(
+            "Assistant and Meeting can use a different provider. Show all keys to manage theirs."
+        ))
+        keys_form.addRow("", self.show_all_keys)
         self.openai_key = self._key_row(
             keys_form, "openai", t("sk-… (falls back to OPENAI_API_KEY)"),
             self._test_openai)
@@ -118,6 +129,7 @@ class ApiTab(Tab):
         self.zai_key = self._key_row(
             keys_form, "zai", t("… (falls back to ZAI_API_KEY)"),
             self._test_zai, label="Z.ai")
+        self.show_all_keys.toggled.connect(self._update_key_visibility)
         outer.addWidget(keys)
 
         stt = QGroupBox(t("Speech to text"))
@@ -143,6 +155,13 @@ class ApiTab(Tab):
         self.transcribe_status = QLabel("")
         self.transcribe_status.setWordWrap(True)
         stt_form.addRow(self.transcribe_status)
+
+        self.openrouter_file_model = QLineEdit()
+        self.openrouter_file_model.setPlaceholderText(t("Default audio file model"))
+        self.openrouter_file_model.setToolTip(t(
+            "The OpenRouter model for audio files and meeting transcripts. "
+            "Leave empty to use the default. Short dictations keep the model above."))
+        stt_form.addRow(t("Audio file model"), self.openrouter_file_model)
 
         self.elevenlabs_live = QCheckBox(t("Transcribe while you speak"))
         self.elevenlabs_live.setToolTip(t(
@@ -290,8 +309,32 @@ class ApiTab(Tab):
 
         outer.addWidget(orr)
 
+        self.show_local_options = QCheckBox(t("Show advanced local options"))
+        self.show_local_options.toggled.connect(self._update_local_options)
+        outer.addWidget(self.show_local_options)
+
         local_box = QGroupBox(t("Models on this machine"))
         local_form = QFormLayout(local_box)
+        self.local_models_dir = QLineEdit()
+        self.local_models_dir.setReadOnly(True)
+        self.local_models_dir.setPlaceholderText(str(ggml.models_dir()))
+        self.local_models_dir.setToolTip(t(
+            "The shared folder for whisper and llama models. On Windows, choose "
+            "an ASCII-only path if your user folder contains characters the local "
+            "backend cannot open. Empty uses the default."))
+        self.choose_models_dir = QPushButton(t("Choose…"))
+        self.choose_models_dir.clicked.connect(self._choose_models_dir)
+        self.reset_models_dir = QPushButton(t("Use default"))
+        self.reset_models_dir.clicked.connect(lambda: self._set_models_dir(""))
+        local_form.addRow(t("Model folder"), row(
+            self.local_models_dir, self.choose_models_dir, self.reset_models_dir))
+        folder_note = QLabel(t(
+            "Downloads use the folder shown here. Save applies it to new runs. "
+            "Existing models are not moved; the folder contains whisper and llm subfolders."))
+        folder_note.setWordWrap(True)
+        local_form.addRow(folder_note)
+        for box in (self.local_whisper, self.local_llm):
+            box.changed.connect(self._models_dir_buttons)
         self.local_idle_unload = QCheckBox(t("Unload a model that is sitting unused"))
         self.local_idle_unload.setToolTip(
             t("A loaded model holds its memory whether anything is using it or "
@@ -306,12 +349,14 @@ class ApiTab(Tab):
         local_form.addRow("", self.local_idle_unload)
         local_form.addRow(t("After"), self.local_idle_minutes)
         outer.addWidget(local_box)
+        self.local_idle_box = local_box
         outer.addStretch(1)
 
         self._models_loaded.connect(self._on_models_loaded)
         self._google_models_loaded.connect(self._on_google_models_loaded)
         self._zai_models_loaded.connect(self._on_zai_models_loaded)
         self.agy_models.connect(self._offer_agy_models)
+        self._agy_models_failed.connect(self._on_agy_models_failed)
         # Set once the window is closed: a list arriving after that would
         # report into a tab that is gone, and take the process with it.
         self._gone = threading.Event()
@@ -320,6 +365,11 @@ class ApiTab(Tab):
         self._quiet = set()
         self._transcribe_models_loaded.connect(self._on_transcribe_models_loaded)
         self._test_done.connect(self._on_test_done)
+        for provider, field in self._key_fields.items():
+            field.textChanged.connect(
+                lambda _text, provider=provider: self._key_changed(provider))
+        self._update_key_visibility()
+        self._update_local_options()
 
     def _key_row(self, form, provider, placeholder, tester, label=None):
         """A key field, its Test button and the line the answer lands on.
@@ -336,19 +386,29 @@ class ApiTab(Tab):
         button.clicked.connect(tester)
         answer = QLabel("")
         answer.setWordWrap(True)
-        form.addRow(label or cfg.TRANSCRIBERS[provider].service,
-                    row(field, button))
+        holder = row(field, button)
+        form.addRow(label or cfg.TRANSCRIBERS[provider].service, holder)
         form.addRow("", answer)
         self._key_fields[provider] = field
+        self._key_rows[provider] = holder
         self._testers[provider] = (button, answer)
         return field
 
     def load(self):
+        for kind in tuple(self._operations):
+            self._cancel_operation(kind)
+        self._transcribe_context = None
+        self._quiet.clear()
+        for _, answer in self._testers.values():
+            answer.setText("")
         conf = self.conf
+        self._set_models_dir(conf["models_dir"])
+        self._models_dir_buttons()
         for name, who in cfg.TRANSCRIBERS.items():
             self._key_fields[name].setText(conf[who.key])
             self._models[name] = conf[who.model]
         self._key_fields["zai"].setText(conf["zai_api_key"])
+        self.openrouter_file_model.setText(conf["openrouter_file_model"])
         self._shown_provider = ""
         self.elevenlabs_live.setChecked(bool(conf["elevenlabs_live"]))
         select_data(self.transcribe_provider, conf["transcribe_provider"])
@@ -388,12 +448,14 @@ class ApiTab(Tab):
         if provider in self._models:
             self._models[provider] = self.transcribe_model.currentText().strip()
         entered["transcribe_provider"] = provider
+        entered["openrouter_file_model"] = self.openrouter_file_model.text().strip()
         entered["elevenlabs_live"] = self.elevenlabs_live.isChecked()
         for name, who in cfg.TRANSCRIBERS.items():
             entered[who.key] = self._key_fields[name].text().strip()
             entered[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
         entered["zai_api_key"] = self._key_fields["zai"].text().strip()
         entered["local_model"] = self.local_whisper.selected()
+        entered["models_dir"] = self.local_models_dir.text()
         entered["local_gpu"] = self.local_gpu.isChecked()
         entered["local_preload"] = self.local_preload.isChecked()
         entered["local_threads"] = self.local_threads.value()
@@ -428,11 +490,39 @@ class ApiTab(Tab):
         entered["local_llm_reasoning"] = self.local_llm_reasoning.currentData() or ""
         return entered
 
+    def _models_dir_buttons(self):
+        busy = self.local_whisper.downloading or self.local_llm.downloading
+        self.choose_models_dir.setEnabled(not busy)
+        self.reset_models_dir.setEnabled(not busy and bool(self.local_models_dir.text()))
+
+    def _set_models_dir(self, directory):
+        if self.local_whisper.downloading or self.local_llm.downloading:
+            return False
+        try:
+            chosen = str(ggml.models_dir(directory)) if directory else ""
+        except ValueError as exc:
+            QMessageBox.warning(self, t("Model folder"), str(exc))
+            return False
+        self.local_models_dir.setText(chosen)
+        self.local_whisper.set_models_dir(chosen)
+        self.local_llm.set_models_dir(chosen)
+        self._models_dir_buttons()
+        return True
+
+    def _choose_models_dir(self):
+        chosen = QFileDialog.getExistingDirectory(
+            self, t("Model folder"),
+            self.local_models_dir.text() or str(ggml.models_dir()))
+        if chosen:
+            self._set_models_dir(chosen)
+
     def stop(self):
         """A download running on a thread of its own, told to stop, so the
         part file it was filling is thrown away rather than left there; and
         the model lists still out, told that nobody is listening."""
         self._gone.set()
+        for kind in tuple(self._operations):
+            self._cancel_operation(kind)
         for box in (self.local_whisper, self.local_llm):
             box.cancel_download()
 
@@ -461,6 +551,53 @@ class ApiTab(Tab):
 
         return deliver
 
+    def _begin_operation(self, kind, button, timed_out, timeout_ms=30_000):
+        """Give one worker a token and a deadline for restoring its control."""
+        self._request_number += 1
+        number = self._request_number
+        self._operations[kind] = (number, button)
+        button.setEnabled(False)
+        QTimer.singleShot(timeout_ms,
+                          lambda: self._expire_operation(kind, number, timed_out))
+        return number
+
+    def _expire_operation(self, kind, number, timed_out):
+        if self._finish_operation(kind, number):
+            timed_out()
+            self._update_key_visibility()
+
+    def _finish_operation(self, kind, number):
+        """Ignore workers superseded by a later request or a changed key."""
+        if number is None:  # Direct handler calls used by older UI clients.
+            return True
+        current = self._operations.get(kind)
+        if current is None or current[0] != number:
+            return False
+        self._operations.pop(kind)
+        current[1].setEnabled(True)
+        return True
+
+    def _cancel_operation(self, kind):
+        current = self._operations.pop(kind, None)
+        if current is not None:
+            current[1].setEnabled(True)
+
+    def _key_changed(self, provider):
+        """A response to the old credential must not update a new selection."""
+        if f"test:{provider}" in self._operations:
+            self._cancel_operation(f"test:{provider}")
+            self._testers[provider][1].setText(t("Key changed. Try again."))
+            self._update_key_visibility()
+        if provider == self.transcribe_provider.currentData():
+            if "transcribe" in self._operations:
+                self._cancel_operation("transcribe")
+                self.transcribe_status.setText(t("Key changed. Fetch again."))
+        if provider in ("openrouter", "google", "zai"):
+            if provider in self._operations:
+                self._cancel_operation(provider)
+                if provider == self.cleanup_provider.currentData():
+                    self.models_label.setText(t("Key changed. Fetch again."))
+
     def _say(self, name, text):
         """The line under the cleanup box, for the fetch of whoever is
         chosen; a fetch at open for somebody else fills its box and says
@@ -479,8 +616,28 @@ class ApiTab(Tab):
         self.local_idle_minutes.setSuffix(
             t(" minute") if minutes == 1 else t(" minutes"))
 
+    def _update_key_visibility(self):
+        selected = {self.transcribe_provider.currentData(),
+                    self.cleanup_provider.currentData()}
+        for provider, holder in self._key_rows.items():
+            visible = self.show_all_keys.isChecked() or provider in selected
+            self.keys_form.setRowVisible(holder, visible)
+            answer = self._testers[provider][1]
+            self.keys_form.setRowVisible(answer, visible and bool(answer.text()))
+
+    def _update_local_options(self):
+        advanced = self.show_local_options.isChecked()
+        self.stt_form.setRowVisible(
+            self.local_options,
+            advanced and self.transcribe_provider.currentData() == "local")
+        self.cleanup_form.setRowVisible(
+            self.local_llm_options,
+            advanced and self.cleanup_provider.currentData() == "local")
+        self.local_idle_box.setVisible(advanced)
+
     def _provider_changed(self):
         """Swap the model box over to the newly chosen provider's own model."""
+        self._cancel_operation("transcribe")
         if self._shown_provider in TRANSCRIBE_MODELS:
             self._models[self._shown_provider] = self.transcribe_model.currentText().strip()
         provider = self.transcribe_provider.currentData() or "local"
@@ -488,9 +645,11 @@ class ApiTab(Tab):
         local = provider == "local"
         self.stt_form.setRowVisible(self.transcribe_model_row, not local)
         self.stt_form.setRowVisible(self.transcribe_status, not local)
+        self.stt_form.setRowVisible(self.openrouter_file_model, provider == "openrouter")
         self.stt_form.setRowVisible(self.elevenlabs_live, provider == "elevenlabs")
         self.stt_form.setRowVisible(self.local_whisper, local)
-        self.stt_form.setRowVisible(self.local_options, local)
+        self._update_key_visibility()
+        self._update_local_options()
         if local:
             return
         self.transcribe_model.clear()
@@ -531,9 +690,17 @@ class ApiTab(Tab):
             return
 
         deliver = self._thread_gate(self.agy_models)
+        fail = self._thread_gate(self._agy_models_failed)
 
         def work():
-            found = assistant.agy_models()
+            try:
+                found = assistant.agy_models()
+            except TimeoutError:
+                fail(t("Request timed out."))
+                return
+            except Exception:
+                fail(t("Unexpected error. Please try again."))
+                return
             if found:
                 deliver(found)
 
@@ -542,13 +709,22 @@ class ApiTab(Tab):
     def _offer_agy_models(self, models):
         refill(self.cleanup_agy_model, t("Antigravity's own default"), models)
 
+    def _on_agy_models_failed(self, error):
+        if self.cleanup_provider.currentData() == "agy":
+            self.models_label.setText(t("Could not fetch the list: {error}",
+                                        error=error))
+
     def _load_transcribe_models(self):
         """The model list of whichever provider is selected."""
         provider = self.transcribe_provider.currentData() or "openai"
-        self.refresh_transcribe_models.setEnabled(False)
-        self.transcribe_status.setText(t("Fetching model list…"))
         key, base = self._typed_key(provider)
         service = cfg.TRANSCRIBERS[provider].service
+        number = self._begin_operation(
+            "transcribe", self.refresh_transcribe_models,
+            lambda: self.transcribe_status.setText(t("Could not fetch the list: {error}",
+                                                    error=t("Request timed out."))))
+        self._transcribe_context = (provider, key, base, number)
+        self.transcribe_status.setText(t("Fetching model list…"))
 
         deliver = self._thread_gate(self._transcribe_models_loaded)
 
@@ -556,14 +732,28 @@ class ApiTab(Tab):
             try:
                 models = api.models_for(provider, key, base, service,
                                         transcription=True)
-                deliver(models, "")
+                deliver(models, "", provider, number)
             except api.ApiError as exc:
-                deliver([], str(exc))
+                deliver([], str(exc), provider, number)
+            except TimeoutError:
+                deliver([], t("Request timed out."), provider, number)
+            except Exception:
+                deliver([], t("Unexpected error. Please try again."), provider, number)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_transcribe_models_loaded(self, models, error):
-        self.refresh_transcribe_models.setEnabled(True)
+    def _on_transcribe_models_loaded(self, models, error, provider=None, number=None):
+        if provider is not None:
+            if not self._finish_operation("transcribe", number):
+                return
+            if provider != self.transcribe_provider.currentData():
+                return
+            key, base = self._typed_key(provider)
+            if self._transcribe_context != (provider, key, base, number):
+                self.transcribe_status.setText(t("Key changed. Fetch again."))
+                return
+        else:
+            self.refresh_transcribe_models.setEnabled(True)
         if error:
             self.transcribe_status.setText(t("Could not fetch the list: {error}", error=error))
             return
@@ -574,23 +764,34 @@ class ApiTab(Tab):
         self.transcribe_status.setText(t("{count} models loaded.", count=len(models)))
 
     def _load_models(self):
-        self.refresh_models.setEnabled(False)
+        number = self._begin_operation(
+            "openrouter", self.refresh_models,
+            lambda: self._say("openrouter", t("Could not fetch the list: {error}",
+                                              error=t("Request timed out."))))
         if "openrouter" not in self._quiet:
             self.models_label.setText(t("Fetching model list…"))
         key = self.openrouter_key.text().strip() or self.conf.openrouter_key()
+        base_url = self.conf["openrouter_base_url"]
 
         deliver = self._thread_gate(self._models_loaded)
 
         def work():
             try:
-                deliver(api.openrouter_models(key), "")
+                deliver(api.openrouter_models(key, base_url=base_url), "", number)
             except api.ApiError as exc:
-                deliver([], str(exc))
+                deliver([], str(exc), number)
+            except TimeoutError:
+                deliver([], t("Request timed out."), number)
+            except Exception:
+                deliver([], t("Unexpected error. Please try again."), number)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_models_loaded(self, models, error):
-        self.refresh_models.setEnabled(True)
+    def _on_models_loaded(self, models, error, number=None):
+        if not self._finish_operation("openrouter", number):
+            return
+        if number is None:
+            self.refresh_models.setEnabled(True)
         if error:
             self._say("openrouter", t("Could not fetch the list: {error}", error=error))
             return
@@ -604,23 +805,34 @@ class ApiTab(Tab):
 
     def _load_google_models(self):
         """The gemini list, off the key speech to text already uses."""
-        self.refresh_google_models.setEnabled(False)
+        number = self._begin_operation(
+            "google", self.refresh_google_models,
+            lambda: self._say("google", t("Could not fetch the list: {error}",
+                                          error=t("Request timed out."))))
         if "google" not in self._quiet:
             self.models_label.setText(t("Fetching the model list…"))
         key = self.google_key.text().strip() or self.conf.google_key()
+        base_url = self.conf["google_base_url"]
 
         deliver = self._thread_gate(self._google_models_loaded)
 
         def work():
             try:
-                deliver(api.google_models(key), "")
+                deliver(api.google_models(key, base_url), "", number)
             except api.ApiError as exc:
-                deliver([], str(exc))
+                deliver([], str(exc), number)
+            except TimeoutError:
+                deliver([], t("Request timed out."), number)
+            except Exception:
+                deliver([], t("Unexpected error. Please try again."), number)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_google_models_loaded(self, models, error):
-        self.refresh_google_models.setEnabled(True)
+    def _on_google_models_loaded(self, models, error, number=None):
+        if not self._finish_operation("google", number):
+            return
+        if number is None:
+            self.refresh_google_models.setEnabled(True)
         if error:
             self._say("google", t("Could not fetch the list: {error}", error=error))
             return
@@ -632,23 +844,34 @@ class ApiTab(Tab):
 
     def _load_zai_models(self):
         """The GLM list, off the key a coding plan opens."""
-        self.refresh_zai_models.setEnabled(False)
+        number = self._begin_operation(
+            "zai", self.refresh_zai_models,
+            lambda: self._say("zai", t("Could not fetch the list: {error}",
+                                       error=t("Request timed out."))))
         if "zai" not in self._quiet:
             self.models_label.setText(t("Fetching the model list…"))
         key = self._key_fields["zai"].text().strip() or self.conf.zai_key()
+        base_url = self.conf["zai_base_url"]
 
         deliver = self._thread_gate(self._zai_models_loaded)
 
         def work():
             try:
-                deliver(api.zai_models(key, self.conf["zai_base_url"]), "")
+                deliver(api.zai_models(key, base_url), "", number)
             except api.ApiError as exc:
-                deliver([], str(exc))
+                deliver([], str(exc), number)
+            except TimeoutError:
+                deliver([], t("Request timed out."), number)
+            except Exception:
+                deliver([], t("Unexpected error. Please try again."), number)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_zai_models_loaded(self, models, error):
-        self.refresh_zai_models.setEnabled(True)
+    def _on_zai_models_loaded(self, models, error, number=None):
+        if not self._finish_operation("zai", number):
+            return
+        if number is None:
+            self.refresh_zai_models.setEnabled(True)
         if error:
             self._say("zai", t("Could not fetch the list: {error}", error=error))
             return
@@ -674,7 +897,9 @@ class ApiTab(Tab):
 
     def _test_openrouter(self):
         key, _ = self._typed_key("openrouter")
-        self._test_key("openrouter", lambda: api.openrouter_key_status(key))
+        base_url = self.conf["openrouter_base_url"]
+        self._test_key("openrouter", lambda: api.openrouter_key_status(
+            key, base_url=base_url))
 
     def _test_google(self):
         key, base = self._typed_key("google")
@@ -705,23 +930,35 @@ class ApiTab(Tab):
         instead; either way it is read from a field before the thread starts.
         """
         button, answer = self._testers[provider]
-        button.setEnabled(False)
+        number = self._begin_operation(
+            f"test:{provider}", button,
+            lambda: answer.setText("✗ " + t("Request timed out.")),
+            timeout_ms=70_000 if provider == "elevenlabs" else 30_000)
         answer.setText(t("Trying…"))
+        self._update_key_visibility()
 
         deliver = self._thread_gate(self._test_done)
 
         def work():
             try:
-                deliver(provider, True, ask())
+                deliver(provider, True, ask(), number)
             except api.ApiError as exc:
-                deliver(provider, False, str(exc))
+                deliver(provider, False, str(exc), number)
+            except TimeoutError:
+                deliver(provider, False, t("Request timed out."), number)
+            except Exception:
+                deliver(provider, False, t("Unexpected error. Please try again."),
+                        number)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_test_done(self, provider, ok, message):
+    def _on_test_done(self, provider, ok, message, number=None):
+        if not self._finish_operation(f"test:{provider}", number):
+            return
         button, answer = self._testers[provider]
         button.setEnabled(True)
         answer.setText(("✓ " if ok else "✗ ") + message)
+        self._update_key_visibility()
 
     def show_cleaner(self):
         """Only the rows of whoever is chosen to clean up, and a word on
@@ -746,7 +983,8 @@ class ApiTab(Tab):
         self.cleanup_form.setRowVisible(self.cleanup_reasoning,
                                         provider != "local")
         self.cleanup_form.setRowVisible(self.local_llm, provider == "local")
-        self.cleanup_form.setRowVisible(self.local_llm_options, provider == "local")
+        self._update_key_visibility()
+        self._update_local_options()
         # The Meeting tab follows the same choice: on OpenRouter the minutes
         # run on the meeting model, and anywhere else on the cleanup's own
         # model. It is told who has the job and on what. The model has to

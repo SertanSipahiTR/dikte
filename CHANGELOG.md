@@ -7,7 +7,22 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-10-21
+
+### Added
+- Optional sign-in startup in the tray and optional recording audio cues, both
+  off by default. Opening Dikte normally always shows the home window.
+- Failed dictations retain their recording and can be retried from History.
+  Temporary provider failures retry automatically, with a Stop transcription action.
+- File transcription can label speakers with supported models, use a separate
+  OpenRouter file model and preserve completed chunks when a later chunk fails.
+- A configurable model folder for future downloads and new local-model jobs.
+  Existing model files are not moved automatically.
+
 ### Fixed
+- Windows shortcuts target an installed or built EXE, with no Python fallback.
+- CLI file transcription waits for worker cleanup and reports partial output
+  with a failure exit code; provider model lists are validated before use.
 - Windows meeting recordings retry disconnected audio devices and follow
   changes to the default microphone or speaker. The other channel continues
   recording during recovery, and gaps keep their place on the timeline.

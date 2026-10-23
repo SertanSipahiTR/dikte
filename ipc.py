@@ -11,6 +11,7 @@ shortcut may still send.
 import collections
 import getpass
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -204,6 +205,16 @@ def send(cmd, wait=False, timeout=0, **args):
     only the fact that recording began. `timeout` bounds that wait in seconds;
     0 waits for as long as the job takes.
     """
+    # Validate before a socket is opened or a command is written. Qt takes a
+    # signed 32-bit millisecond timeout; nan, infinity and overflow must not
+    # send a command that the caller can no longer wait on safely.
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("timeout must be a finite nonnegative number") from exc
+    if not math.isfinite(timeout) or not 0 <= timeout <= 2147483.647:
+        raise ValueError("timeout must be a finite nonnegative number within the timer limit")
+    limit = (int(timeout * 1000) if timeout else -1) if wait else CONNECT_MS
     sock = QLocalSocket()
     sock.connectToServer(SERVER_NAME)
     if not sock.waitForConnected(CONNECT_MS):
@@ -221,7 +232,6 @@ def send(cmd, wait=False, timeout=0, **args):
     sock.flush()
     sock.waitForBytesWritten(CONNECT_MS)
 
-    limit = (int(timeout * 1000) if timeout else -1) if wait else CONNECT_MS
     buffer = b""
     while b"\n" not in buffer:
         if not sock.waitForReadyRead(limit):

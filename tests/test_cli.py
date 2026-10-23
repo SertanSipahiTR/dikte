@@ -758,6 +758,19 @@ class Replies(DikteTest):
         self.assertEqual(code, 0)
         self.assertEqual(out.strip(), "Book it for Thursday.")
 
+    def test_invalid_duration_or_timeout_never_reaches_ipc(self):
+        cases = (("record", "--seconds"), ("record", "--timeout"),
+                 ("stop", "--timeout"), ("meeting", "--timeout"))
+        for verb, flag in cases:
+            for value in ("nan", "inf", "-1", "2147483.648"):
+                with self.subTest(verb=verb, flag=flag, value=value), \
+                        mock.patch.object(ipc, "send") as send, \
+                        captured():
+                    with self.assertRaises(SystemExit) as stopped:
+                        cli.build_parser().parse_args([verb, flag, value])
+                    self.assertEqual(stopped.exception.code, 2)
+                    send.assert_not_called()
+
     def test_a_dictation_that_failed(self):
         code, out, err = self.run_verb(["stop", "--wait"],
                                        {"ok": False, "error": "No speech detected"})

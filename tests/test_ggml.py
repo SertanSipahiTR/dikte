@@ -822,7 +822,430 @@ class Servers(Local):
         server = self.server()
         server.serve()
         server.configure(extra=["--wait", "0"])
+        self.assertTrue(self.gone_within(server, 5))
+
+    def test_a_failed_log_restriction_is_retried_before_writing(self):
+        server = self.server()
+        with mock.patch("config.restrict_to_owner",
+                        side_effect=[OSError("ACL denied"), None]) as restrict:
+            with self.assertRaises(ggml.LocalError):
+                server.serve()
+            log = self.path("data", "whisper-server.log")
+            self.assertTrue(log.exists())
+            self.assertFalse(server.running)
+            server.serve()
+        self.assertEqual(restrict.call_count, 2)
+
+    def test_loaded_nonblocking_stop_returns_before_process_termination(self):
+        server = self.server()
+        server.serve()
+        entered, release = threading.Event(), threading.Event()
+        real_kill = server._kill
+
+        def slow_kill(proc, gently=False):
+            entered.set()
+            release.wait(5)
+            return real_kill(proc, gently)
+
+        try:
+            with mock.patch.object(server, "_kill", side_effect=slow_kill):
+                began = time.monotonic()
+                server.stop(wait=False)
+                self.assertLess(time.monotonic() - began, 0.2)
+                self.assertTrue(entered.wait(3))
+        finally:
+            release.set()
+        self.assertTrue(self.gone_within(server, 5))
+
+    def test_pending_async_stop_cannot_hand_out_the_old_process(self):
+        server = self.server()
+        server.serve()
+        old = server._proc
+        release = threading.Event()
+        real_stop = server._stop_expected
+
+        def delayed_stop(serial, force):
+            release.wait(5)
+            return real_stop(serial, force)
+
+        try:
+            with mock.patch.object(server, "_stop_expected", side_effect=delayed_stop):
+                server.stop(wait=False)
+                server.serve()
+                replacement = server._proc
+                self.assertIsNot(replacement, old)
+                self.assertIsNotNone(old.poll())
+        finally:
+            release.set()
+        time.sleep(0.1)
+        self.assertIs(server._proc, replacement)
+        self.assertTrue(server.running)
+
+    def test_ui_stop_during_an_owned_load_waits_until_the_job_finishes(self):
+        server = self.server()
+        with server.busy():
+            server.stop(wait=False)
+            server.serve()
+            proc = server._proc
+            self.assertIsNone(proc.poll())
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNotNone(proc.poll())
+
+    def test_ui_stop_during_a_loaded_owned_request_waits_for_lease(self):
+        server = self.server()
+        with server.busy():
+            server.serve()
+            proc = server._proc
+            server.stop(wait=False)
+            self.assertIsNone(proc.poll())
+        deadline = time.monotonic() + 5
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNotNone(proc.poll())
+
+    def test_queued_prewarm_is_canceled_by_later_ui_stop(self):
+        server = self.server()
+        active, release, waiting = (threading.Event(), threading.Event(),
+                                    threading.Event())
+        outcome = []
+
+        def request():
+            with server.busy():
+                server.serve()
+                active.set()
+                release.wait(5)
+
+        def prewarm():
+            try:
+                outcome.append(server.serve())
+            except ggml.LocalError as exc:
+                outcome.append(exc)
+
+        owner = threading.Thread(target=request)
+        warm = threading.Thread(target=prewarm)
+        owner.start()
+        try:
+            self.assertTrue(active.wait(5))
+            real_lock = server._request_lock
+
+            class GateLock:
+                def __enter__(self):
+                    waiting.set()
+                    real_lock.acquire()
+                    return self
+
+                def __exit__(self, *_):
+                    real_lock.release()
+
+                def acquire(self, **kwargs):
+                    return real_lock.acquire(**kwargs)
+
+                def release(self):
+                    real_lock.release()
+
+            with mock.patch.object(server, "_request_lock", GateLock()):
+                warm.start()
+                self.assertTrue(waiting.wait(5))
+                server.stop(wait=False)
+                release.set()
+                owner.join(10)
+                warm.join(10)
+        finally:
+            release.set()
+            if owner.is_alive():
+                owner.join(10)
+            if warm.is_alive():
+                warm.join(10)
+        self.assertFalse(warm.is_alive())
+        self.assertEqual(len(outcome), 1)
+        self.assertIsInstance(outcome[0], ggml.LocalError)
+        self.assertTrue(self.gone_within(server, 5))
+
+    def test_ui_stop_after_prewarm_gate_cannot_be_cleared_by_launch(self):
+        server = self.server()
+        entered, release = threading.Event(), threading.Event()
+        real_serve = server._serve
+        outcome = []
+
+        def pause_after_gate(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return real_serve(*args, **kwargs)
+
+        def warm():
+            try:
+                outcome.append(server.serve())
+            except ggml.LocalError as exc:
+                outcome.append(exc)
+
+        with mock.patch.object(server, "_serve", side_effect=pause_after_gate):
+            thread = threading.Thread(target=warm)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                server.stop(wait=False)
+            finally:
+                release.set()
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(outcome), 1)
+        self.assertIsInstance(outcome[0], ggml.LocalError)
         self.assertFalse(server.running)
+
+    def test_ui_stop_during_prewarm_launch_stops_loaded_process(self):
+        server = self.server()
+        entered, release = threading.Event(), threading.Event()
+        real_launch = server._launch
+        outcome = []
+
+        def pause_after_process_ready(settings):
+            result = real_launch(settings)
+            entered.set()
+            release.wait(5)
+            return result
+
+        def warm():
+            try:
+                outcome.append(server.serve())
+            except ggml.LocalError as exc:
+                outcome.append(exc)
+
+        with mock.patch.object(server, "_launch", side_effect=pause_after_process_ready):
+            thread = threading.Thread(target=warm)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                server.stop(wait=False)
+            finally:
+                release.set()
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(outcome), 1)
+        self.assertIsInstance(outcome[0], ggml.LocalError)
+        self.assertFalse(server.running)
+
+    def test_ui_stop_after_prewarm_ready_check_still_stops_process(self):
+        server = self.server()
+        entered, release = threading.Event(), threading.Event()
+        real_base_url = server.base_url
+        outcome = []
+
+        def pause_before_return():
+            entered.set()
+            release.wait(5)
+            return real_base_url()
+
+        def warm():
+            outcome.append(server.serve())
+
+        with mock.patch.object(server, "base_url", side_effect=pause_before_return):
+            thread = threading.Thread(target=warm)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                server.stop(wait=False)
+            finally:
+                release.set()
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(outcome), 1)
+        self.assertRegex(outcome[0], r"^http://127\.0\.0\.1:\d+/v1$")
+        self.assertTrue(self.gone_within(server, 5))
+
+    def test_ui_stop_at_owned_launch_boundary_is_not_lost(self):
+        server = self.server()
+        entered, release = threading.Event(), threading.Event()
+        real_stop_now = server._stop_now
+        launched = []
+
+        def pause_before_old_process_is_cleared(*args, **kwargs):
+            if kwargs.get("preserve_if_owned"):
+                entered.set()
+                release.wait(5)
+            return real_stop_now(*args, **kwargs)
+
+        def request():
+            with server.busy():
+                server.serve()
+                launched.append(server._proc)
+
+        with mock.patch.object(server, "_stop_now",
+                               side_effect=pause_before_old_process_is_cleared):
+            thread = threading.Thread(target=request)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                server.stop(wait=False)
+            finally:
+                release.set()
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(launched), 1)
+        deadline = time.monotonic() + 5
+        while launched[0].poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNotNone(launched[0].poll())
+
+    def test_ui_stop_at_owned_replacement_boundary_is_not_lost(self):
+        server = self.server(extra=["--healthy-after", "0"])
+        server.serve()
+        old = server._proc
+        entered, release = threading.Event(), threading.Event()
+        real_stop_now = server._stop_now
+        replacement = []
+
+        def pause_before_replacement(*args, **kwargs):
+            if kwargs.get("preserve_if_owned"):
+                entered.set()
+                release.wait(5)
+            return real_stop_now(*args, **kwargs)
+
+        def request():
+            with server.busy(settings={"extra": ["--healthy-after", "0.1"]}):
+                server.serve()
+                replacement.append(server._proc)
+
+        with mock.patch.object(server, "_stop_now", side_effect=pause_before_replacement):
+            thread = threading.Thread(target=request)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                server.stop(wait=False)
+            finally:
+                release.set()
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(replacement), 1)
+        self.assertIsNot(replacement[0], old)
+        self.assertIsNotNone(old.poll())
+        deadline = time.monotonic() + 5
+        while replacement[0].poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNotNone(replacement[0].poll())
+
+    def test_queued_snapshot_uses_its_model_after_live_settings_change(self):
+        server = self.server(extra=["--healthy-after", "0"])
+        snapshot = {"extra": ["--healthy-after", "0"]}
+        first_ready, release_first = threading.Event(), threading.Event()
+        second_ready = threading.Event()
+        observed = []
+
+        def first():
+            with server.busy(settings=snapshot):
+                server.serve()
+                observed.append(("first", server._proc,
+                                 list(server._proc.args)))
+                first_ready.set()
+                release_first.wait(5)
+
+        def second():
+            with server.busy(settings=snapshot):
+                server.serve()
+                observed.append(("second", server._proc,
+                                 list(server._proc.args)))
+                second_ready.set()
+
+        first_thread = threading.Thread(target=first)
+        second_thread = threading.Thread(target=second)
+        first_thread.start()
+        try:
+            self.assertTrue(first_ready.wait(5))
+            second_thread.start()
+            server.configure(extra=["--healthy-after", "0.4"])
+            self.assertIsNone(observed[0][1].poll(),
+                              "Settings interrupted an owned request")
+            self.assertFalse(second_ready.wait(0.15))
+        finally:
+            release_first.set()
+            first_thread.join(10)
+            second_thread.join(10)
+        self.assertFalse(first_thread.is_alive())
+        self.assertFalse(second_thread.is_alive())
+        self.assertTrue(second_ready.is_set())
+        self.assertIsNot(observed[0][1], observed[1][1])
+        args = observed[1][2]
+        self.assertEqual(args[args.index("--healthy-after") + 1], "0")
+
+    def test_abort_stops_owned_process_before_another_request_starts(self):
+        import api
+
+        server = self.server()
+        active, release, second_entered = (threading.Event(), threading.Event(),
+                                           threading.Event())
+        first_aborter = api.Aborter()
+        first_pid = []
+        first_proc = []
+        second_pid = []
+
+        def first():
+            with server.busy(aborter=first_aborter):
+                server.serve()
+                first_pid.append(server._proc.pid)
+                first_proc.append(server._proc)
+                active.set()
+                release.wait(5)
+
+        def second():
+            with server.busy():
+                server.serve()
+                second_pid.append(server._proc.pid)
+                second_entered.set()
+
+        first_thread = threading.Thread(target=first)
+        second_thread = threading.Thread(target=second)
+        first_thread.start()
+        try:
+            self.assertTrue(active.wait(5))
+            second_thread.start()
+            self.assertFalse(second_entered.wait(0.15))
+            first_aborter.abort()
+            deadline = time.monotonic() + 5
+            while first_proc[0].poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertIsNotNone(first_proc[0].poll())
+            self.assertFalse(second_entered.is_set())
+        finally:
+            release.set()
+            first_thread.join(10)
+            second_thread.join(10)
+        self.assertFalse(first_thread.is_alive())
+        self.assertFalse(second_thread.is_alive())
+        self.assertTrue(second_entered.is_set())
+        self.assertNotEqual(first_pid, second_pid)
+
+    def test_late_cancel_stop_does_not_kill_the_next_lease(self):
+        import api
+
+        server = self.server()
+        aborter = api.Aborter()
+        entered, release = threading.Event(), threading.Event()
+        real_stop = server._stop_expected
+
+        def delayed_stop(serial, force):
+            if force:
+                entered.set()
+                release.wait(5)
+            return real_stop(serial, force)
+
+        try:
+            with mock.patch.object(server, "_stop_expected", side_effect=delayed_stop):
+                with server.busy(aborter=aborter):
+                    server.serve()
+                    old = server._proc
+                    aborter.abort()
+                    self.assertTrue(entered.wait(3))
+                self.assertIsNotNone(old.poll())
+                with server.busy():
+                    server.serve()
+                    replacement = server._proc
+                self.assertIsNone(replacement.poll())
+        finally:
+            release.set()
+        time.sleep(0.1)
+        self.assertIs(server._proc, replacement)
+        self.assertIsNone(replacement.poll())
 
     def test_the_new_settings_are_what_the_next_start_uses(self):
         server = self.server()

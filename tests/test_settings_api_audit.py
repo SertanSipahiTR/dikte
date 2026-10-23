@@ -1,0 +1,197 @@
+"""Provider settings regressions for late and failed background responses."""
+
+import threading
+import time
+import unittest
+from unittest import mock
+
+from PyQt6.QtWidgets import QApplication
+
+import api
+import settings_api
+from settings_widgets import select_data
+from tests.support import DikteTest
+
+
+_app = QApplication.instance() or QApplication([])
+_fetch_transcribe = settings_api.ApiTab._load_transcribe_models
+_fetch_google = settings_api.ApiTab._load_google_models
+_fetch_openrouter = settings_api.ApiTab._load_models
+_fetch_zai = settings_api.ApiTab._load_zai_models
+
+
+def pump_until(predicate, timeout=2):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        _app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class ProviderSettings(DikteTest):
+    def tab(self, **values):
+        tab = settings_api.ApiTab(self.config(**values))
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.stop)
+        tab.load()
+        return tab
+
+    def test_late_openai_models_do_not_fill_groq(self):
+        tab = self.tab(transcribe_provider="openai")
+        release = threading.Event()
+        started = threading.Event()
+
+        def models(provider, *_args, **_kwargs):
+            started.set()
+            release.wait(2)
+            return ["openai-only"]
+
+        with mock.patch.object(api, "models_for", side_effect=models):
+            _fetch_transcribe(tab)
+            self.assertTrue(started.wait(1))
+            select_data(tab.transcribe_provider, "groq")
+            tab.transcribe_model.setCurrentText("whisper-large-v3")
+            release.set()
+            pump_until(lambda: not tab._operations.get("transcribe"))
+            _app.processEvents()
+        self.assertEqual(tab.transcribe_provider.currentData(), "groq")
+        self.assertEqual(tab.transcribe_model.currentText(), "whisper-large-v3")
+        self.assertEqual(tab.transcribe_model.findText("openai-only"), -1)
+        self.assertTrue(tab.refresh_transcribe_models.isEnabled())
+
+    def test_newer_request_wins_even_for_the_same_provider(self):
+        tab = self.tab(transcribe_provider="openai")
+        first_started = threading.Event()
+        release_first = threading.Event()
+        calls = 0
+
+        def models(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                first_started.set()
+                release_first.wait(2)
+                return ["old-model"]
+            return ["new-model"]
+
+        with mock.patch.object(api, "models_for", side_effect=models):
+            _fetch_transcribe(tab)
+            self.assertTrue(first_started.wait(1))
+            _fetch_transcribe(tab)
+            self.assertTrue(pump_until(
+                lambda: tab.transcribe_model.findText("new-model") >= 0))
+            release_first.set()
+            pump_until(lambda: calls == 2)
+            _app.processEvents()
+        self.assertEqual(tab.transcribe_model.findText("old-model"), -1)
+
+    def test_edited_key_invalidates_its_pending_fetch(self):
+        tab = self.tab(transcribe_provider="openai")
+        release = threading.Event()
+        started = threading.Event()
+
+        def models(*_args, **_kwargs):
+            started.set()
+            release.wait(2)
+            return ["from-old-key"]
+
+        with mock.patch.object(api, "models_for", side_effect=models):
+            _fetch_transcribe(tab)
+            self.assertTrue(started.wait(1))
+            tab.openai_key.setText("replacement-key")
+            self.assertTrue(tab.refresh_transcribe_models.isEnabled())
+            release.set()
+            _app.processEvents()
+        self.assertEqual(tab.transcribe_model.findText("from-old-key"), -1)
+        self.assertIn("Key changed", tab.transcribe_status.text())
+
+    def test_unexpected_failure_and_timeout_restore_fetch_button(self):
+        tab = self.tab(transcribe_provider="openai")
+        with mock.patch.object(api, "models_for", side_effect=RuntimeError("bad worker")):
+            _fetch_transcribe(tab)
+            self.assertTrue(pump_until(tab.refresh_transcribe_models.isEnabled))
+        self.assertIn("Unexpected error", tab.transcribe_status.text())
+
+        with mock.patch.object(api, "models_for", side_effect=TimeoutError()):
+            _fetch_transcribe(tab)
+            self.assertTrue(pump_until(tab.refresh_transcribe_models.isEnabled))
+        self.assertIn("timed out", tab.transcribe_status.text())
+
+        with mock.patch.object(api, "models_for", side_effect=lambda *_a, **_k: []):
+            _fetch_transcribe(tab)
+            number = tab._operations["transcribe"][0]
+            tab._expire_operation(
+                "transcribe", number,
+                lambda: tab.transcribe_status.setText("Timed out"))
+            self.assertTrue(tab.refresh_transcribe_models.isEnabled())
+            self.assertEqual(tab.transcribe_status.text(), "Timed out")
+            self.assertTrue(pump_until(lambda: not tab._operations))
+        self.assertEqual(tab.transcribe_status.text(), "Timed out")
+
+    def test_failed_key_test_recovers_and_all_keys_are_discoverable(self):
+        tab = self.tab(transcribe_provider="groq", cleanup_provider="zai")
+        self.assertTrue(tab.keys_form.isRowVisible(tab._key_rows["groq"]))
+        self.assertTrue(tab.keys_form.isRowVisible(tab._key_rows["zai"]))
+        self.assertFalse(tab.keys_form.isRowVisible(tab._key_rows["openai"]))
+        tab.show_all_keys.setChecked(True)
+        self.assertTrue(tab.keys_form.isRowVisible(tab._key_rows["openai"]))
+        tab.show_all_keys.setChecked(False)
+        self.assertFalse(tab.keys_form.isRowVisible(tab._key_rows["openai"]))
+        tab._test_key("groq", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+        button, answer = tab._testers["groq"]
+        self.assertTrue(pump_until(button.isEnabled))
+        self.assertIn("Unexpected error", answer.text())
+        tab._test_key("groq", lambda: (_ for _ in ()).throw(TimeoutError()))
+        self.assertTrue(pump_until(button.isEnabled))
+        self.assertIn("timed out", answer.text())
+
+    def test_hidden_advanced_values_still_round_trip(self):
+        tab = self.tab(local_threads=7, local_idle_minutes=29,
+                       local_llm_preload=True)
+        self.assertFalse(tab.show_local_options.isChecked())
+        self.assertTrue(tab.local_idle_box.isHidden())
+        values = tab.entered()
+        self.assertEqual(values["local_threads"], 7)
+        self.assertEqual(values["local_idle_minutes"], 29)
+        self.assertTrue(values["local_llm_preload"])
+        tab.show_local_options.setChecked(True)
+        self.assertFalse(tab.local_idle_box.isHidden())
+
+    def test_google_model_list_uses_the_configured_endpoint(self):
+        tab = self.tab(google_api_key="typed-key",
+                       google_base_url="http://127.0.0.1:8765/v1")
+        with mock.patch.object(api, "google_models", return_value=["gemini-test"]) as fetch:
+            _fetch_google(tab)
+            self.assertTrue(pump_until(tab.refresh_google_models.isEnabled))
+        fetch.assert_called_once_with("typed-key", "http://127.0.0.1:8765/v1")
+
+    def test_openrouter_list_and_key_test_use_the_configured_endpoint(self):
+        tab = self.tab(openrouter_api_key="sk-custom",
+                       openrouter_base_url="http://127.0.0.1:8766/v1")
+        with mock.patch.object(api, "openrouter_models", return_value=["test/model"]) as fetch:
+            _fetch_openrouter(tab)
+            self.assertTrue(pump_until(tab.refresh_models.isEnabled))
+        fetch.assert_called_once_with(
+            "sk-custom", base_url="http://127.0.0.1:8766/v1")
+
+        with mock.patch.object(api, "openrouter_key_status", return_value="works") as test:
+            tab._test_openrouter()
+            self.assertTrue(pump_until(tab._testers["openrouter"][0].isEnabled))
+        test.assert_called_once_with(
+            "sk-custom", base_url="http://127.0.0.1:8766/v1")
+
+    def test_zai_model_list_uses_the_configured_endpoint(self):
+        tab = self.tab(zai_api_key="zk-custom",
+                       zai_base_url="http://127.0.0.1:8767/v1",
+                       cleanup_provider="zai")
+        with mock.patch.object(api, "zai_models", return_value=["glm-test"]) as fetch:
+            _fetch_zai(tab)
+            self.assertTrue(pump_until(tab.refresh_zai_models.isEnabled))
+        fetch.assert_called_once_with("zk-custom", "http://127.0.0.1:8767/v1")
+        self.assertGreaterEqual(tab.cleanup_zai_model.findText("glm-test"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

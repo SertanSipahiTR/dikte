@@ -5,6 +5,32 @@ with where it came from, why it came, what changed on the way, and the tests
 that hold it here. Written so that a later merge or a later port knows what
 is shared and what has grown apart.
 
+## v2.2 reliability and options adopted on 2026-10-21
+
+- **Source:** upstream v2.2.0 (`18566bb`), compared with the previous v2.0.0
+  baseline (`b6a15fd`): startup and cue options, history retry, transient
+  provider retries, file speakers and partial results, model folder selection,
+  separate OpenRouter file model, and model catalogue validation.
+- **Adapted:** tray startup and cues default to off. Only the installer
+  `--autostart` launch honours the tray option; ordinary launch opens Home.
+  Pending cues are cancelled before meeting capture. Shortcuts only target an
+  installed or built EXE, preserving this fork's installer identity.
+- **Adapted:** saved-recording retries use independent terminal signals so
+  they cannot consume an ordinary dictation's waiting CLI reply. Retried rows
+  are atomically replaced, never resurrected after deletion. Cancellation
+  preserves recoverable audio and is checked again before clipboard access.
+  File CLI failures return completed text with a failure status and join worker
+  cleanup. Meeting participant names are excluded from file speaker prompts.
+- **Adapted:** model directories and file models travel with each job's frozen
+  settings; changing the folder does not move or delete existing models.
+  Strict HTTPS checks, streaming local chunks, shared-server leases and the
+  provider registry remain this fork's implementations.
+- **Held here by:** `test_upstream_integration`, `test_history_retry`,
+  `test_file_features`, `test_model_directory`, `test_general_options`,
+  `test_cues`, `test_install_entrypoints`, and existing provider, worker,
+  packaging and CLI suites. Remote Whisper and additional providers remain
+  a separate research item.
+
 ## meeting microphone warning — record first, warn without blocking
 
 - **Source:** upstream `v2.0.0` (`b6a15fd`), `dikte/app.py:965-990` and
