@@ -17,9 +17,10 @@ import config as cfg
 import home_ui
 import dikte
 import i18n
+import meeting
 import theme
 from i18n import t
-from runstate import M_IDLE
+from runstate import M_IDLE, M_RECORDING, M_WORKING
 from tests.support import DikteTest
 from tests.test_dikte import built
 
@@ -218,6 +219,35 @@ class TheHome(DikteTest):
                 self.assertFalse(window.meeting_acknowledge.isHidden())
                 window.meeting_acknowledge.click()
                 self.assertTrue(window.meeting_warning.isHidden())
+
+    def test_the_next_meeting_starts_here_while_the_last_one_is_written_up(self):
+        """As from the tray: a meeting being written up does not hold the
+        room, so the button records the next one rather than waiting on it
+        (found in review)."""
+        app, window = self.home(self.config(
+            transcribe_provider="groq", groq_api_key="a-key",
+            openrouter_api_key="sk-or-test"))
+        app.meeting_recorder.active = True
+        app.meetings.busy = False
+        app.meetings.run.side_effect = (
+            lambda entry: setattr(app.meetings, "busy", True) or True)
+        self.addCleanup(lambda: meeting.release_base(app.runs.meeting_base))
+        window.show_mode("meeting")
+        window.meeting_button.click()
+        first = app.runs.meeting_base
+        window.meeting_button.click()
+        _, wav_path = cfg.meeting_paths(first)
+        app._on_meeting_recorded(str(wav_path), 1.0)
+        app._on_meeting_recorder_settled(str(wav_path))
+        window.refresh()
+        self.assertEqual(app.runs.meeting_state, M_WORKING)
+        self.assertEqual(window.meeting_status.text(), t("Writing the meeting up…"))
+        self.assertTrue(window.meeting_button.isEnabled())
+        self.assertEqual(window.meeting_button.text(), t("Record a meeting"))
+        window.meeting_button.click()
+        self.assertEqual(app.meeting_recorder.start.call_count, 2)
+        self.assertEqual(app.runs.meeting_state, M_RECORDING)
+        self.assertNotEqual(app.runs.meeting_base, first)
 
     def test_minutes_reload_keeps_the_meeting_being_read(self):
         _, window = self.home()
