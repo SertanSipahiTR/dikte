@@ -8,6 +8,7 @@ never started by it.
 import threading
 import unittest
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest import mock
 
 import outlook
@@ -62,6 +63,101 @@ class Picking(unittest.TestCase):
                              {"subject": "Budget", "participants": "Ada\nBob"})
         with mock.patch.object(outlook, "calendar_items", return_value=[]):
             self.assertIsNone(outlook.current_meeting("", NOW))
+
+
+class FakeRecipients:
+    """Outlook's Recipients, late-bound: counted, and indexed from 1."""
+
+    def __init__(self, names):
+        self._names = names
+        self.Count = len(names)
+
+    def Item(self, n):
+        if not 1 <= n <= self.Count:
+            raise IndexError(n)
+        return SimpleNamespace(Name=self._names[n - 1])
+
+
+class FakeItems:
+    """A calendar's Items: Restrict hands back the entries to walk, with
+    GetFirst/GetNext and None past the last, as late binding does. Dates
+    come as naive datetimes, an empty text as None."""
+
+    def __init__(self, entries):
+        self._entries = entries
+        self.IncludeRecurrences = False
+        self.sorted_by = self.restricted_to = None
+        self._at = 0
+
+    def Sort(self, key):
+        self.sorted_by = key
+
+    def Restrict(self, condition):
+        self.restricted_to = condition
+        return self
+
+    def GetFirst(self):
+        self._at = 0
+        return self.GetNext()
+
+    def GetNext(self):
+        if self._at >= len(self._entries):
+            return None
+        self._at += 1
+        return self._entries[self._at - 1]
+
+
+def entry(subject, start, hours=1, location=None, body=None, all_day=False,
+          names=()):
+    return SimpleNamespace(Subject=subject, Start=start,
+                           End=start + timedelta(hours=hours), AllDayEvent=all_day,
+                           Location=location, Body=body,
+                           Recipients=FakeRecipients(list(names)))
+
+
+class ReadingTheCalendar(unittest.TestCase):
+    """The walk of the calendar, on a fake of what Outlook answers."""
+
+    def client(self, *entries):
+        items = FakeItems(list(entries))
+        client = mock.Mock()
+        app = client.GetActiveObject.return_value
+        app.GetNamespace.return_value.GetDefaultFolder.return_value.Items = items
+        return client, items
+
+    def test_outlook_is_joined_late_bound_so_no_wrapper_is_generated_first(self):
+        """Bound early, comtypes writes Outlook's, Office's and stdole's
+        wrappers on the first lookup - seconds in the packaged application,
+        past the cutoff - so the first meeting would always go unnamed
+        (found in review)."""
+        client, _ = self.client()
+        outlook._read_calendar(client, NOW)
+        client.GetActiveObject.assert_called_once_with("Outlook.Application",
+                                                       dynamic=True)
+
+    def test_the_calendar_comes_out_as_plain_entries(self):
+        start = NOW - timedelta(minutes=5)
+        client, items = self.client(
+            entry("Budget", start, location="Microsoft Teams Meeting",
+                  names=("Ada", "Bob")),
+            entry("Lunch", start, body="https://teams.microsoft.com/l/meetup-join/x"),
+            entry(None, start, all_day=True))
+        found = outlook._read_calendar(client, NOW)
+        self.assertTrue(items.IncludeRecurrences)
+        self.assertEqual(items.sorted_by, "[Start]")
+        self.assertEqual(items.restricted_to,
+                         "[Start] >= '10/22/2026 10:00 AM' AND [Start] < '10/24/2026 10:00 AM'")
+        self.assertEqual(found[0], {"start": start, "end": start + timedelta(hours=1),
+                                    "all_day": False, "teams": True,
+                                    "subject": "Budget", "participants": ["Ada", "Bob"]})
+        self.assertTrue(found[1]["teams"])
+        self.assertEqual((found[2]["subject"], found[2]["all_day"], found[2]["teams"],
+                          found[2]["participants"]), ("", True, False, []))
+        self.assertEqual(len(found), 3)
+
+    def test_a_date_given_as_days_is_read_as_one(self):
+        self.assertEqual(outlook._local(46318.5), datetime(2026, 10, 23, 12, 0))
+        self.assertEqual(outlook._local(NOW), NOW)
 
 
 class Reading(unittest.TestCase):

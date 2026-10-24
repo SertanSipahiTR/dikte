@@ -90,7 +90,10 @@ def calendar_items(now):
 
 def _read_calendar(client, now):
     # Every COM object lives in this frame, which is gone before COM is.
-    app = client.GetActiveObject("Outlook.Application")
+    # Bound late: bound early, comtypes would first write wrappers for
+    # Outlook's, Office's and stdole's type libraries, which in the packaged
+    # application takes longer than the caller waits.
+    app = client.GetActiveObject("Outlook.Application", dynamic=True)
     items = app.GetNamespace("MAPI").GetDefaultFolder(_CALENDAR).Items
     items.IncludeRecurrences = True
     items.Sort("[Start]")
@@ -119,8 +122,9 @@ def _read_calendar(client, now):
 
 
 def _local(value):
-    """A COM date as naive local time. comtypes hands back a datetime or,
-    for a date it cannot convert, the OLE number of days since 1899-12-30."""
+    """A COM date as naive local time. Late-bound, comtypes hands back a
+    datetime; bound early it handed back the OLE number of days since
+    1899-12-30, which is read as well."""
     if isinstance(value, datetime):
         return value.replace(tzinfo=None)
     return datetime(1899, 12, 30) + timedelta(days=value)
