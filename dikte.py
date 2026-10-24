@@ -308,6 +308,9 @@ class Dikte:
         # The recording the card says has started by itself, by its base:
         # the card's cancel is for that one and no other.
         self._card_base = ""
+        # Whether the tray has said this session why Teams' questions are
+        # turned down in "ask" (_on_teams_asked).
+        self._teams_unready_told = False
         self._handoff = Handoff()
         # Whether the built-in listener has been retired for this session.
         # The retire writes nothing, so a reload reads the setting back on
@@ -1303,10 +1306,20 @@ class Dikte:
     def _on_teams_asked(self, kind, title):
         """The question goes on the card only if the meeting could be
         written up: found out after "Record", the refusal would come with
-        the meeting already under way."""
+        the meeting already under way.
+
+        In "ask", the default, why not is said once a session in the tray
+        and every question turned down without a word after that: it
+        reaches users who never set a meeting up, at every meeting they
+        join. "Auto" was turned on by hand, and says why each time."""
         problem = self._meeting_readiness()
         if problem:
-            self._report(problem, self.overlay)
+            if self.conf["teams_meetings"] == "auto":
+                self._report(problem, self.overlay)
+            elif not self._teams_unready_told:
+                self._teams_unready_told = True
+                self.tray.showMessage("Dikte", problem,
+                                      QSystemTrayIcon.MessageIcon.Warning, 12000)
             self.teams.answer(False)
             return
         self.teams_card.ask(kind, title)

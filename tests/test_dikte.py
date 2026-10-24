@@ -767,18 +767,43 @@ class TeamsMeetings(DikteTest):
         return app.meeting_recorder.start.call_args.args[1:3]
 
     def test_a_question_is_not_shown_when_the_meeting_could_not_be_written_up(self):
-        app = self.instance(openrouter_api_key="")
+        # In "auto", which the user turned on, every question says why.
+        app = self.instance(teams_meetings="auto", openrouter_api_key="")
         with mock.patch.object(dikte.Dikte, "_report") as report:
-            self.emit(app.teams, "asked", "meeting", "Weekly")
-        report.assert_called_once()
+            self.emit(app.teams, "asked", "call", "Ayşe")
+            self.emit(app.teams, "asked", "unknown", "")
+        self.assertEqual(report.call_count, 2)
         self.assertIn("OpenRouter", report.call_args.args[0])
         app.teams_card.ask.assert_not_called()
-        app.teams.answer.assert_called_once_with(False)
+        self.assertEqual(app.teams.answer.call_args_list, [mock.call(False)] * 2)
         # One that can be written up is asked about.
         app = self.instance()
         self.emit(app.teams, "asked", "call", "Ayşe")
         app.teams_card.ask.assert_called_once_with("call", "Ayşe")
         app.teams.answer.assert_not_called()
+
+    def test_in_ask_a_meeting_that_could_not_be_written_up_is_said_once_a_session(self):
+        """"Ask" is the default, so it reaches users who never set a
+        meeting up: the first question of the session says why in the tray,
+        and the rest are turned down without a word, the corner left alone
+        (the user's decision on the final review)."""
+        app = self.instance(openrouter_api_key="")
+        app.tray.showMessage.reset_mock()
+        with mock.patch.object(dikte.Dikte, "_report") as report:
+            self.emit(app.teams, "asked", "meeting", "Weekly")
+            app.tray.showMessage.assert_called_once()
+            _, message, icon, _ = app.tray.showMessage.call_args.args
+            self.assertEqual(message, app._meeting_readiness())
+            self.assertIn("OpenRouter", message)
+            self.assertEqual(icon, QSystemTrayIcon.MessageIcon.Warning)
+            app.teams.answer.assert_called_once_with(False)
+            app.tray.showMessage.reset_mock()
+            app.teams.answer.reset_mock()
+            self.emit(app.teams, "asked", "call", "Ayşe")
+            app.tray.showMessage.assert_not_called()
+            app.teams.answer.assert_called_once_with(False)
+        report.assert_not_called()
+        app.teams_card.ask.assert_not_called()
 
     def test_record_on_the_card_answers_the_watcher(self):
         app = self.instance()
