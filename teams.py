@@ -191,7 +191,8 @@ class TeamsTracker:
         if self.fallback:
             out += self._follow_the_microphone(obs.mic_in_use, now)
         elif windows is not None:
-            out += self._follow_the_windows(windows, obs.mic_in_use, now)
+            out += self._follow_the_windows(windows, obs.mic_in_use, now,
+                                            obs.recording_elsewhere)
         if (not obs.mic_in_use and self.recording_hwnd is None
                 and _held(self.mic_free_since, now, FALLBACK_END_GRACE)
                 and not any(_is_meeting(w) for w in windows or ())):
@@ -321,12 +322,17 @@ class TeamsTracker:
 
     def _leave_to_the_other_recording(self, windows):
         """A meeting somebody else is recording is theirs: nothing is asked
-        about it now, nor once their recording stops."""
+        about it now, nor once their recording stops. That meeting is a call
+        on show; a join screen is the next meeting's, which waits, and is
+        asked about once their recording stops - a question about it taken
+        back now included, which nobody answered."""
         for w in windows or ():
-            if _is_meeting(w):
+            if w.in_call:
                 self._record(w.hwnd).declined = True
         if self.fallback:
             self._record(_NO_WINDOW).declined = True
+        if self.question is not None:
+            self._record(self.question).asked = False
         return self._drop_question()
 
     def _follow_the_microphone(self, mic_in_use, now):
@@ -344,13 +350,16 @@ class TeamsTracker:
         self.question = _NO_WINDOW
         return [("ask", "unknown", "")]
 
-    def _follow_the_windows(self, windows, mic_in_use, now):
+    def _follow_the_windows(self, windows, mic_in_use, now, elsewhere):
         out = []
         if self.question is not None and self.question not in self._latest:
             out += self._drop_question()
         if self.recording_hwnd is not None:
             out += self._follow_the_recording(self._latest.get(self.recording_hwnd),
                                               mic_in_use, now)
+        if elsewhere:
+            # A join screen waits for the other recording to stop.
+            return out
         for w in windows:
             if _is_meeting(w):
                 out += self._consider(w)

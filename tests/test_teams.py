@@ -257,6 +257,36 @@ class Tracking(unittest.TestCase):
         self.assertEqual(tracker.observe(obs(PREJOIN, elsewhere=True), 1.0),
                          [("withdraw",)])
 
+    def test_a_join_screen_seen_while_another_meeting_records_waits_for_it_to_stop(self):
+        """Only a call on show is the meeting being recorded by hand. The
+        next meeting's join screen, opened meanwhile, is that meeting's own:
+        once the other recording stops it is asked about, or started on
+        joining, like any other (found in review)."""
+        other = w(hwnd=2, title=CALL_TITLE, in_call=True, muted=False)
+        joined = w(in_call=True, muted=False)
+        after_it = {"ask": ([("ask", "meeting", JOIN_TITLE)], []),
+                    "auto": ([], [("start", "meeting", TITLE, False),
+                                  ("mute", False)])}
+        for mode, (joining, joining_done) in after_it.items():
+            with self.subTest(mode=mode):
+                tracker = teams.TeamsTracker(mode)
+                self.assertEqual(tracker.observe(obs(MAIN, other, elsewhere=True), 0.0), [])
+                self.assertEqual(
+                    tracker.observe(obs(MAIN, other, PREJOIN, elsewhere=True), 1.0), [])
+                self.assertEqual(
+                    tracker.observe(obs(MAIN, other, PREJOIN, elsewhere=True), 1.3), [])
+                # The other meeting left, and its recording stopped by hand.
+                self.assertEqual(tracker.observe(obs(MAIN, PREJOIN), 2.0), joining)
+                self.assertEqual(tracker.observe(obs(MAIN, joined), 4.0), joining_done)
+                self.assertEqual(tracker.observe(obs(MAIN, joined), 30.0), [])
+        # A question it took back is put again: it was never answered.
+        tracker = teams.TeamsTracker("ask")
+        tracker.observe(obs(PREJOIN), 0.0)
+        self.assertEqual(tracker.observe(obs(PREJOIN, elsewhere=True), 1.0),
+                         [("withdraw",)])
+        self.assertEqual(tracker.observe(obs(PREJOIN), 2.0),
+                         [("ask", "meeting", JOIN_TITLE)])
+
     def test_a_recording_stopped_by_hand_is_not_asked_again(self):
         for mode in ("ask", "auto"):
             with self.subTest(mode=mode):
