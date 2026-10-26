@@ -145,8 +145,12 @@ class TheHome(DikteTest):
         self.addCleanup(plumbing[1].close)
         self.addCleanup(plumbing[2].setEnabled, False)
         ended = []
-        _app.aboutToQuit.connect(lambda: ended.append("about"))
-        self.addCleanup(_app.aboutToQuit.disconnect)
+
+        def about():
+            ended.append("about")
+
+        _app.aboutToQuit.connect(about)
+        self.addCleanup(_app.aboutToQuit.disconnect, about)
         stalled = QTimer()
         stalled.setSingleShot(True)
         stalled.timeout.connect(lambda: (ended.append("stalled"), _app.exit()))
@@ -156,6 +160,34 @@ class TheHome(DikteTest):
         stalled.stop()
         window.hide()
         return ended
+
+    def test_a_quit_puts_the_visible_windows_away_before_it_asks_qt_to_quit(self):
+        """Qt gives up closing windows at the first that refuses, so what is
+        shown must already be away when quit() runs. Not left to timing: the
+        order of the calls is what is asserted."""
+        calls = []
+
+        class Window:
+            def __init__(self, name, shown):
+                self.name, self.shown = name, shown
+
+            def isVisible(self):
+                return self.shown
+
+            def close(self):
+                self.shown = False
+                calls.append(("close", self.name))
+
+        class Application:
+            def topLevelWidgets(self):
+                return [Window("home", True), Window("hidden", False),
+                        Window("settings", True)]
+
+            def quit(self):
+                calls.append(("quit",))
+
+        dikte.quit_application(Application())
+        self.assertEqual(calls, [("close", "home"), ("close", "settings"), ("quit",)])
 
     def test_the_tray_quits_on_the_first_ask(self):
         """Qt closes the visible windows before it quits and gives up if one
