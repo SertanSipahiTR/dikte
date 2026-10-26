@@ -990,22 +990,41 @@ def _open_capture_windows(mic_target, system_target):
     except Exception as exc:      # noqa: BLE001 - the library raises its own
         raise OSError(str(exc)) from exc
 
+    def preferred(chosen, default):
+        """The device that was chosen while it is there, Windows' default while not."""
+        try:
+            return chosen()
+        except Exception:         # noqa: BLE001 - the library raises its own
+            return default()
+
+    def microphone_now():
+        return preferred(lambda: card.get_microphone(mic_id), card.default_microphone)
+
+    def system_now():
+        return preferred(
+            lambda: card.get_microphone(system_id, include_loopback=True),
+            lambda: card.get_microphone(default_output(), include_loopback=True))
+
     def open_microphone():
-        device = (card.get_microphone(mic_id) if mic_target
-                  else card.default_microphone())
+        device = microphone_now() if mic_target else card.default_microphone()
         return device.recorder(samplerate=RATE, channels=1,
                                blocksize=CHUNK_FRAMES), identity(device)
 
     def open_system():
-        device = card.get_microphone(system_id if system_target else default_output(),
-                                     include_loopback=True)
+        device = (system_now() if system_target else
+                  card.get_microphone(default_output(), include_loopback=True))
         return device.recorder(samplerate=RATE, channels=1,
                                blocksize=CHUNK_FRAMES), identity(device)
 
+    # A chosen device is a preference, not a requirement: the channel reopens
+    # on the default when the chosen one goes, and back on it when it returns,
+    # as it does for a default that changes.
     return _LoopbackCapture(
         None, None, factories=(open_microphone, open_system),
-        device_checks=(None if mic_target else lambda: identity(card.default_microphone()),
-                       None if system_target else default_output))
+        device_checks=((lambda: identity(microphone_now())) if mic_target
+                       else (lambda: identity(card.default_microphone())),
+                       (lambda: identity(system_now())) if system_target
+                       else default_output))
 
 
 def _to_s16(block):

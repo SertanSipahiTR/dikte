@@ -2194,7 +2194,87 @@ class RecoveringLoopback(DikteTest):
             options = capture.call_args.kwargs
             self.assertEqual(options["factories"][0]()[1], "selected-mic")
             self.assertEqual(options["factories"][1]()[1], "selected-speaker")
-            self.assertEqual(options["device_checks"], (None, None))
+            self.assertEqual(options["device_checks"][0](), "selected-mic")
+            self.assertEqual(options["device_checks"][1](), "selected-speaker")
+
+    def chosen_devices(self):
+        """A soundcard whose chosen microphone and speaker can be unplugged."""
+        def device(device_id):
+            made = mock.Mock()
+            made.id = device_id
+            made.name = "same friendly name"
+            return made
+        present = {"chosen-mic", "chosen-speaker"}
+        card = mock.Mock()
+        card.default_microphone.side_effect = lambda: device("default-mic")
+        card.default_speaker.side_effect = lambda: device("default-speaker")
+
+        def get_microphone(target, include_loopback=False):
+            if target not in present and target not in ("default-speaker",):
+                raise IndexError(f"no device with id {target}")
+            return device(target)
+
+        card.get_microphone.side_effect = get_microphone
+        patches = (mock.patch.object(audio, "_meeting_libraries", return_value=card),
+                   mock.patch.object(audio, "_wasapi_name", side_effect=lambda x: x),
+                   mock.patch.object(audio, "_LoopbackCapture"))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return card, present
+
+    def test_a_chosen_device_that_goes_is_stood_in_for_by_the_default(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        self.assertEqual(options["factories"][0]()[1], "chosen-mic")
+        self.assertEqual(options["factories"][1]()[1], "chosen-speaker")
+        present.clear()
+        self.assertEqual(options["device_checks"][0](), "default-mic")
+        self.assertEqual(options["device_checks"][1](), "default-speaker")
+        self.assertEqual(options["factories"][0]()[1], "default-mic")
+        self.assertEqual(options["factories"][1]()[1], "default-speaker")
+
+    def test_a_chosen_device_that_comes_back_is_returned_to(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        self.assertEqual(options["device_checks"][0](), "default-mic")
+        present.update({"chosen-mic", "chosen-speaker"})
+        self.assertEqual(options["device_checks"][0](), "chosen-mic")
+        self.assertEqual(options["device_checks"][1](), "chosen-speaker")
+        self.assertEqual(options["factories"][0]()[1], "chosen-mic")
+
+    def test_with_neither_the_chosen_device_nor_a_default_the_open_fails(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        card.default_microphone.side_effect = OSError("no default microphone")
+        with self.assertRaises(OSError):
+            options["factories"][0]()
+        with self.assertRaises(OSError):
+            options["device_checks"][0]()
+
+    def test_a_meeting_stays_recording_through_its_chosen_device_leaving(self):
+        """The whole channel, not the factories: the stand-in opens, the gap
+        is marked, and the recording goes on rather than failing."""
+        chosen_here = [True]
+        microphone = mock.Mock(side_effect=lambda: (
+            self.Stream(0.5), "chosen" if chosen_here[0] else "default"))
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")),
+                           (lambda: "chosen" if chosen_here[0] else "default", None))
+        self.until(lambda: microphone.call_count == 1)
+        chosen_here[0] = False
+        self.until(lambda: microphone.call_count == 2 and
+                   cap.capture_issues[0]["end"] is not None)
+        chosen_here[0] = True
+        self.until(lambda: microphone.call_count == 3 and
+                   cap.capture_issues[-1]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(len(cap.capture_issues), 2)
+        self.assertEqual(cap.poll(), 0)
 
 
 class MeetingToWav(DikteTest):
