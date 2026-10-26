@@ -106,7 +106,8 @@ class TeamsCard(QWidget):
 
     def ask(self, kind, title):
         """Ask whether to record. `kind` is "meeting", "call" or "unknown"
-        (Teams could not be read, so there is no name to show). Replaces a
+        (Teams could not be read, so there is no name to show); `title` is
+        the meeting's name, empty when Teams has not named it. Replaces a
         question that is already up."""
         self._hide_timer.stop()
         if kind == "unknown":
@@ -116,7 +117,7 @@ class TeamsCard(QWidget):
         else:
             self._heading.setText(
                 t("Teams call") if kind == "call" else t("Teams meeting"))
-            self._body.setText(f"{title}\n" + t(
+            self._body.setText((f"{title}\n" if title else "") + t(
                 "Record it for the minutes? Let the participants know you "
                 "are recording."))
         self._record.setText(t("Record"))

@@ -1387,7 +1387,7 @@ class Dikte:
         self._on_teams_mute(request.mute)
         if not request.asked:
             self._card_base = request.base
-            self.teams_card.recording(request.title)
+            self.teams_card.recording(teams.meeting_name(request.title, False))
 
     def _on_card_cancel(self):
         """The card's "Cancel the recording": only ever the recording it

@@ -101,6 +101,16 @@ def _is_meeting(window):
     return window.prejoin or window.in_call
 
 
+def meeting_name(title, prejoin):
+    """The meeting's name in a window's title, for the card: Teams' title
+    is "<name> | Microsoft Teams", and a join screen's puts a label before
+    the name ("Meeting join | <name> | ..."), in the language Teams speaks.
+    The name may hold " | " itself. A title of one part, a window Teams has
+    not named yet, has no name."""
+    parts = title.split(" | ")[:-1]
+    return " | ".join(parts[1:] if prejoin else parts)
+
+
 def _held(since, now, seconds):
     """Whether something true since `since` has been true for `seconds`."""
     return since is not None and now - since >= seconds
@@ -112,8 +122,9 @@ class TeamsTracker:
     `observe` and `answer` return the actions to take, in order, as tuples
     whose first item names them:
 
-        ("ask", kind, title)           put the question on the card; kind is
-                                       "meeting", "call" or "unknown"
+        ("ask", kind, name)            put the question on the card; kind is
+                                       "meeting", "call" or "unknown", and
+                                       name the meeting's (meeting_name)
         ("withdraw",)                  take back a question nobody answered
         ("start", kind, title, asked)  start recording; asked is True when
                                        the user said "Record"
@@ -122,7 +133,7 @@ class TeamsTracker:
         ("stop",)                      stop the recording this started
         ("limited",)                   only the microphone can be gone by;
                                        said once in the tracker's life
-        ("busy", title)                a second meeting is not recorded
+        ("busy", name)                 a second meeting is not recorded
                                        because one already is; once a window
 
     A window whose join screen was seen is a meeting and follows the mode;
@@ -390,7 +401,7 @@ class TeamsTracker:
             if rec.busy_told:
                 return []
             rec.busy_told = True
-            return [("busy", w.title)]
+            return [("busy", meeting_name(w.title, w.prejoin))]
         kind = self._kind(w.hwnd)
         if self.question == w.hwnd:
             if self.answered and w.in_call:
@@ -405,7 +416,7 @@ class TeamsTracker:
             return []
         rec.asked = True
         self.question = w.hwnd
-        return [("ask", kind, w.title)]
+        return [("ask", kind, meeting_name(w.title, w.prejoin))]
 
     def _start(self, kind, title, hwnd, muted, asked):
         out = self._drop_question()

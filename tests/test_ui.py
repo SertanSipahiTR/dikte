@@ -1160,6 +1160,15 @@ class TeamsCardTest(DikteTest):
         self.assertTrue(any("Weekly sync" in text for text in labels))
         self.assertEqual(buttons, ["Record", "Not this time"])
 
+    def test_a_meeting_without_a_name_asks_only_the_question(self):
+        widget = self.card()
+        widget.ask("meeting", "")
+        body = next(text for text in self.texts(widget)[0] if "Record it" in text)
+        self.assertEqual(body, t("Record it for the minutes? Let the "
+                                 "participants know you are recording."))
+        widget.recording("")
+        self.assertFalse(widget._body.isVisibleTo(widget))
+
     def test_a_call_is_headed_as_a_call(self):
         widget = self.card()
         widget.ask("call", "Ayse")

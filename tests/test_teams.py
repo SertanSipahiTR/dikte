@@ -26,6 +26,7 @@ TITLE = "Weekly sync | Microsoft Teams"
 JOIN_TITLE = "Meeting join | Weekly sync | Microsoft Teams"
 CALL_TITLE = "Echo | Microsoft Teams"
 OTHER_JOIN_TITLE = "Meeting join | Budget | Microsoft Teams"
+NAME = "Weekly sync"   # what the card shows of TITLE and JOIN_TITLE
 
 
 def w(hwnd=1, title=TITLE, prejoin=False, in_call=False, muted=None):
@@ -79,7 +80,7 @@ class Tracking(unittest.TestCase):
     def test_the_prejoin_screen_asks_once(self):
         tracker = teams.TeamsTracker("ask")
         self.assertEqual(tracker.observe(obs(PREJOIN), 0.0),
-                         [("ask", "meeting", JOIN_TITLE)])
+                         [("ask", "meeting", NAME)])
         self.assertEqual(tracker.observe(obs(PREJOIN), 0.3), [])
         self.assertEqual(tracker.observe(obs(PREJOIN), 0.6), [])
         self.assertTrue(tracker.wants_uia)
@@ -118,7 +119,7 @@ class Tracking(unittest.TestCase):
         self.assertEqual(
             tracker.observe(obs(MAIN, mic=False), 10.0 + FALLBACK_END_GRACE), [])
         self.assertEqual(tracker.observe(obs(PREJOIN), 30.0),
-                         [("ask", "meeting", JOIN_TITLE)])
+                         [("ask", "meeting", NAME)])
 
     def test_auto_starts_a_meeting_on_join_without_asking(self):
         tracker = teams.TeamsTracker("auto")
@@ -133,7 +134,7 @@ class Tracking(unittest.TestCase):
             with self.subTest(mode=mode):
                 tracker = teams.TeamsTracker(mode)
                 self.assertEqual(tracker.observe(obs(call), 0.0),
-                                 [("ask", "call", CALL_TITLE)])
+                                 [("ask", "call", "Echo")])
                 self.assertEqual(tracker.observe(obs(call), 0.3), [])
                 self.assertEqual(tracker.answer(True, 2.0),
                                  [("start", "call", CALL_TITLE, True),
@@ -231,7 +232,7 @@ class Tracking(unittest.TestCase):
             with self.subTest(mode=mode):
                 tracker = self.recording(mode)
                 self.assertEqual(tracker.observe(obs(IN_MEETING, other), 11.0),
-                                 [("busy", OTHER_JOIN_TITLE)])
+                                 [("busy", "Budget")])
                 self.assertEqual(tracker.observe(obs(IN_MEETING, other), 11.3), [])
                 self.assertEqual(
                     tracker.observe(obs(IN_MEETING, other_joined), 12.0), [])
@@ -265,7 +266,7 @@ class Tracking(unittest.TestCase):
         joining, like any other (found in review)."""
         other = w(hwnd=2, title=CALL_TITLE, in_call=True, muted=False)
         joined = w(in_call=True, muted=False)
-        after_it = {"ask": ([("ask", "meeting", JOIN_TITLE)], []),
+        after_it = {"ask": ([("ask", "meeting", NAME)], []),
                     "auto": ([], [("start", "meeting", TITLE, False),
                                   ("mute", False)])}
         for mode, (joining, joining_done) in after_it.items():
@@ -286,7 +287,7 @@ class Tracking(unittest.TestCase):
         self.assertEqual(tracker.observe(obs(PREJOIN, elsewhere=True), 1.0),
                          [("withdraw",)])
         self.assertEqual(tracker.observe(obs(PREJOIN), 2.0),
-                         [("ask", "meeting", JOIN_TITLE)])
+                         [("ask", "meeting", NAME)])
 
     def test_a_recording_stopped_by_hand_is_not_asked_again(self):
         for mode in ("ask", "auto"):
@@ -345,7 +346,7 @@ class Tracking(unittest.TestCase):
         # The next meeting is read again rather than taken to be another
         # one Teams' window says nothing about.
         self.assertEqual(tracker.observe(obs(PREJOIN), 60.0),
-                         [("ask", "meeting", JOIN_TITLE)])
+                         [("ask", "meeting", NAME)])
 
     def test_a_question_nobody_answered_is_withdrawn_when_the_meeting_is_gone(self):
         tracker = teams.TeamsTracker("ask")
@@ -371,7 +372,7 @@ class Tracking(unittest.TestCase):
         """Teams' Rejoin takes the microphone back before the meeting is
         over, and the answer given was for the part that ended. Both modes
         treat the rejoin as the new meeting it is (found in review)."""
-        rejoined = {"ask": [("ask", "meeting", TITLE)],
+        rejoined = {"ask": [("ask", "meeting", NAME)],
                     "auto": [("start", "meeting", TITLE, False), ("mute", False)]}
         for mode, expected in rejoined.items():
             with self.subTest(mode=mode):
@@ -397,7 +398,7 @@ class Tracking(unittest.TestCase):
                 joining = tracker.observe(obs(MAIN, PREJOIN), 30.0)
                 joined = tracker.observe(obs(MAIN, IN_MEETING), 40.0)
                 if mode == "ask":
-                    self.assertEqual(joining, [("ask", "meeting", JOIN_TITLE)])
+                    self.assertEqual(joining, [("ask", "meeting", NAME)])
                     self.assertEqual(joined, [])
                 else:
                     self.assertEqual(joining, [])
@@ -473,7 +474,7 @@ class Tracking(unittest.TestCase):
                 tracker.observe(obs(MAIN), FALLBACK_AFTER)
                 tracker.answer(False, 21.0)
                 self.assertEqual(tracker.observe(obs(MAIN, call), 25.0),
-                                 [("ask", "call", CALL_TITLE)])
+                                 [("ask", "call", "Echo")])
         # Nor when the windows could not be read at first, but were read
         # again, with no call in them, before the call opened.
         tracker = teams.TeamsTracker("ask")
@@ -482,7 +483,7 @@ class Tracking(unittest.TestCase):
         tracker.answer(False, 21.0)
         self.assertEqual(tracker.observe(obs(MAIN), 22.0), [])
         self.assertEqual(tracker.observe(obs(MAIN, call), 25.0),
-                         [("ask", "call", CALL_TITLE)])
+                         [("ask", "call", "Echo")])
 
     def test_a_question_the_fallback_took_down_is_asked_again_by_name(self):
         tracker = teams.TeamsTracker("ask")
@@ -491,7 +492,30 @@ class Tracking(unittest.TestCase):
         self.assertEqual(tracker.observe(obs(uia=False), 1.0 + FALLBACK_AFTER),
                          [("withdraw",), ("limited",), ("ask", "unknown", "")])
         self.assertEqual(tracker.observe(obs(IN_MEETING), 22.0),
-                         [("withdraw",), ("ask", "meeting", TITLE)])
+                         [("withdraw",), ("ask", "meeting", NAME)])
+
+
+class NamingTheMeeting(unittest.TestCase):
+    """The card shows the meeting's name, not Teams' window title."""
+
+    def test_an_in_call_title_loses_only_the_product(self):
+        self.assertEqual(teams.meeting_name(TITLE, prejoin=False), NAME)
+
+    def test_a_join_title_loses_its_label_too(self):
+        self.assertEqual(teams.meeting_name(JOIN_TITLE, prejoin=True), NAME)
+        # Whatever language the label is in.
+        self.assertEqual(teams.meeting_name(
+            "Toplantıya katıl | Bütçe | Microsoft Teams", prejoin=True), "Bütçe")
+
+    def test_a_name_with_a_bar_in_it_is_kept_whole(self):
+        self.assertEqual(teams.meeting_name("Q3 | plans | Microsoft Teams", False),
+                         "Q3 | plans")
+        self.assertEqual(teams.meeting_name(
+            "Meeting join | Q3 | plans | Microsoft Teams", True), "Q3 | plans")
+
+    def test_a_window_teams_has_not_named_yet_has_no_name(self):
+        self.assertEqual(teams.meeting_name("Microsoft Teams", False), "")
+        self.assertEqual(teams.meeting_name("Meeting join | Microsoft Teams", True), "")
 
 
 class ReadingTheButtons(unittest.TestCase):
@@ -769,7 +793,7 @@ class Watching(unittest.TestCase):
         self.poll(watcher)
         self.poll(watcher)
         self.poll(watcher)
-        self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE),
+        self.assertEqual(heard, [("asked", "meeting", NAME),
                                  ("start_requested", "meeting", TITLE, True),
                                  ("mute_changed", False),
                                  ("mute_changed", True),
@@ -831,7 +855,7 @@ class Watching(unittest.TestCase):
                     watcher._observe(*held.pop(0))
                 self.assertEqual(soon, [True])
                 self.assertEqual(teams.read_windows.call_count, 2)
-                self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE)])
+                self.assertEqual(heard, [("asked", "meeting", NAME)])
                 # Handled: the question on the card wants the windows read still.
                 self.assertTrue(watcher._wants_uia)
 
@@ -840,7 +864,7 @@ class Watching(unittest.TestCase):
         self.poll(watcher)
         watcher.set_mode("off")
         self.assertEqual(watcher.mode, "off")
-        self.assertEqual(heard, [("asked", "meeting", JOIN_TITLE), ("withdrawn",)])
+        self.assertEqual(heard, [("asked", "meeting", NAME), ("withdrawn",)])
         watcher, heard = self.watcher("auto", reads=[(True, (PREJOIN,)), (True, (IN_MEETING,))])
         self.poll(watcher)
         self.poll(watcher)

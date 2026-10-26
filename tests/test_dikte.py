@@ -914,8 +914,11 @@ class TeamsMeetings(DikteTest):
 
     def test_auto_start_shows_the_recording_card(self):
         app = self.instance(teams_meetings="auto")
-        self.teams_start(app, title="Weekly", asked=False)
+        self.teams_start(app, title="Weekly | Microsoft Teams", asked=False)
+        # The card says the meeting's name; the calendar is asked with the
+        # title as Teams wrote it.
         app.teams_card.recording.assert_called_once_with("Weekly")
+        self.assertEqual(self.calendar.call_args.args[0], "Weekly | Microsoft Teams")
         # Said "Record" to, the card has already closed itself.
         app = self.instance()
         self.teams_start(app, title="Weekly", asked=True)
