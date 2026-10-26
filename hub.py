@@ -34,7 +34,7 @@ HF_FILES = "https://huggingface.co"
 # else that talks to a website (ggml imports it, api imports ggml), so anybody
 # who wants to say which Dikte this is - a flag, a user agent - can do so
 # without a cycle.
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 USER_AGENT = f"dikte/{VERSION}"
 
 CACHE_DIR = paths.CACHE_DIR

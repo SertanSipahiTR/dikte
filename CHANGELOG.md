@@ -7,12 +7,27 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.7.0] — 2026-10-26
+
 ### Added
 - Teams meetings on Windows: Dikte notices a Microsoft Teams meeting in the
   Teams desktop app, asks in a small card whether to record it, and stops
   when the meeting ends. The meeting is named from the Outlook calendar when
   classic Outlook is already running. The Windows build now carries the
   UI Automation wrapper this needs.
+- Moments you are muted in Teams stay out of the recording, and a calendar
+  entry names the meeting only when the Teams window names it too, so a
+  meeting started on the spot is not given the name of one in your calendar.
+
+### Fixed
+- A headset that leaves in the middle of a meeting no longer stops the
+  recording: the Windows default device stands in until it is back, and the
+  gap is marked in the minutes.
+- One Quit from the tray, or `dikte quit`, ends Dikte while its home window
+  is open; the first one used to be ignored.
+- A side of a meeting that held sounds but no words, such as a device's tone
+  or a chat chime, no longer fails the minutes as an empty transcript.
+- An audio device that is gone is said in words rather than by its id.
 
 ## [1.6.0] — 2026-10-21
 
