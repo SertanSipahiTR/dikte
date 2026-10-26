@@ -579,9 +579,18 @@ def off_the_main_thread(read):
     none - so read there, it would be left in the multithreaded one, and
     soundcard, imported on it by a later test, would fail to load."""
     answer = []
-    thread = threading.Thread(target=lambda: answer.append(read()))
+
+    def run():
+        try:
+            answer.append(read())
+        except BaseException as exc:      # noqa: BLE001 - handed to the caller
+            answer.append(exc)
+
+    thread = threading.Thread(target=run)
     thread.start()
     thread.join()
+    if isinstance(answer[0], BaseException):
+        raise answer[0]
     return answer[0]
 
 
