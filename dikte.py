@@ -1438,7 +1438,8 @@ class Dikte:
         self.tray.showMessage(
             "Dikte",
             t("A meeting is already being recorded, so {title} is not.",
-              title=title),
+              title=title) if title else
+            t("A meeting is already being recorded, so this one is not."),
             QSystemTrayIcon.MessageIcon.Information, 8000)
 
     def _teams_switched_off(self):

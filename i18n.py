@@ -1216,4 +1216,6 @@ TR = {
         "mute durumu bilinmiyor.",
     "A meeting is already being recorded, so {title} is not.":
         "Zaten bir toplantı kaydediliyor, bu yüzden {title} kaydedilmiyor.",
+    "A meeting is already being recorded, so this one is not.":
+        "Zaten bir toplantı kaydediliyor, bu yüzden bu kaydedilmiyor.",
 }

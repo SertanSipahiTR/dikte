@@ -1110,6 +1110,13 @@ class TeamsMeetings(DikteTest):
         self.emit(app.teams, "withdrawn")
         app.teams_card.withdraw.assert_called_once_with()
 
+    def test_a_busy_note_for_a_window_without_a_name_has_no_gap_in_it(self):
+        app = self.instance()
+        self.emit(app.teams, "busy", "")
+        self.assertEqual(app.tray.showMessage.call_args.args[1],
+                         t("A meeting is already being recorded, so this one "
+                           "is not."))
+
     def test_status_says_how_teams_is_watched(self):
         app = self.instance(teams_meetings="auto")
         self.assertEqual(app.status()["teams"], "auto")
