@@ -130,12 +130,16 @@ class TheHome(DikteTest):
 
     def quit_asked(self, ask):
         """Whether the loop ended by itself, and ran what hangs on aboutToQuit
-        once, when `ask` was made with the home window shown."""
+        once, when `ask` was made with the home window shown. Offscreen Qt
+        ends the loop even on a bare quit(), so what pins the fix is that
+        the ask went through quit_application, and the call-order test."""
         self.enterContext(mock.patch.object(dikte.signal, "set_wakeup_fd"))
         self.enterContext(mock.patch.object(dikte.signal, "signal"))
         self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
         conf = self.config(transcribe_provider="groq", groq_api_key="a-key")
-        app = dikte.Dikte(_app, conf, dikte.build_parts(conf))
+        through = self.enterContext(mock.patch.object(
+            dikte, "quit_application", wraps=dikte.quit_application))
+        app = built(conf)
         app.home = window = home_ui.HomeWindow(app)
         window.show()
         # Qt only closes a window the platform shows; the loop is run until it does.
@@ -159,6 +163,7 @@ class TheHome(DikteTest):
         _app.exec()
         stalled.stop()
         window.hide()
+        self.assertEqual(through.call_count, 1, "not through quit_application")
         return ended
 
     def test_a_quit_puts_the_visible_windows_away_before_it_asks_qt_to_quit(self):
