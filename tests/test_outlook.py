@@ -63,6 +63,22 @@ class Picking(unittest.TestCase):
         self.assertIsNone(outlook.pick_meeting([blank, other], "Budget - Teams", NOW))
         self.assertIs(outlook.pick_meeting([blank, other], "Standup - Teams", NOW), other)
 
+    def test_a_subject_that_is_only_whitespace_names_nothing(self):
+        self.assertIsNone(outlook.pick_meeting([item(" ")], "Ada | Microsoft Teams", NOW))
+
+    def test_a_subject_found_only_in_the_product_name_names_nothing(self):
+        self.assertIsNone(outlook.pick_meeting([item("Teams")], "Ada | Microsoft Teams", NOW))
+        self.assertIsNone(outlook.pick_meeting([item("Microsoft")], "Ada | Microsoft Teams", NOW))
+
+    def test_spaces_in_the_subject_or_the_title_do_not_hide_the_meeting(self):
+        for subject in ("Budget  review", " Budget review", "Budget review "):
+            mine = item(subject)
+            self.assertIs(outlook.pick_meeting(
+                [mine], "Budget review | Microsoft Teams", NOW), mine, subject)
+        mine = item("Budget review")
+        self.assertIs(outlook.pick_meeting(
+            [mine], "Budget   review | Microsoft Teams", NOW), mine)
+
     def test_a_non_teams_meeting_is_not_it(self):
         self.assertIsNone(outlook.pick_meeting([item(teams=False)], "Weekly", NOW))
 

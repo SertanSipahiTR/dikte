@@ -105,9 +105,12 @@ def meeting_name(title, prejoin):
     """The meeting's name in a window's title, for the card: Teams' title
     is "<name> | Microsoft Teams", and a join screen's puts a label before
     the name ("Meeting join | <name> | ..."), in the language Teams speaks.
-    The name may hold " | " itself. A title of one part, a window Teams has
-    not named yet, has no name."""
-    parts = title.split(" | ")[:-1]
+    The name may hold " | " itself. A title of one part is the bare product,
+    a window Teams has not named yet, and has no name; any other is the name."""
+    parts = title.split(" | ")
+    if len(parts) == 1:
+        return "" if title.strip() == "Microsoft Teams" else title
+    parts = parts[:-1]
     return " | ".join(parts[1:] if prejoin else parts)
 
 

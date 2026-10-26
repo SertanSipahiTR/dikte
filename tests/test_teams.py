@@ -513,6 +513,10 @@ class NamingTheMeeting(unittest.TestCase):
         self.assertEqual(teams.meeting_name(
             "Meeting join | Q3 | plans | Microsoft Teams", True), "Q3 | plans")
 
+    def test_a_title_of_one_part_that_is_not_the_product_is_the_name(self):
+        self.assertEqual(teams.meeting_name("Budget review", False), "Budget review")
+        self.assertEqual(teams.meeting_name("Budget review", True), "Budget review")
+
     def test_a_window_teams_has_not_named_yet_has_no_name(self):
         self.assertEqual(teams.meeting_name("Microsoft Teams", False), "")
         self.assertEqual(teams.meeting_name("Meeting join | Microsoft Teams", True), "")

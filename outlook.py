@@ -33,18 +33,21 @@ def pick_meeting(items, window_title, now):
 
     An entry is on from EARLY before its start until its end, is not an
     all-day one, and is a Teams meeting. Of those, the window's title decides:
-    the one whose subject it contains. Where no entry or several match, none
-    is chosen. A lone entry on now is not proof: an ad hoc meeting, or a call
-    during a calendar meeting, would take its name and its people, and a
-    wrong name is worse than none.
+    the one whose subject the meeting's name in it contains (not the product
+    suffix, so "Teams" names nothing), spaces and case aside. Where no entry
+    or several match, none is chosen. A lone entry on now is not proof: an ad
+    hoc meeting, or a call during a calendar meeting, would take its name and
+    its people, and a wrong name is worse than none.
     """
     candidates = [i for i in items
                   if i["teams"] and not i["all_day"]
                   and i["start"] - EARLY <= now <= i["end"]]
-    title = window_title.casefold()
-    # An empty subject is in every title, and names nothing.
+    import teams
+    squeeze = lambda text: " ".join(text.split()).casefold()
+    name = squeeze(teams.meeting_name(window_title, False))
+    # An empty subject is in every name, and names nothing.
     named = [i for i in candidates
-             if i["subject"] and i["subject"].casefold() in title]
+             if squeeze(i["subject"]) and squeeze(i["subject"]) in name]
     return named[0] if len(named) == 1 else None
 
 
