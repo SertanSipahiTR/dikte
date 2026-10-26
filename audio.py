@@ -986,15 +986,36 @@ def _open_capture_windows(mic_target, system_target):
         device_id = getattr(device, "id", None)
         return device_id if isinstance(device_id, str) and device_id else device.name
 
-    def default_output():
-        speaker = card.default_speaker()
+    def unplugged(lookup, listing):
+        """lookup(), or the words for it when the machine lists no device at all.
+
+        With nothing of the kind left, soundcard's default lookup raises a bare
+        COM code ('Error 0x80070490'), not the IndexError a lookup by id does.
+        """
+        try:
+            return lookup()
+        except Exception as exc:  # noqa: BLE001 - the library raises its own
+            try:
+                none_listed = not listing()
+            except Exception:     # noqa: BLE001
+                none_listed = False
+            if none_listed:
+                raise OSError(t("the device is no longer connected")) from exc
+            raise
+
+    def default_microphone():
+        return unplugged(card.default_microphone, card.all_microphones)
+
+    def default_output(start=False):
+        speaker = (card.default_speaker() if start else
+                   unplugged(card.default_speaker, card.all_speakers))
         if speaker is None:
             raise OSError(t("Could not work out which speaker output to record. "
                             "Pick one in Settings → Meeting."))
         return identity(speaker)
 
     try:
-        loopback = card.get_microphone(system_target or default_output(),
+        loopback = card.get_microphone(system_target or default_output(start=True),
                                       include_loopback=True)
         microphone = (card.get_microphone(_wasapi_name(mic_target))
                       if mic_target else card.default_microphone())
@@ -1009,16 +1030,31 @@ def _open_capture_windows(mic_target, system_target):
         except Exception:         # noqa: BLE001 - the library raises its own
             return default()
 
+    def listed(device_id, devices):
+        """Whether the machine lists the device. Ids only: a lookup by id reads
+        the name of every endpoint, and this runs every second."""
+        return any(getattr(device, "id", None) == device_id for device in devices())
+
     def microphone_now():
-        return preferred(lambda: card.get_microphone(mic_id), card.default_microphone)
+        return preferred(lambda: card.get_microphone(mic_id), default_microphone)
 
     def system_now():
         return preferred(
             lambda: card.get_microphone(system_id, include_loopback=True),
             lambda: card.get_microphone(default_output(), include_loopback=True))
 
+    def microphone_check():
+        if listed(mic_id, card.all_microphones):
+            return mic_id
+        return identity(default_microphone())
+
+    def system_check():
+        if listed(system_id, lambda: card.all_microphones(include_loopback=True)):
+            return system_id
+        return default_output()
+
     def open_microphone():
-        device = microphone_now() if mic_target else card.default_microphone()
+        device = microphone_now() if mic_target else default_microphone()
         return device.recorder(samplerate=RATE, channels=1,
                                blocksize=CHUNK_FRAMES), identity(device)
 
@@ -1036,10 +1072,9 @@ def _open_capture_windows(mic_target, system_target):
     return _LoopbackCapture(
         None, None, factories=(open_microphone, open_system),
         chosen=(bool(mic_target), bool(system_target)),
-        device_checks=((lambda: identity(microphone_now())) if mic_target
-                       else (lambda: identity(card.default_microphone())),
-                       (lambda: identity(system_now())) if system_target
-                       else default_output))
+        device_checks=((microphone_check) if mic_target
+                       else (lambda: identity(default_microphone())),
+                       system_check if system_target else default_output))
 
 
 def _to_s16(block):

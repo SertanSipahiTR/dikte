@@ -2219,6 +2219,8 @@ class RecoveringLoopback(DikteTest):
         card.default_microphone.return_value = mic
         card.default_speaker.return_value = speaker
         card.get_microphone.side_effect = lambda target, **kw: device(target)
+        card.all_microphones.side_effect = lambda **kw: [
+            device("selected-mic"), device("selected-speaker")]
         with mock.patch.object(audio, "_meeting_libraries", return_value=card), \
                 mock.patch.object(audio, "_wasapi_name", side_effect=lambda x: x), \
                 mock.patch.object(audio, "_LoopbackCapture") as capture:
@@ -2256,6 +2258,13 @@ class RecoveringLoopback(DikteTest):
             return device(target)
 
         card.get_microphone.side_effect = get_microphone
+
+        def listing(include_loopback=False):
+            return [device(d) for d in sorted(present)
+                    if include_loopback or d == "chosen-mic"]
+
+        card.all_microphones.side_effect = listing
+        card.all_speakers.side_effect = lambda: [device("default-speaker")]
         patches = (mock.patch.object(audio, "_meeting_libraries", return_value=card),
                    mock.patch.object(audio, "_wasapi_name", side_effect=lambda x: x),
                    mock.patch.object(audio, "_LoopbackCapture"))
@@ -2297,6 +2306,52 @@ class RecoveringLoopback(DikteTest):
             options["factories"][0]()
         with self.assertRaises(OSError):
             options["device_checks"][0]()
+
+    def test_the_presence_check_never_reads_a_device_name(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+
+        def unreadable(device_id):
+            made = mock.Mock()
+            made.id = device_id
+            type(made).name = mock.PropertyMock(side_effect=OSError("name unreadable"))
+            return made
+
+        card.all_microphones.side_effect = lambda include_loopback=False: [
+            unreadable("chosen-mic"), unreadable("chosen-speaker"),
+            unreadable("somebody-else")]
+        card.get_microphone.side_effect = AssertionError("a lookup by id reads every name")
+        self.assertEqual(options["device_checks"][0](), "chosen-mic")
+        self.assertEqual(options["device_checks"][1](), "chosen-speaker")
+
+    def test_with_no_device_left_at_all_the_lookup_says_so_in_words(self):
+        """soundcard raises a bare COM code, not IndexError, when the machine
+        has no endpoint of the kind: that is the "gone" case the words are for."""
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        card.default_microphone.side_effect = RuntimeError("Error 0x80070490")
+        card.default_speaker.side_effect = RuntimeError("Error 0x80070490")
+        card.all_microphones.side_effect = lambda **kw: []
+        card.all_speakers.side_effect = lambda: []
+        gone = t("the device is no longer connected")
+        for call in (options["factories"][0], options["device_checks"][0],
+                     options["factories"][1], options["device_checks"][1]):
+            with self.assertRaises(OSError) as raised:
+                call()
+            self.assertEqual(str(raised.exception), gone)
+
+    def test_a_default_lookup_failing_with_devices_listed_keeps_its_own_text(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        card.default_microphone.side_effect = RuntimeError("Error 0x88890004")
+        card.all_microphones.side_effect = lambda **kw: [mock.Mock(id="other")]
+        with self.assertRaises(RuntimeError):
+            options["factories"][0]()
 
     def test_a_meeting_stays_recording_through_its_chosen_device_leaving(self):
         """The whole channel, not the factories: the stand-in opens, the gap
