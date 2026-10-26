@@ -24,6 +24,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication
 
 import audio
+from i18n import t
 from tests.support import (
     DikteTest,
     FakeCompleted,
@@ -2168,6 +2169,31 @@ class RecoveringLoopback(DikteTest):
         self.finish(cap)
         self.assertEqual(system.call_count, 1)
         self.assertIn("default audio device changed", cap.capture_issues[0]["reason"])
+
+    def test_a_reopen_that_finds_the_device_gone_says_so_in_words(self):
+        attempts = []
+
+        def microphone():
+            attempts.append(1)
+            raise IndexError("no device with id {0.0.1.00000000}.{1b56dee2}")
+
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")))
+        self.until(lambda: cap.poll() == 1)
+        self.assertEqual(cap.error, t("{channel} could not reconnect: {error}",
+                                      channel=t("Microphone"),
+                                      error=t("the device is no longer connected")))
+        self.assertEqual(cap.capture_issues[0]["reason"],
+                         t("the device is no longer connected"))
+        self.assertGreater(len(attempts), 1)
+
+    def test_another_reopen_failure_keeps_its_own_text(self):
+        def microphone():
+            raise OSError("the endpoint is busy")
+
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")))
+        self.until(lambda: cap.poll() == 1)
+        self.assertIn("the endpoint is busy", cap.error)
+        self.assertNotIn(t("the device is no longer connected"), cap.error)
 
     def test_windows_factories_keep_explicit_ids_and_follow_defaults(self):
         def device(device_id):

@@ -722,7 +722,12 @@ class _LoopbackCapture:
         attempts = 0
         while not self._stop.is_set():
             try:
-                stream, device_id = self._factories[index]()
+                try:
+                    stream, device_id = self._factories[index]()
+                except IndexError as exc:
+                    # What soundcard raises for an id it finds no device
+                    # with, in its own English and with the endpoint's id.
+                    raise OSError(t("the device is no longer connected")) from exc
                 if self._stop.is_set():
                     # Enter/exit on the owning thread also releases a recorder
                     # created just as Stop was pressed.
