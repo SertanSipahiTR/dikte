@@ -482,7 +482,7 @@ class _LoopbackCapture:
     """
 
     def __init__(self, mic_stream, system_stream, *, factories=None,
-                 device_checks=None):
+                 device_checks=None, chosen=(False, False)):
         self._buffers = [bytearray(), bytearray()]
         self._out = bytearray()
         self._lock = threading.Lock()
@@ -495,6 +495,10 @@ class _LoopbackCapture:
         self.stdout = _CaptureReader(self)
         self._factories = factories
         self._device_checks = device_checks or (None, None)
+        # Per channel: whether its device was picked by the user, so that a
+        # changed check means that device left or came back rather than that
+        # Windows' default moved.
+        self._chosen = chosen
         self._started = time.monotonic()
         self._last_data = [self._started, self._started]
         self._last_return = [self._started, self._started]
@@ -718,11 +722,34 @@ class _LoopbackCapture:
                 with self._arrived:
                     self._arrived.notify_all()
 
+    def _device_changed(self, index):
+        """Name a gap by what happened to the device, not by the code it died of.
+
+        A stand-in or a return is routine, and what the stream failed with
+        (a bare 'Error 0x100000001' from Stop) says nothing to whoever reads
+        the minutes.
+        """
+        with self._arrived:
+            issue = self._open_issues[index]
+            if issue is not None:
+                issue["reason"] = (
+                    t("The chosen audio device left or came back.")
+                    if self._chosen[index] else t("The default audio device changed."))
+
     def _drain_recovering(self, index):
         attempts = 0
+        opened = None
         while not self._stop.is_set():
             try:
-                stream, device_id = self._factories[index]()
+                try:
+                    stream, device_id = self._factories[index]()
+                except IndexError as exc:
+                    # What soundcard raises for an id it finds no device
+                    # with, in its own English and with the endpoint's id.
+                    raise OSError(t("the device is no longer connected")) from exc
+                if opened is not None and device_id != opened:
+                    self._device_changed(index)
+                opened = device_id
                 if self._stop.is_set():
                     # Enter/exit on the owning thread also releases a recorder
                     # created just as Stop was pressed.
@@ -745,6 +772,9 @@ class _LoopbackCapture:
                         if check is not None and now - last_check >= CAPTURE_DEVICE_CHECK_SECONDS:
                             last_check = now
                             if check() != device_id:
+                                if self._chosen[index]:
+                                    raise OSError(t("The chosen audio device left "
+                                                    "or came back."))
                                 raise OSError(t("The default audio device changed."))
                         if len(block):
                             data = _to_s16(block)
@@ -974,15 +1004,36 @@ def _open_capture_windows(mic_target, system_target):
         device_id = getattr(device, "id", None)
         return device_id if isinstance(device_id, str) and device_id else device.name
 
-    def default_output():
-        speaker = card.default_speaker()
+    def unplugged(lookup, listing):
+        """lookup(), or the words for it when the machine lists no device at all.
+
+        With nothing of the kind left, soundcard's default lookup raises a bare
+        COM code ('Error 0x80070490'), not the IndexError a lookup by id does.
+        """
+        try:
+            return lookup()
+        except Exception as exc:  # noqa: BLE001 - the library raises its own
+            try:
+                none_listed = not listing()
+            except Exception:     # noqa: BLE001
+                none_listed = False
+            if none_listed:
+                raise OSError(t("the device is no longer connected")) from exc
+            raise
+
+    def default_microphone():
+        return unplugged(card.default_microphone, card.all_microphones)
+
+    def default_output(start=False):
+        speaker = (card.default_speaker() if start else
+                   unplugged(card.default_speaker, card.all_speakers))
         if speaker is None:
             raise OSError(t("Could not work out which speaker output to record. "
                             "Pick one in Settings → Meeting."))
         return identity(speaker)
 
     try:
-        loopback = card.get_microphone(system_target or default_output(),
+        loopback = card.get_microphone(system_target or default_output(start=True),
                                       include_loopback=True)
         microphone = (card.get_microphone(_wasapi_name(mic_target))
                       if mic_target else card.default_microphone())
@@ -990,22 +1041,58 @@ def _open_capture_windows(mic_target, system_target):
     except Exception as exc:      # noqa: BLE001 - the library raises its own
         raise OSError(str(exc)) from exc
 
+    def preferred(chosen, default):
+        """The device that was chosen while it is there, Windows' default while not."""
+        try:
+            return chosen()
+        except Exception:         # noqa: BLE001 - the library raises its own
+            return default()
+
+    def listed(device_id, devices):
+        """Whether the machine lists the device. Ids only: a lookup by id reads
+        the name of every endpoint, and this runs every second."""
+        return any(getattr(device, "id", None) == device_id for device in devices())
+
+    def microphone_now():
+        return preferred(lambda: card.get_microphone(mic_id), default_microphone)
+
+    def system_now():
+        return preferred(
+            lambda: card.get_microphone(system_id, include_loopback=True),
+            lambda: card.get_microphone(default_output(), include_loopback=True))
+
+    def microphone_check():
+        if listed(mic_id, card.all_microphones):
+            return mic_id
+        return identity(default_microphone())
+
+    def system_check():
+        if listed(system_id, lambda: card.all_microphones(include_loopback=True)):
+            return system_id
+        return default_output()
+
     def open_microphone():
-        device = (card.get_microphone(mic_id) if mic_target
-                  else card.default_microphone())
+        device = microphone_now() if mic_target else default_microphone()
         return device.recorder(samplerate=RATE, channels=1,
                                blocksize=CHUNK_FRAMES), identity(device)
 
     def open_system():
-        device = card.get_microphone(system_id if system_target else default_output(),
-                                     include_loopback=True)
+        device = (system_now() if system_target else
+                  card.get_microphone(default_output(), include_loopback=True))
         return device.recorder(samplerate=RATE, channels=1,
                                blocksize=CHUNK_FRAMES), identity(device)
 
+    # Once the recording runs, a chosen device is a preference, not a
+    # requirement: the channel reopens on the default when the chosen one
+    # goes, and back on it when it returns, as it does for a default that
+    # changes. At the start it is a requirement: a missing one is reported,
+    # not guessed at (the lookups above).
     return _LoopbackCapture(
         None, None, factories=(open_microphone, open_system),
-        device_checks=(None if mic_target else lambda: identity(card.default_microphone()),
-                       None if system_target else default_output))
+        chosen=(bool(mic_target), bool(system_target)),
+        device_checks=((microphone_check) if mic_target
+                       else (lambda: identity(default_microphone())),
+                       system_check if system_target else default_output))
 
 
 def _to_s16(block):
@@ -1198,6 +1285,7 @@ class MeetingRecorder(QObject):
         self._mic_window = collections.deque()
         self._mic_window_frames = 0
         self._mic_warning_sent = False
+        self._mic_muted = False
         self._cancelled = False
         self._stopping = False
         self._lock = threading.Lock()
@@ -1288,6 +1376,7 @@ class MeetingRecorder(QObject):
         self._mic_window.clear()
         self._mic_window_frames = 0
         self._mic_warning_sent = False
+        self._mic_muted = False
         self._cancelled = False
         self._stopping = False
         self._landed = None
@@ -1297,6 +1386,12 @@ class MeetingRecorder(QObject):
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
         return True
+
+    def set_mic_muted(self, muted):
+        """Teams keeps the microphone open when somebody mutes, so the left
+        channel is written as silence here for as long as they are."""
+        with self._lock:
+            self._mic_muted = bool(muted)
 
     def _capture_status(self, state, message):
         if self._stopping or self._cancelled:
@@ -1321,6 +1416,10 @@ class MeetingRecorder(QObject):
                 chunk = stdout.read(block)
                 if not chunk:
                     break
+                with self._lock:
+                    muted = self._mic_muted
+                if muted:
+                    chunk = _silence_left(chunk)
                 mine, theirs = stereo_levels(chunk)
                 mic_zero_frames = _left_zero_samples(chunk)
                 with self._lock:
@@ -1329,9 +1428,12 @@ class MeetingRecorder(QObject):
                     self._wav.writeframes(chunk)
                     frames = len(chunk) // (SAMPLE_WIDTH * 2)
                     self._frames += frames
-                    self._mic_window.append((frames, mic_zero_frames))
-                    self._mic_window_frames += frames
-                    self._mic_zero_frames += mic_zero_frames
+                    # A muted block says nothing about the microphone, so the
+                    # quiet-microphone window does not see it.
+                    if not muted:
+                        self._mic_window.append((frames, mic_zero_frames))
+                        self._mic_window_frames += frames
+                        self._mic_zero_frames += mic_zero_frames
                     window = RATE * QUIET_MIC_SECONDS
                     while (self._mic_window
                            and self._mic_window_frames - self._mic_window[0][0] >= window):
@@ -1528,6 +1630,17 @@ def stereo_levels(chunk):
     samples.frombytes(chunk[:usable])
     left, right = samples[0::2], samples[1::2]
     return _peak(left), _peak(right)
+
+
+def _silence_left(chunk):
+    """The same interleaved stereo s16 with the left samples zeroed."""
+    samples = array.array("h")
+    usable = len(chunk) - (len(chunk) % 4)
+    if usable <= 0:
+        return chunk
+    samples.frombytes(chunk[:usable])
+    samples[0::2] = array.array("h", bytes(usable // 2))
+    return samples.tobytes() + chunk[usable:]
 
 
 def _left_zero_samples(chunk):

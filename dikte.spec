@@ -30,7 +30,16 @@ HERE = pathlib.Path(SPECPATH)
 # along: pytest, PyInstaller itself, macholib, pefile, setuptools. None of it
 # is anything a shipped program runs, so the __pyinstaller entries are dropped
 # from both lists.
-hidden = ["soundcard", "numpy", "cffi", "_cffi_backend"]
+#
+# comtypes (Teams meeting detection) is imported inside functions too, and
+# its UI Automation wrapper is a module it writes the first time it is asked,
+# which a frozen program has nowhere to do. build_windows.py generates it
+# before this runs; the second name is the wrapper of the type library itself
+# (UIAutomationClient only re-exports it), as comtypes wrote it on the build
+# machine.
+hidden = ["soundcard", "numpy", "cffi", "_cffi_backend", "comtypes",
+          "comtypes.client", "comtypes.gen.UIAutomationClient",
+          "comtypes.gen._944DE083_8FB8_45CF_BCB7_C477ACB2F897_0_1_0"]
 datas, binaries = [], []
 # The SVG icons the theme stylesheet names: beside the modules in a
 # checkout, in the bundle root of a frozen build (where theme.icons_dir()

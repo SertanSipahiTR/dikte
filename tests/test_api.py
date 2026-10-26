@@ -593,8 +593,9 @@ class TranscribeSegments(DikteTest):
                              [(0.0, 0.0, "the whole thing")])
 
     def test_nothing_at_all(self):
+        # Its own kind: a meeting reads it as a side that said nothing.
         with fake_urlopen(self.reply([], text="")), \
-                self.assertRaises(api.ApiError):
+                self.assertRaises(api.EmptyTranscript):
             api.transcribe_segments(OPENAI, self.wav)
 
 

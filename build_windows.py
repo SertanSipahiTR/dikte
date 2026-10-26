@@ -93,6 +93,18 @@ def draw_icon(path):
     return path
 
 
+def generate_uia_wrapper():
+    """Have comtypes write its UI Automation wrapper now, so that dikte.spec
+    can carry it: a frozen program has no comtypes.gen to write one into."""
+    try:
+        import comtypes.client
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient  # noqa: F401
+    except Exception as error:
+        raise SystemExit(f"could not generate the UI Automation wrapper: {error!r}\n"
+                         "comtypes is in requirements-windows-build.lock")
+
+
 def run_pyinstaller(clean):
     command = [sys.executable, "-m", "PyInstaller", str(HERE / "dikte.spec"),
                "--noconfirm", "--distpath", str(HERE / "dist"),
@@ -430,6 +442,9 @@ def main():
     print("drawing the icon…")
     draw_icon(ICON)
     write_version_file(BUILD / "version.txt", hub.VERSION)
+
+    print("generating the UI Automation wrapper…")
+    generate_uia_wrapper()
 
     print("building…")
     run_pyinstaller(opts.clean)

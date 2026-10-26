@@ -642,6 +642,11 @@ class Participants(DikteTest):
         conf = self.config(meeting_participants="Ayşe,,  ,\nMehmet")
         self.assertEqual(conf.participants(), "Ayşe\nMehmet")
 
+    def test_participants_from_a_row_are_merged_without_repeats(self):
+        conf = self.config(meeting_participants="Ayşe Yılmaz")
+        self.assertEqual(conf.participants("ayşe yılmaz\nMehmet Kaya"),
+                         "Ayşe Yılmaz\nMehmet Kaya")
+
 
 class MeetingSettings(DikteTest):
     def test_the_hint_carries_the_glossary_and_the_names(self):
@@ -666,6 +671,16 @@ class MeetingSettings(DikteTest):
 
     def test_the_meeting_prompt_with_nobody_named(self):
         self.assertEqual(cfg.Config().meeting_prompt(), cfg.MEETING_PROMPT_EN)
+
+    def test_unknown_mode_values_load_as_ask(self):
+        """A mode a fork or a future version spelled differently is neither
+        off nor licence to record without asking: it reads as the default."""
+        self.write_config({"teams_meetings": "x"})
+        self.assertEqual(cfg.Config()["teams_meetings"], "ask")
+        for mode in ("off", "ask", "auto"):
+            with self.subTest(mode=mode):
+                self.write_config({"teams_meetings": mode})
+                self.assertEqual(cfg.Config()["teams_meetings"], mode)
 
 
 class History(DikteTest):

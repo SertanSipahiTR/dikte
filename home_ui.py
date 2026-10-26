@@ -26,8 +26,8 @@ import cleanup
 import config as cfg
 import theme
 from i18n import t
-from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,
-                      M_WORKING, RECORDING)
+from runstate import (ASK, BUSY, DICTATION, IDLE, M_RECORDING, M_WORKING,
+                      RECORDING)
 from settings_file import FileTab
 from settings_history import HistoryTab
 from settings_minutes import MinutesTab
@@ -619,11 +619,12 @@ class HomeWindow(QWidget):
             show_warning and app.runs.meeting_capture_state != "recovering")
         self.meeting_status.setText(title)
         self.meeting_hint.setText(hint)
+        # As in the tray: a meeting being written up does not hold the room,
+        # so only a recording turns the button into "end it".
         self.meeting_button.setText(
             t("End the meeting and write it up") if state == M_RECORDING
             else t("Record a meeting") if ready
             else t("Set up transcription"))
-        self.meeting_button.setEnabled(state != M_WORKING)
         self.meeting_cancel.setVisible(state == M_RECORDING)
 
     def _acknowledge_meeting_warning(self):
@@ -730,10 +731,8 @@ class HomeWindow(QWidget):
         self.refresh()
 
     def _meeting(self):
-        if self.controller.runs.meeting_state == M_WORKING:
-            return
         if not self.conf.transcribe_ready() \
-                and self.controller.runs.meeting_state == M_IDLE:
+                and not self.controller.runs.meeting_recording:
             self.controller.open_settings(tab="api")
         else:
             self.controller._toggle_meeting()

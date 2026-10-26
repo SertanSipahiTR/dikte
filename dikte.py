@@ -10,6 +10,7 @@ command line says "there is no instance to talk to, so be one".
 
 import collections
 import contextlib
+import datetime
 import json
 import math
 import os
@@ -20,6 +21,7 @@ import socket
 import sys
 import copy
 import threading
+import time
 import traceback
 
 # A Wayland client cannot place a window in a screen corner, so the indicator
@@ -47,8 +49,10 @@ import hub  # noqa: E402
 import i18n  # noqa: E402
 import ipc  # noqa: E402
 import meeting  # noqa: E402
+import outlook  # noqa: E402
 import paths  # noqa: E402
 import spawn  # noqa: E402
+import teams  # noqa: E402
 import trayicon  # noqa: E402
 import vad  # noqa: E402
 from i18n import t  # noqa: E402
@@ -58,6 +62,7 @@ from stream import LiveTranscriber  # noqa: E402
 from runstate import (ASK, BUSY, DICTATION, IDLE, M_IDLE, M_RECORDING,  # noqa: E402
                       M_WORKING, MEETING, RECORDING, RunState)
 from settings_ui import SettingsWindow  # noqa: E402
+from teamscard import TeamsCard  # noqa: E402
 from worker import Pipeline  # noqa: E402
 
 SERVER_NAME = ipc.SERVER_NAME
@@ -135,6 +140,46 @@ class EventBus(QObject):
                     pass
 
 
+class Handoff(QObject):
+    """Work a thread of its own has finished, finished on the GUI thread.
+
+    A reading of Teams' devices or of the Outlook calendar waits on COM, and
+    the GUI thread waits on nothing of the kind, so it is made on a worker;
+    what comes of it moves the runs and the windows, which belong here. The
+    worker hands over a call, and the signal carries it to the thread this
+    object was made on.
+    """
+
+    handed = pyqtSignal(object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.handed.connect(self._run)
+
+    def call(self, fn):
+        """Have fn() made on this object's thread, from any thread."""
+        self.handed.emit(fn)
+
+    def _run(self, fn):
+        fn()
+
+
+class TeamsStart:
+    """A recording Teams asked for, while what it needs is read off the GUI
+    thread: the devices, without which it cannot start, and the calendar,
+    which it does not wait for."""
+
+    def __init__(self, title, asked):
+        self.title = title
+        self.asked = asked            # "Record" was said, rather than "auto"
+        self.devices = None           # (Teams', Windows' defaults), once read
+        # The mute, told right after the start was asked for. False is also
+        # what nothing told means: the recorder starts unmuted.
+        self.mute = False
+        self.extra = {}               # the calendar's subject and names
+        self.base = ""                # the recording's, once it has started
+
+
 def replier(conn):
     """The one answer a connection gets, and then it is done.
 
@@ -187,12 +232,12 @@ def serve(server, handle, bus):
 # way run_app builds it rather than out of __new__ and a bag of attributes.
 Parts = collections.namedtuple(
     "Parts", "overlay ask_overlay recorder pipeline ask_pipeline "
-             "meeting_recorder meetings evdev tray live")
+             "meeting_recorder meetings evdev tray live teams teams_card")
 
 
 def build_parts(conf):
     """The real ones: the two indicators, the recorders, the pipelines, the
-    shortcut listener and the tray icon."""
+    shortcut listener, the tray icon, and Teams' watcher and card."""
     threading.Thread(target=audio.prewarm_meeting, daemon=True).start()
     overlay = Overlay(conf["overlay_corner"], screen_name=conf["overlay_screen"],
                       theme_name=conf["ui_theme"])
@@ -211,6 +256,10 @@ def build_parts(conf):
         evdev=hotkey.listener(),
         tray=QSystemTrayIcon(),
         live=LiveTranscriber(),
+        # Off until the settings are applied, which say how to watch.
+        teams=teams.TeamsWatcher(),
+        teams_card=TeamsCard(conf["overlay_corner"], screen_name=conf["overlay_screen"],
+                             theme_name=conf["ui_theme"]),
     )
 
 
@@ -244,8 +293,25 @@ class Dikte:
         self.evdev = parts.evdev
         self.tray = parts.tray
         self.live = parts.live
+        self.teams = parts.teams
+        self.teams_card = parts.teams_card
         self.settings_window = None
         self._meeting_alert = None
+        # Who started the meeting being recorded, "manual" or "teams", and
+        # what its row is to carry besides: the calendar's subject and
+        # names, and whether Teams' mute could not be followed.
+        self._meeting_source = "manual"
+        self._meeting_extra = {}
+        # The recording Teams asked for that has not started yet: its
+        # devices are being read, or the last recorder is still letting go.
+        self._teams_start = None
+        # The recording the card says has started by itself, by its base:
+        # the card's cancel is for that one and no other.
+        self._card_base = ""
+        # Whether the tray has said this session why Teams' questions are
+        # turned down in "ask" (_on_teams_asked).
+        self._teams_unready_told = False
+        self._handoff = Handoff()
         # Whether the built-in listener has been retired for this session.
         # The retire writes nothing, so a reload reads the setting back on
         # from the file, and without remembering that here the reload would
@@ -306,6 +372,16 @@ class Dikte:
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
         self.meetings.failed.connect(self._on_meeting_failed)
+        self.teams.asked.connect(self._on_teams_asked)
+        self.teams.withdrawn.connect(self.teams_card.withdraw)
+        self.teams.start_requested.connect(self._on_teams_start)
+        self.teams.stop_requested.connect(self._on_teams_stop)
+        self.teams.mute_changed.connect(self._on_teams_mute)
+        self.teams.limited.connect(self._on_teams_limited)
+        self.teams.busy.connect(self._on_teams_busy)
+        self.teams_card.record_clicked.connect(lambda: self.teams.answer(True))
+        self.teams_card.skip_clicked.connect(lambda: self.teams.answer(False))
+        self.teams_card.cancel_clicked.connect(self._on_card_cancel)
         self.evdev.triggered.connect(self._on_evdev)
         self.evdev.failed.connect(self._on_listener_error)
         # What a subscriber hears: the runs' progress lines and the meeting's
@@ -322,6 +398,7 @@ class Dikte:
         self.elapsed = QElapsedTimer()
         self.meeting_elapsed = QElapsedTimer()
         self._meeting_finishing = False
+        self._minutes_retry = False
         self.last_toggle = QElapsedTimer()
         self.last_evdev = {}
         # How long the recording has been held, in all, and since when: the
@@ -337,6 +414,7 @@ class Dikte:
 
         self._apply_settings()
         self.tray.show()
+        self._resume_queued_minutes()
 
     # ---- tray ----------------------------------------------------------
 
@@ -411,7 +489,7 @@ class Dikte:
         self.menu.addSeparator()
 
         self.quit_action = QAction(t("Quit"), self.menu)
-        self.quit_action.triggered.connect(self.app.quit)
+        self.quit_action.triggered.connect(lambda: quit_application(self.app))
         self.menu.addAction(self.quit_action)
 
         self.tray.setContextMenu(self.menu)
@@ -537,17 +615,16 @@ class Dikte:
         if runs.paused:
             icon, tip = "media-playback-pause", "Dikte: paused"
 
-        meeting_labels = {
-            M_IDLE: "Record a meeting",
-            M_RECORDING: "End the meeting and write it up",
-            M_WORKING: "Writing the meeting up…",
-        }
-        self.meeting_action.setText(t(meeting_labels[runs.meeting_state]))
-        self.meeting_action.setEnabled(runs.meeting_state != M_WORKING)
-        self.meeting_cancel_action.setEnabled(runs.meeting_state == M_RECORDING)
+        # A new meeting can always be started: one being written up does not
+        # hold the room, so only a recording turns the action into "end it".
+        self.meeting_action.setText(
+            t("End the meeting and write it up") if runs.meeting_recording
+            else t("Record a meeting"))
+        self.meeting_action.setEnabled(True)
+        self.meeting_cancel_action.setEnabled(runs.meeting_recording)
         # The one part of a meeting that can still be called off once it is
         # recorded: the minutes are minutes of waiting with nothing to show.
-        self.meeting_work_cancel_action.setEnabled(runs.meeting_state == M_WORKING)
+        self.meeting_work_cancel_action.setEnabled(bool(runs.minutes_queue))
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
         # so it would otherwise own the icon for most of the day.
@@ -674,7 +751,7 @@ class Dikte:
                 "home": self.open_home,
                 "reload": self.reload_settings,
                 "restart": self.restart,
-                "quit": self.app.quit,
+                "quit": lambda: quit_application(self.app),
             }.get(cmd)
             if handler is None:
                 reply({"ok": False, "error": f"unknown command: {cmd}"})
@@ -770,6 +847,7 @@ class Dikte:
             "ask": self.runs.ask_state,
             "meeting": self.runs.meeting_state,
             "meeting_base": self.meetings.running_base,
+            "meeting_queue": [item["base"] for item in self.runs.minutes_queue],
             "meeting_message": self.runs.meeting_message,
             "meeting_capture_state": self.runs.meeting_capture_state,
             "meeting_capture_message": self.runs.meeting_capture_message,
@@ -782,6 +860,7 @@ class Dikte:
             "profile": ((self._profile or {}).get("match", "") or ""
                         if recording else ""),
             "listener": self.evdev.running,
+            "teams": self.teams.mode,
             "version": hub.VERSION,
         }
 
@@ -1062,34 +1141,33 @@ class Dikte:
     # ---- meetings ---------------------------------------------------------
 
     def _toggle_meeting(self):
-        if self.runs.meeting_state == M_IDLE:
-            return self.start_meeting()
-        elif self.runs.meeting_state == M_RECORDING:
+        if self.runs.meeting_recording:
             return self.stop_meeting()
+        return self.start_meeting()
 
-    def start_meeting(self):
-        if (self.runs.meeting_state != M_IDLE or self.runs.quitting
-                or self._meeting_finishing):
-            return
-        # Asked here rather than found out at the end. A meeting is written up
-        # by who said what and when, so a provider that answers without times
-        # cannot finish one - and the refusal used to arrive after the hour
-        # had already been sat through, in a message about subtitles.
+    def _meeting_readiness(self):
+        """What keeps a meeting from being written up, or None.
+
+        Asked before the recording rather than found out at the end. A
+        meeting is written up by who said what and when, so a provider that
+        answers without times cannot finish one - and the refusal used to
+        arrive after the hour had already been sat through, in a message
+        about subtitles. Teams' question is put only once this has passed,
+        or "Record" would be answered with an error.
+        """
         target = self.conf.transcribe_target()
         if not self.conf.transcribe_ready():
-            self._report(t(
+            return t(
                 "{service} is not ready to transcribe the meeting. Add its API "
                 "key, or install and download the configured local model, under "
                 "Settings → API and models before recording.",
-                service=target.service), self.overlay)
-            return
+                service=target.service)
         if not api.gives_timestamps(target.provider):
-            self._report(t(
+            return t(
                 "{service} returns the words without timestamps, and a meeting "
                 "needs them to tell who said what. Pick another provider under "
                 "Settings → API and models before recording.",
-                service=target.service), self.overlay)
-            return
+                service=target.service)
         # The minutes are written by whoever cleans the transcript up, so
         # what a meeting needs before it is worth sitting through is down to
         # that setting: an OpenRouter key, the Google key the speech may
@@ -1100,19 +1178,35 @@ class Dikte:
         # end costs the whole hour.
         cleaner = cleanup.CLEANERS[cleanup.provider(self.conf)]
         if cleaner.key and not self.conf.api_key(cleaner.key):
-            self._report(t(
+            return t(
                 "Writing up a meeting is done by {service}, and there is "
                 "no key for it. Add one under Settings → API and models "
-                "before recording.", service=cleaner.label), self.overlay)
-            return
+                "before recording.", service=cleaner.label)
         binary = cleaner.executable
         if binary and not shutil.which(binary):
-            self._report(t(
+            return t(
                 "The minutes are written by whoever cleans the transcript "
                 "up, and {binary} is not installed. Install it, or have "
                 "OpenRouter clean up instead, under Settings → API and "
-                "models.", binary=binary), self.overlay)
+                "models.", binary=binary)
+        return None
+
+    def start_meeting(self, mic_target=None, system_target=None, source="manual",
+                      extra=None):
+        """Record a meeting. A device left None is the one in the settings;
+        `source` is who started it, "manual" or "teams", and `extra` what its
+        row carries besides (subject, participants, mute_unknown)."""
+        if (self.runs.meeting_recording or self.runs.quitting
+                or self._meeting_finishing):
             return
+        problem = self._meeting_readiness()
+        if problem:
+            self._report(problem, self.overlay)
+            return
+        if mic_target is None:
+            mic_target = self.conf["meeting_mic_target"] or self.conf["mic_target"]
+        if system_target is None:
+            system_target = self.conf["meeting_system_target"]
         # Opening the actual meeting devices is the readiness check. Silence is
         # a valid beginning: the user may be listening, and the right channel
         # may already contain everyone else. The recorder reports a device that
@@ -1128,15 +1222,17 @@ class Dikte:
         _, wav_path = cfg.meeting_paths(base)
         self.cues.cancel()
         started = self.meeting_recorder.start(
-            str(wav_path),
-            self.conf["meeting_mic_target"] or self.conf["mic_target"],
-            self.conf["meeting_system_target"],
+            str(wav_path), mic_target, system_target,
             self.conf["meeting_max_seconds"],
         )
         if started is False or (started is not True
                                 and not self.meeting_recorder.active):
             meeting.release_base(base)
             return  # start() has already said what went wrong
+        self._meeting_source = source
+        self._meeting_extra = dict(extra or {})
+        # A meeting recorded by hand is not Teams' to ask about.
+        self.teams.set_recording_elsewhere(source != "teams")
         self.meeting_elapsed.restart()
         self.meeting_ticker.start()
         self.overlay.show_meeting()
@@ -1147,8 +1243,12 @@ class Dikte:
         self._prewarm_for_recording()
 
     def stop_meeting(self):
+        self._stop_meeting()
+
+    def _stop_meeting(self, told_by_teams=False):
         if not self.runs.stop_meeting():
             return
+        self._meeting_recording_over(told_by_teams)
         self.meeting_ticker.stop()
         if self.runs.state == IDLE and not self.runs.meeting_recording_error:
             self.overlay.show_busy(t("Ending the meeting…"))
@@ -1158,6 +1258,7 @@ class Dikte:
     def cancel_meeting(self):
         if self.runs.meeting_state != M_RECORDING:
             return
+        self._meeting_recording_over()
         self.meeting_ticker.stop()
         self._meeting_finishing = True
         self.meeting_recorder.cancel()
@@ -1170,7 +1271,188 @@ class Dikte:
         # The pipeline is told first and whatever the state: a run started
         # from Settings is the same pipeline.
         self.meetings.stop()
-        self.runs.cancel_meeting_work()
+        head = self.runs.working_base
+        if self.runs.cancel_meeting_work():
+            # Called off on purpose: not to be picked up again at the next start.
+            try:
+                cfg.update_meeting(head, queued=False)
+            except OSError as exc:
+                print(f"dikte: could not update the meeting list: {exc}",
+                      file=sys.stderr)
+            # The stopped run ends without an answer, so nothing else moves
+            # the queue on; the pipeline is still busy until its thread exits,
+            # and the retry starts the next one then.
+            self._run_next_minutes()
+
+    def _meeting_recording_over(self, told_by_teams=False):
+        """Teams told that no meeting is being recorded now. One it started
+        and did not stop itself - stopped or thrown away by hand, cut short
+        by the recorder or the length limit - is over for its meeting too,
+        which is not asked about again. The card that announced it goes:
+        its offer to throw the recording away was for that one alone."""
+        if self._meeting_source == "teams":
+            self.teams_card.put_away()
+            if not told_by_teams:
+                self.teams.recording_ended()
+        self._meeting_source = "manual"
+        self.teams.set_recording_elsewhere(False)
+
+    # ---- Teams ------------------------------------------------------------
+
+    def _teams_recording(self):
+        """Whether the meeting being recorded is one Teams started."""
+        return self.runs.meeting_recording and self._meeting_source == "teams"
+
+    def _on_teams_asked(self, kind, title):
+        """The question goes on the card only if the meeting could be
+        written up: found out after "Record", the refusal would come with
+        the meeting already under way.
+
+        In "ask", the default, why not is said once a session in the tray
+        and every question turned down without a word after that: it
+        reaches users who never set a meeting up, at every meeting they
+        join. "Auto" was turned on by hand, and says why each time."""
+        problem = self._meeting_readiness()
+        if problem:
+            if self.conf["teams_meetings"] == "auto":
+                self._report(problem, self.overlay)
+            elif not self._teams_unready_told:
+                self._teams_unready_told = True
+                self.tray.showMessage("Dikte", problem,
+                                      QSystemTrayIcon.MessageIcon.Warning, 12000)
+            self.teams.answer(False)
+            return
+        self.teams_card.ask(kind, title)
+
+    def _on_teams_start(self, _kind, title, asked):
+        """Teams asks for a recording. Its devices are read on a thread of
+        their own, COM being nothing the GUI thread waits on, and the
+        recording starts as soon as they are back. The calendar is asked
+        meanwhile and not waited for - it takes a second or two, which would
+        be cut off the start of every meeting - and what it says joins the
+        recording if it comes within OUTLOOK_TIMEOUT."""
+        request = self._teams_start = TeamsStart(title, asked)
+
+        def read_devices():
+            found = teams.teams_endpoints(), teams.default_endpoints()
+            self._handoff.call(lambda: self._on_teams_devices(request, found))
+
+        threading.Thread(target=read_devices, daemon=True).start()
+        if not self.conf["teams_outlook"]:
+            return
+
+        def read_calendar():
+            began = time.monotonic()
+            found = outlook.current_meeting(title, datetime.datetime.now())
+            # Later than that, the answer is dropped without a word.
+            if found and time.monotonic() - began <= outlook.OUTLOOK_TIMEOUT:
+                self._handoff.call(lambda: self._on_calendar(request, found))
+
+        threading.Thread(target=read_calendar, daemon=True).start()
+
+    def _on_teams_devices(self, request, found):
+        if request is not self._teams_start:
+            return   # the meeting ended, or Teams was switched off, meanwhile
+        request.devices = found
+        # The last recording is still letting go of its recorder - in "auto"
+        # one reading can end a meeting and start the next: the start waits
+        # for it in _on_meeting_recorder_settled rather than being refused.
+        if not self._meeting_finishing:
+            self._start_teams_recording(request)
+
+    def _start_teams_recording(self, request):
+        self._teams_start = None
+        # Each direction on its own. A device Teams was not found using is
+        # the one in the settings. One that is Windows' default is not named,
+        # so the recorder goes on following the default, and with it Teams;
+        # any other is named, since the one in the settings is not what Teams
+        # is using.
+        (used_mic, used_speakers), (default_mic, default_speakers) = request.devices
+        mic, speakers = (
+            setting if not used else "" if used == default else used
+            for used, default, setting in (
+                (used_mic, default_mic,
+                 self.conf["meeting_mic_target"] or self.conf["mic_target"]),
+                (used_speakers, default_speakers, self.conf["meeting_system_target"])))
+        run = self.runs.current.get(MEETING)
+        self.start_meeting(mic, speakers, source="teams", extra=request.extra)
+        if self.runs.current.get(MEETING) == run:
+            # Turned down - nothing to write it up with, a meeting already
+            # recorded by hand, a recorder that would not open: Teams must
+            # not go on believing it is recorded.
+            self.teams.recording_ended()
+            return
+        request.base = self.runs.meeting_base
+        # The start reset the recorder to unmuted.
+        self._on_teams_mute(request.mute)
+        if not request.asked:
+            self._card_base = request.base
+            self.teams_card.recording(teams.meeting_name(request.title, False))
+
+    def _on_card_cancel(self):
+        """The card's "Cancel the recording": only ever the recording it
+        announced, should a click land after that one has ended and another
+        begun."""
+        if self.runs.meeting_recording and self.runs.meeting_base == self._card_base:
+            self.cancel_meeting()
+
+    def _on_calendar(self, request, found):
+        """The meeting's subject and names from Outlook: for the request's
+        recording alone, whether it has started yet or not."""
+        subject = " ".join(str(found.get("subject") or "").split())
+        names = found.get("participants") or ""
+        named = {key: value for key, value in (("subject", subject),
+                                               ("participants", names)) if value}
+        request.extra.update(named)
+        if request.base and request.base == self.runs.meeting_base:
+            self._meeting_extra.update(named)
+
+    def _on_teams_stop(self):
+        """Teams' meeting is over: a start still on its way is dropped, and
+        the recording stopped if Teams started it - one started by hand is
+        the user's to end."""
+        self._teams_start = None
+        if self._teams_recording():
+            self._stop_meeting(told_by_teams=True)
+
+    def _on_teams_mute(self, muted):
+        """True, False, or None when Teams' mute cannot be read: the
+        microphone is recorded then, and the minutes say the mute was not
+        known."""
+        if self._teams_recording():
+            self.meeting_recorder.set_mic_muted(muted is True)
+            if muted is None:
+                self._meeting_extra["mute_unknown"] = True
+        elif self._teams_start is not None:
+            # Told right after the start, which is still on its way.
+            self._teams_start.mute = muted
+
+    def _on_teams_limited(self):
+        self.tray.showMessage(
+            "Dikte",
+            t("Teams' window could not be read, so meetings are recognised "
+              "only by the microphone and the mute state is unknown."),
+            QSystemTrayIcon.MessageIcon.Warning, 12000)
+
+    def _on_teams_busy(self, title):
+        self.tray.showMessage(
+            "Dikte",
+            t("A meeting is already being recorded, so {title} is not.",
+              title=title) if title else
+            t("A meeting is already being recorded, so this one is not."),
+            QSystemTrayIcon.MessageIcon.Information, 8000)
+
+    def _teams_switched_off(self):
+        """Nothing Teams asked for is started now, and a recording it
+        started is left running, the user's to stop. Its mute is no longer
+        followed, so the microphone is recorded from here on and the minutes
+        say the mute was not known; and Teams, watched again, finds it a
+        recording somebody else started."""
+        self._teams_start = None
+        if self._teams_recording():
+            self._on_teams_mute(None)
+            self._meeting_source = "manual"
+            self.teams.set_recording_elsewhere(True)
 
     def _conceal_meeting_overlay(self):
         if self.overlay.state == "meeting":
@@ -1199,36 +1481,53 @@ class Dikte:
             # Qt's queued stop signal could not be delivered.
             return
         base = pathlib.Path(path).stem
-        working = (self.runs.meeting_state == M_WORKING
-                   and self.runs.working_base == base)
         entry = self._meeting_entry(base, duration)
+        # A write-up called off before its audio landed is no longer queued,
+        # and must not be picked up again at the next start.
+        waiting = any(item["base"] == base for item in self.runs.minutes_queue)
+        entry["queued"] = waiting
         try:
             cfg.save_meeting(entry)
         except OSError as exc:
             self._on_meeting_index_failed(base, path, str(exc))
             return
-        # On the way out there is no time to write anything up; the recording is
-        # on disk and listed, and the Minutes tab can pick it up next time.
-        if self.runs.quitting or not working:
-            return
-        if not self.meetings.run(entry):
-            self.runs.meeting_ended({
-                "ok": False, "base": entry["base"],
-                "error": "recording saved, but the previous meeting is still "
-                         "being written up",
-            })
-            self.tray.showMessage(
-                "Dikte",
-                t("Recording saved. The previous meeting is still being written "
-                  "up, so start this one from Settings → Minutes when it is done."),
-                QSystemTrayIcon.MessageIcon.Information, 10000,
-            )
-            return
-        if self.runs.state == IDLE and not self.runs.meeting_recording_error:
+        self.runs.minutes_landed(base, entry)
+        self._run_next_minutes()
+        if (waiting and self.runs.state == IDLE
+                and not self.runs.meeting_recording_error):
             self.overlay.show_done(t("Meeting recorded, writing it up…"), 4000)
+
+    def _run_next_minutes(self):
+        """Write up the oldest recording that has landed, if the pipeline is
+        free: a run started from Settings holds the queue back until it ends."""
+        item = None if self.runs.quitting else self.runs.next_minutes()
+        if item is None:
+            return
+        # The pipeline's thread can outlive the signal that announced its
+        # end by a moment, so a busy pipeline is asked again shortly.
+        if self.meetings.busy or not self.meetings.run(item["entry"]):
+            if not self._minutes_retry:
+                self._minutes_retry = True
+                QTimer.singleShot(300, self._retry_next_minutes)
+
+    def _retry_next_minutes(self):
+        self._minutes_retry = False
+        self._run_next_minutes()
+
+    def _resume_queued_minutes(self):
+        """Recordings that were waiting to be written up when Dikte last
+        closed, in the order they were made."""
+        for row in cfg.read_meetings():
+            if row.get("queued") and row.get("status") in ("recorded", "transcribed"):
+                self.runs.queue_minutes(row["base"], row)
+        self._run_next_minutes()
 
     def _meeting_entry(self, base, duration):
         entry = meeting.new_entry(base, duration)
+        # The next meeting starts only once this one's recorder has let go,
+        # after its audio has landed, so what is kept is still this one's.
+        entry.update(self._meeting_extra)
+        entry["queued"] = True
         issues = self.meeting_recorder.capture_issues
         if issues:
             entry["recording_issues"] = copy.deepcopy(issues)
@@ -1249,11 +1548,13 @@ class Dikte:
         # cannot be interrupted - and one from another run, or after the
         # waiting was called off, is not this run's to end.
         doc_path, _ = cfg.meeting_paths(base)
-        if not self.runs.meeting_over(base, {"ok": True, "base": base,
+        item = self.runs.meeting_over(base, {"ok": True, "base": base,
                                              "title": title,
-                                             "path": str(doc_path)}):
+                                             "path": str(doc_path)})
+        self._run_next_minutes()
+        if item is None:
             return
-        if self.runs.meeting_recording_error:
+        if item["recording_error"]:
             self.tray.showMessage(
                 t("Dikte: interrupted meeting written up"),
                 t("The minutes cover only the saved part of the meeting. "
@@ -1271,8 +1572,10 @@ class Dikte:
 
     def _on_meeting_failed(self, base, error):
         # The same door, for the failure of a run nobody is waiting on.
-        if not self.runs.meeting_over(base, {"ok": False, "base": base,
-                                             "error": error}):
+        item = self.runs.meeting_over(base, {"ok": False, "base": base,
+                                             "error": error})
+        self._run_next_minutes()
+        if item is None:
             return
         first_line = error.strip().splitlines()[0]
         if self.runs.state == IDLE:
@@ -1291,8 +1594,10 @@ class Dikte:
         this message names the durable copy and that real recovery path rather
         than promising a retry against a row that does not exist yet.
         """
-        if not self.runs.meeting_over(base, {"ok": False, "base": base,
-                                             "error": error, "path": path}):
+        item = self.runs.meeting_over(base, {"ok": False, "base": base,
+                                             "error": error, "path": path})
+        self._run_next_minutes()
+        if item is None:
             return
         if self.runs.state == IDLE:
             self.overlay.show_error(t("Meeting index failed: {error}", error=error))
@@ -1309,7 +1614,19 @@ class Dikte:
         self.meeting_ticker.stop()
         if self.overlay.state == "meeting":
             self.overlay.dismiss()
-        self.runs.meeting_ended({"ok": False, "error": message})
+        if self.runs.meeting_recording:
+            self.runs.meeting_ended({"ok": False, "error": message})
+            self._meeting_recording_over()
+        else:
+            # The recorder failed inside stop(), after the recording was
+            # queued: the failure belongs to the newest one whose audio never
+            # landed, and its waiting request hears it.
+            lost = [item for item in self.runs.minutes_queue
+                    if item["entry"] is None]
+            if lost:
+                self.runs.meeting_over(lost[-1]["base"],
+                                       {"ok": False, "error": message})
+                self._run_next_minutes()
         # Reported where a dictation's error is, and no more than that: it
         # went through _on_error once, which set the dictation to idle and
         # told its waiting request the meeting's error, with the dictation's
@@ -1325,6 +1642,10 @@ class Dikte:
         # A complete WAV, index row or still-open temporary file is untouched.
         meeting.release_base(pathlib.Path(path).stem)
         self._meeting_finishing = False
+        # A recording Teams asked for while this one was letting go.
+        request = self._teams_start
+        if request is not None and request.devices is not None:
+            self._start_teams_recording(request)
 
     def _on_meeting_warning(self, message):
         """The recording continues; make the audio concern visible once."""
@@ -1737,12 +2058,15 @@ class Dikte:
         self.cues.set_enabled(self.conf["audio_cues"])
         if self.home is not None:
             self.home.on_settings_applied()
-        for indicator in (self.overlay, self.ask_overlay):
+        for indicator in (self.overlay, self.ask_overlay, self.teams_card):
             # A theme chosen under General paints what is on screen, not
             # only the next window.
             indicator.set_theme(self.conf["ui_theme"])
             indicator.corner = self.conf["overlay_corner"]
             indicator.screen_name = self.conf["overlay_screen"]
+        self.teams.set_mode(self.conf["teams_meetings"])
+        if self.conf["teams_meetings"] == "off":
+            self._teams_switched_off()
         self._apply_local()
         self._build_tray()
         self._refresh_tray()
@@ -1766,6 +2090,9 @@ class Dikte:
         runs.quitting = True
         self.cues.cancel()
         self.evdev.stop()
+        # Waited for, briefly, so that its thread lets go of COM before
+        # the process does; a recording it started is closed below.
+        self.teams.shutdown()
         # The jobs the windows started, stopped the way closing each window
         # would have: the settings window's and the home window's file runs,
         # and a meeting's write-up in flight - its transcript kept for a
@@ -1778,7 +2105,7 @@ class Dikte:
             self.settings_window.file.stop()
         # A write-up in flight, whoever started it: the minutes page's
         # "Write it up" runs the worker without the meeting machine moving.
-        if runs.meeting_state == M_WORKING or self.meetings.busy:
+        if runs.minutes_queue or self.meetings.busy:
             self.meetings.stop()
         # Whatever waits on a live answer will not happen now: its recording
         # is kept, where the File tab can try again from it. Ahead of the
@@ -1821,7 +2148,7 @@ class Dikte:
             self.meeting_ticker.stop()
             self.meeting_recorder.stop()
         if (self._meeting_finishing
-                or runs.meeting_state in (M_RECORDING, M_WORKING)):
+                or runs.meeting_recording or runs.minutes_queue):
             finished = self.meeting_recorder.wait_finished(timeout=8)
             # Queued Qt signals will not run after the application exits.
             # Claim the closed file here, once, so Minutes can resume it.
@@ -1838,6 +2165,7 @@ class Dikte:
                 meeting.release_base(runs.meeting_base)
         self.overlay.dismiss()
         self.ask_overlay.dismiss()
+        self.teams_card.hide()
         if self._meeting_alert is not None:
             self._meeting_alert.close()
         # Also on the restart path, which replaces the process without ever
@@ -1997,6 +2325,21 @@ def install_excepthook():
     sys.excepthook = note_uncaught
 
 
+def quit_application(app):
+    """End the application: on the first ask, whatever windows are open.
+
+    Qt closes the visible windows before it quits and gives up if one refuses,
+    and the home window does refuse - it puts itself away instead - so a quit
+    asked for with it open only hid it and the second one worked. The windows
+    are closed here first; the one that hides is hidden by then, and the quit
+    finds nothing left to ask. aboutToQuit still runs shutdown(), once.
+    """
+    for window in app.topLevelWidgets():
+        if window.isVisible():
+            window.close()
+    app.quit()
+
+
 def install_signal_handlers(app):
     """Quit properly on the signals a session sends, rather than dying where we stand.
 
@@ -2022,7 +2365,7 @@ def install_signal_handlers(app):
     def woken():
         with contextlib.suppress(OSError):
             reader.recv(64)
-        app.quit()          # aboutToQuit runs shutdown()
+        quit_application(app)   # aboutToQuit runs shutdown()
 
     notifier.activated.connect(woken)
     for sig in _shutdown_signals():

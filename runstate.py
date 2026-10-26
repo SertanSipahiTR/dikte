@@ -44,7 +44,16 @@ class RunState:
         self._changed = changed or (lambda kind, state: None)
         self.state = IDLE
         self.ask_state = IDLE
-        self.meeting_state = M_IDLE
+        # A meeting is recording or not, and the recordings that ended are
+        # written up one after the other: the next meeting may start while
+        # the last is still being written, so the two are kept apart and
+        # `meeting_state` is read off them.
+        self.meeting_recording = False
+        # Oldest first. Each item is {"base", "run", "recording_error",
+        # "entry"}: the run its stop's waiter is answered under, what went
+        # wrong with its recording, and its history line once the audio has
+        # landed (None until then).
+        self.minutes_queue = []
         # Which of the two the microphone is serving, or None. Set from the
         # start until the audio has landed - through the stop, the finisher
         # writing the file, and its `stopped` queued and not yet arrived.
@@ -67,9 +76,6 @@ class RunState:
         # A meeting start arriving during shutdown must be dropped, not obeyed.
         self.quitting = False
         self.meeting_base = ""
-        # The base of the run the working state is about, so a finished or
-        # a failure arriving from any other run can be told from the real one.
-        self.working_base = ""
         self.meeting_message = ""
         self.meeting_capture_state = "idle"
         self.meeting_capture_message = ""
@@ -234,8 +240,24 @@ class RunState:
 
     # ---- the meeting --------------------------------------------------------
 
-    def _move_meeting(self, state):
-        if state != M_RECORDING and self.meeting_capture_state != "failed":
+    @property
+    def meeting_state(self):
+        """Recording wins over writing up: what the tray shows is the
+        meeting in the room, not the one behind it."""
+        if self.meeting_recording:
+            return M_RECORDING
+        return M_WORKING if self.minutes_queue else M_IDLE
+
+    @property
+    def working_base(self):
+        """The base of the write-up being waited on, so a finished or a
+        failure arriving from any other run can be told from the real one."""
+        return self.minutes_queue[0]["base"] if self.minutes_queue else ""
+
+    def _end_recording(self):
+        # What the capture said while it ran decides the warning that stays
+        # on after it, unless the recording itself failed.
+        if self.meeting_capture_state != "failed":
             if self.meeting_capture_state == "recovering":
                 self.meeting_warning = (
                     "Recording ended while audio was reconnecting. "
@@ -246,13 +268,13 @@ class RunState:
                     "Some audio may be missing.")
             self.meeting_capture_state = "stopped"
             self.meeting_capture_message = ""
-        self.meeting_state = state
-        if state != M_WORKING:
-            # No run is being waited on anymore, so there is no base left
-            # for a late answer to match itself against.
-            self.working_base = ""
+        self.meeting_recording = False
+
+    def _minutes_moved(self):
+        if not self.minutes_queue:
+            # Nothing is being written up, so there is no message to show.
             self.meeting_message = ""
-        self._changed(MEETING, state)
+        self._changed(MEETING, self.meeting_state)
 
     def meeting_started(self, base):
         # Meetings need run ids for the same reason queued dictations do: a
@@ -267,11 +289,12 @@ class RunState:
         self.meeting_warning = ""
         self.meeting_warning_acknowledged = True
         self.meeting_recording_error = ""
-        self._move_meeting(M_RECORDING)
+        self.meeting_recording = True
+        self._changed(MEETING, self.meeting_state)
 
     def meeting_capture_changed(self, state, message):
         """Capture health survives the independent write-up state machine."""
-        if self.meeting_state != M_RECORDING:
+        if not self.meeting_recording:
             return False
         if state not in ("recording", "recovering", "failed"):
             return False
@@ -293,42 +316,79 @@ class RunState:
     def stop_meeting(self):
         """The hour is over and the write-up begins: True when there was a
         meeting to stop."""
-        if self.meeting_state != M_RECORDING:
+        if not self.meeting_recording:
             return False
-        # The run the working state is about to wait on.
-        self.working_base = self.meeting_base
-        self._move_meeting(M_WORKING)
+        # The recording's error and run go with it, since the next meeting
+        # may start before this one is written up and overwrite both.
+        self.minutes_queue.append({
+            "base": self.meeting_base,
+            "run": self.current.get(MEETING, 0),
+            "recording_error": self.meeting_recording_error,
+            "entry": None,
+        })
+        self._end_recording()
+        self._minutes_moved()
         return True
 
+    def minutes_landed(self, base, entry):
+        """The audio of a stopped meeting is saved: its history line."""
+        for item in self.minutes_queue:
+            if item["base"] == base:
+                item["entry"] = entry
+                return
+
+    def next_minutes(self):
+        """The meeting to write up now: the oldest, once its audio has
+        landed, else None."""
+        if self.minutes_queue and self.minutes_queue[0]["entry"] is not None:
+            return self.minutes_queue[0]
+        return None
+
+    def queue_minutes(self, base, entry):
+        """A meeting found on disk at start-up, still to be written up:
+        nobody is waiting on it."""
+        self.minutes_queue.append(
+            {"base": base, "run": 0, "recording_error": "", "entry": entry})
+        self._minutes_moved()
+
     def cancel_meeting(self):
-        if self.meeting_state != M_RECORDING:
+        """Throw away the recording under way; the queue is not touched."""
+        if not self.meeting_recording:
             return False
         self.meeting_ended(_cancelled())
         return True
 
     def cancel_meeting_work(self):
         """Stop the minutes being written. Stopped is not failed, so the
-        run ends without an answer of its own and is settled here."""
-        if self.meeting_state != M_WORKING:
+        run ends without an answer of its own and is settled here. Only the
+        one being written is stopped; the next in line goes on."""
+        if not self.minutes_queue:
             return False
-        self.meeting_ended(_cancelled())
+        item = self.minutes_queue.pop(0)
+        self.settle(MEETING, _cancelled(), run=item["run"])
+        self._minutes_moved()
         return True
 
     def meeting_ended(self, payload):
-        """The meeting is over without an answer of its own: the recorder
-        died, the recording was thrown away, or was saved while the last
-        one is still being written up."""
-        self._move_meeting(M_IDLE)
+        """The recording is over without an answer of its own: the recorder
+        died, or the recording was thrown away. It never joins the queue."""
+        if not self.meeting_recording:
+            return
+        self._end_recording()
+        self._minutes_moved()
         self.settle(MEETING, payload)
 
     def meeting_over(self, base, payload):
-        """A write-up came back. True when it is the one being waited on,
-        which is then over; False for one from another run, or after the
-        waiting was called off, which ends nothing."""
-        if self.meeting_state != M_WORKING or base != self.working_base:
-            return False
-        self.meeting_ended(payload)
-        return True
+        """A write-up came back: the queue item it was for, which is then
+        over; None for one from another run, or after the waiting was
+        called off, which ends nothing."""
+        for item in self.minutes_queue:
+            if item["base"] == base:
+                self.minutes_queue.remove(item)
+                self._minutes_moved()
+                self.settle(MEETING, payload, run=item["run"])
+                return item
+        return None
 
     # ---- who waits ----------------------------------------------------------
 

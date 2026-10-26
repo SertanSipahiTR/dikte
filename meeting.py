@@ -132,7 +132,8 @@ class MeetingPipeline(QObject):
                 if not wav_path.exists():
                     raise api.ApiError(t("The recording is gone: {path}", path=wav_path))
                 workdir = tempfile.mkdtemp(prefix="dikte-meeting-")
-                transcript = self._transcribe(str(wav_path), workdir)
+                transcript = self._transcribe(str(wav_path), workdir,
+                                              entry.get("participants", ""))
                 # On disk before the cleanup that could fail after it: the
                 # transcription is the part that was billed for, so a cleanup
                 # that dies leaves the raw transcript behind and a retry
@@ -149,7 +150,7 @@ class MeetingPipeline(QObject):
 
             self._check()
             self._say(t("Writing the minutes…"))
-            minutes = self._minutes(transcript)
+            minutes = self._minutes(transcript, entry.get("participants", ""))
             # The CLI providers cannot be interrupted, so the answer is
             # checked at the door: a stop that waited the subprocess out
             # still commits no minutes.
@@ -196,7 +197,7 @@ class MeetingPipeline(QObject):
         except OSError as exc:
             print(f"dikte: could not update the meeting list: {exc}", file=sys.stderr)
 
-    def _minutes(self, transcript):
+    def _minutes(self, transcript, participants=""):
         """The write-up, by whoever is set to clean the transcript up.
 
         OpenRouter keeps a meeting model of its own there: summarising an
@@ -210,13 +211,14 @@ class MeetingPipeline(QObject):
                 transcript,
                 self._conf.openrouter_key(),
                 self._conf["meeting_model"],
-                self._conf.meeting_prompt(),
+                self._conf.meeting_prompt(participants),
                 reasoning=self._conf["meeting_reasoning"],
                 base_url=self._conf["openrouter_base_url"],
                 timeout=600,
                 aborter=self._abort,
             )
-        return cleanup.run(transcript, self._conf, self._conf.meeting_prompt(),
+        return cleanup.run(transcript, self._conf,
+                           self._conf.meeting_prompt(participants),
                            timeout=600, aborter=self._abort)
 
     def _stored_transcript(self, doc_path):
@@ -231,7 +233,7 @@ class MeetingPipeline(QObject):
         except OSError:
             return ""
 
-    def _transcribe(self, wav_path, workdir):
+    def _transcribe(self, wav_path, workdir, participants=""):
         conf = self._conf
         mine, theirs = split_channels(wav_path, workdir, self._abort)
         # The microphone's copy of the far side through the speakers is
@@ -249,7 +251,7 @@ class MeetingPipeline(QObject):
                 os.unlink(os.path.join(workdir, "mine.wav"))
         target = conf.transcribe_target()
         language = conf["meeting_language"] or conf["language"]
-        hint = conf.meeting_hint()
+        hint = conf.meeting_hint(participants)
         # Said once, not per chunk: the times a meeting needs are kept to one
         # model on two of the providers, and a model standing in for the one
         # chosen is a change the user is shown rather than left to feel.
@@ -282,10 +284,16 @@ class MeetingPipeline(QObject):
                         continue
                     # Restore trimmed times before adding this chunk's offset.
                     sent, kept = self._trimmed(chunk_path, chunk_dir, index)
-                    heard_here = filetranscribe.restore_times(
-                        api.transcribe_segments(target, sent, language=language,
-                                                prompt=hint, aborter=self._abort),
-                        kept)
+                    # A chime or a device's tone is loud enough to be sent and
+                    # has no words in it: this side said nothing here, which
+                    # is not a failure while the other side spoke.
+                    try:
+                        answer = api.transcribe_segments(
+                            target, sent, language=language, prompt=hint,
+                            aborter=self._abort)
+                    except api.EmptyTranscript:
+                        continue
+                    heard_here = filetranscribe.restore_times(answer, kept)
                     heard = filetranscribe.stitch(heard, [
                         (start + offset, end + offset, text)
                         for start, end, text in heard_here
@@ -356,7 +364,10 @@ class MeetingPipeline(QObject):
     def _write(self, doc_path, minutes, transcript, entry):
         """Write the document, and hand back the title it ended up with."""
         title, body = split_title(minutes)
-        title = title or entry.get("title") or t("Meeting")
+        # The calendar's subject is the name the meeting went by, so it
+        # outranks whatever the model made of the conversation.
+        title = (entry.get("subject") or title or entry.get("title")
+                 or t("Meeting"))
         text = build_document(
             title, entry.get("ts", ""), entry.get("duration", 0.0), body, transcript,
             recording_notice(entry),
@@ -549,8 +560,10 @@ def recording_label(entry):
 
 def recording_notice(entry):
     label = recording_label(entry)
+    mute = t("Teams mute state could not be read. "
+             "The microphone channel includes the moments you were muted.")
     if not label:
-        return ""
+        return mute if entry.get("mute_unknown") else ""
     lines = [label, t("Some audio is missing. The transcript and minutes cover only the captured audio.")]
     error = entry.get("recording_error")
     if error:
@@ -572,6 +585,8 @@ def recording_notice(entry):
             lines.append(detail)
         if len(issues) > 5:
             lines.append(t("{count} more recording gaps.", count=len(issues) - 5))
+    if entry.get("mute_unknown"):
+        lines.append(mute)
     return "\n".join(lines)
 
 

@@ -24,3 +24,8 @@ PyQt6-sip==13.12.0
 # needs neither.
 soundcard==0.4.6; sys_platform == "win32"
 numpy==2.4.6; sys_platform == "win32"
+
+# Noticing a Teams meeting reads Teams' buttons through UI Automation and the
+# devices its calls use through Core Audio, both COM interfaces, which comtypes
+# reaches from Python. Teams' desktop app is watched on Windows only.
+comtypes==1.4.17; sys_platform == "win32"

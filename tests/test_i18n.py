@@ -119,6 +119,10 @@ class Translate(DikteTest):
         i18n.set_language("tr")
         self.assertEqual(i18n.t("Quit"), "Çık")
 
+    def test_a_teams_call_found_under_way_is_a_gorusme_not_a_phone_call(self):
+        i18n.set_language("tr")
+        self.assertEqual(i18n.t("Teams call"), "Teams görüşmesi")
+
     def test_an_untranslated_string_falls_through(self):
         i18n.set_language("tr")
         self.assertEqual(i18n.t("Nobody translated this"), "Nobody translated this")

@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PyQt6.QtCore import QTimer
+from PyQt6.QtTest import QTest
 from PyQt6.QtGui import QCloseEvent, QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -17,9 +19,10 @@ import config as cfg
 import home_ui
 import dikte
 import i18n
+import meeting
 import theme
 from i18n import t
-from runstate import M_IDLE
+from runstate import M_IDLE, M_RECORDING, M_WORKING
 from tests.support import DikteTest
 from tests.test_dikte import built
 
@@ -125,6 +128,88 @@ class TheHome(DikteTest):
         self.assertTrue(window.isVisibleTo(window.parent()) or True)
         self.assertIsNotNone(app.runs)   # nothing was shut down
 
+    def quit_asked(self, ask):
+        """Whether the loop ended by itself, and ran what hangs on aboutToQuit
+        once, when `ask` was made with the home window shown. Offscreen Qt
+        ends the loop even on a bare quit(), so what pins the fix is that
+        the ask went through quit_application, and the call-order test."""
+        self.enterContext(mock.patch.object(dikte.signal, "set_wakeup_fd"))
+        self.enterContext(mock.patch.object(dikte.signal, "signal"))
+        self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
+        conf = self.config(transcribe_provider="groq", groq_api_key="a-key")
+        through = self.enterContext(mock.patch.object(
+            dikte, "quit_application", wraps=dikte.quit_application))
+        app = built(conf)
+        app.home = window = home_ui.HomeWindow(app)
+        window.show()
+        # Qt only closes a window the platform shows; the loop is run until it does.
+        QTest.qWaitForWindowExposed(window)
+        plumbing = dikte.install_signal_handlers(_app)
+        self.addCleanup(plumbing[0].close)
+        self.addCleanup(plumbing[1].close)
+        self.addCleanup(plumbing[2].setEnabled, False)
+        ended = []
+
+        def about():
+            ended.append("about")
+
+        _app.aboutToQuit.connect(about)
+        self.addCleanup(_app.aboutToQuit.disconnect, about)
+        stalled = QTimer()
+        stalled.setSingleShot(True)
+        stalled.timeout.connect(lambda: (ended.append("stalled"), _app.exit()))
+        stalled.start(2000)
+        QTimer.singleShot(0, lambda: ask(app, plumbing))
+        _app.exec()
+        stalled.stop()
+        window.hide()
+        self.assertEqual(through.call_count, 1, "not through quit_application")
+        return ended
+
+    def test_a_quit_puts_the_visible_windows_away_before_it_asks_qt_to_quit(self):
+        """Qt gives up closing windows at the first that refuses, so what is
+        shown must already be away when quit() runs. Not left to timing: the
+        order of the calls is what is asserted."""
+        calls = []
+
+        class Window:
+            def __init__(self, name, shown):
+                self.name, self.shown = name, shown
+
+            def isVisible(self):
+                return self.shown
+
+            def close(self):
+                self.shown = False
+                calls.append(("close", self.name))
+
+        class Application:
+            def topLevelWidgets(self):
+                return [Window("home", True), Window("hidden", False),
+                        Window("settings", True)]
+
+            def quit(self):
+                calls.append(("quit",))
+
+        dikte.quit_application(Application())
+        self.assertEqual(calls, [("close", "home"), ("close", "settings"), ("quit",)])
+
+    def test_the_tray_quits_on_the_first_ask(self):
+        """Qt closes the visible windows before it quits and gives up if one
+        refuses, even one that put itself away: the first Quit left the
+        application up and the second one worked."""
+        self.assertEqual(self.quit_asked(
+            lambda app, plumbing: app.quit_action.trigger()), ["about"])
+
+    def test_the_ipc_verb_quits_on_the_first_ask(self):
+        self.assertEqual(self.quit_asked(
+            lambda app, plumbing: app.handle({"cmd": "quit"}, lambda reply: None)),
+            ["about"])
+
+    def test_a_signal_quits_on_the_first_ask(self):
+        self.assertEqual(self.quit_asked(
+            lambda app, plumbing: plumbing[1].send(b"x")), ["about"])
+
     def test_the_tray_can_bring_the_window_back(self):
         app, window = self.home()
         app.home = window   # run_app sets this after building the window
@@ -218,6 +303,35 @@ class TheHome(DikteTest):
                 self.assertFalse(window.meeting_acknowledge.isHidden())
                 window.meeting_acknowledge.click()
                 self.assertTrue(window.meeting_warning.isHidden())
+
+    def test_the_next_meeting_starts_here_while_the_last_one_is_written_up(self):
+        """As from the tray: a meeting being written up does not hold the
+        room, so the button records the next one rather than waiting on it
+        (found in review)."""
+        app, window = self.home(self.config(
+            transcribe_provider="groq", groq_api_key="a-key",
+            openrouter_api_key="sk-or-test"))
+        app.meeting_recorder.active = True
+        app.meetings.busy = False
+        app.meetings.run.side_effect = (
+            lambda entry: setattr(app.meetings, "busy", True) or True)
+        self.addCleanup(lambda: meeting.release_base(app.runs.meeting_base))
+        window.show_mode("meeting")
+        window.meeting_button.click()
+        first = app.runs.meeting_base
+        window.meeting_button.click()
+        _, wav_path = cfg.meeting_paths(first)
+        app._on_meeting_recorded(str(wav_path), 1.0)
+        app._on_meeting_recorder_settled(str(wav_path))
+        window.refresh()
+        self.assertEqual(app.runs.meeting_state, M_WORKING)
+        self.assertEqual(window.meeting_status.text(), t("Writing the meeting up…"))
+        self.assertTrue(window.meeting_button.isEnabled())
+        self.assertEqual(window.meeting_button.text(), t("Record a meeting"))
+        window.meeting_button.click()
+        self.assertEqual(app.meeting_recorder.start.call_count, 2)
+        self.assertEqual(app.runs.meeting_state, M_RECORDING)
+        self.assertNotEqual(app.runs.meeting_base, first)
 
     def test_minutes_reload_keeps_the_meeting_being_read(self):
         _, window = self.home()

@@ -435,6 +435,9 @@ da senin soracağın soruya verilecek bir yanıt yok.
 # lists together.
 UI_THEMES = ("system", "nord", "dark", "light", "dracula")
 
+# What noticing a Teams meeting may do: nothing, ask, or start by itself.
+TEAMS_MODES = ("off", "ask", "auto")
+
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
     "ui_theme": "system",           # UI_THEMES
@@ -597,6 +600,13 @@ DEFAULTS = {
     # No row in the settings window - a config flip is the whole switch.
     "meeting_echo_gate": True,
     "meeting_shortcut": "",         # empty -> tray only
+    # Noticing a meeting in Teams' desktop app (teams.py, Windows only):
+    # TEAMS_MODES. "ask" puts a card up at Teams' join screen; "auto"
+    # records a meeting as it is joined. A call is asked about either way.
+    "teams_meetings": "ask",
+    # The subject and the names, from the classic Outlook calendar - read
+    # only when Outlook is already running, never started for it.
+    "teams_outlook": True,
 
     # --- speaking a command to an agent -------------------------------------
     "assistant_shortcut": "",       # empty -> tray only
@@ -714,6 +724,10 @@ class Config:
         # repaint this line does not do to anybody.
         if self.data["ui_theme"] not in UI_THEMES:
             self.data["ui_theme"] = "system"
+        # An unknown Teams mode is read as asking: neither silence nor the
+        # licence to record without asking.
+        if self.data["teams_meetings"] not in TEAMS_MODES:
+            self.data["teams_meetings"] = "ask"
         for key in ("start_in_tray", "audio_cues", "file_speakers"):
             if not isinstance(self.data[key], bool):
                 self.data[key] = DEFAULTS[key]
@@ -966,31 +980,36 @@ class Config:
 
     # ---- meetings --------------------------------------------------------
 
-    def participants(self):
-        """The names in the meeting, one per line, ready to paste into a prompt."""
+    def participants(self, extra=""):
+        """The names in the meeting, one per line, ready to paste into a prompt.
+
+        `extra` is a row's own list (the calendar invite's), merged in after
+        the ones in the settings.
+        """
         names = [self["meeting_self_name"].strip(), self["meeting_other_name"].strip()]
         listed = self["meeting_participants"].strip()
-        extra = [line.strip() for line in listed.replace(",", "\n").splitlines()]
+        listed = [line.strip() for line in listed.replace(",", "\n").splitlines()]
+        invited = [line.strip() for line in extra.splitlines()]
         seen, out = set(), []
-        for name in names + extra:
+        for name in names + listed + invited:
             if name and name.lower() not in seen:
                 seen.add(name.lower())
                 out.append(name)
         return "\n".join(out)
 
-    def meeting_prompt(self):
+    def meeting_prompt(self, extra=""):
         prompt = self["meeting_prompt"].strip() or default_meeting_prompt()
-        people = self.participants()
+        people = self.participants(extra)
         if people:
             rule = (PARTICIPANTS_RULE_TR if i18n.language() == "tr"
                     else PARTICIPANTS_RULE_EN)
             prompt += rule.format(participants=people)
         return prompt
 
-    def meeting_hint(self):
+    def meeting_hint(self, extra=""):
         """The transcription hint: the dictation glossary plus the names."""
         return "\n".join(x for x in (self["transcribe_prompt"].strip(),
-                                     self.participants()) if x)
+                                     self.participants(extra)) if x)
 
     def speaker_names(self):
         """(mine, theirs), falling back to the interface language's defaults."""

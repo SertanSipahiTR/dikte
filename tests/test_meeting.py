@@ -860,6 +860,47 @@ class Pipeline(DikteTest):
             worker._work(cfg.read_meetings()[0])
         self.assertIn("Stopped.", progress)
 
+    def test_a_side_with_sound_but_no_words_is_a_side_that_said_nothing(self):
+        """Smoke test, 2026-10-26: a device's tones and Teams' chimes on the
+        system channel were loud enough to be sent, the model heard no words
+        in them, and its empty answer failed the whole meeting although the
+        microphone side had a minute of speech."""
+        answers = iter([[(0.0, 1.0, "hello")],
+                        api.EmptyTranscript("Transcript came back empty.")])
+        heard = []
+
+        def transcribe(*args, **kwargs):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def cleanup(text, *args, **kwargs):
+            heard.append(text)
+            return "# Kickoff\n\nAgreed."
+
+        worker = meeting.MeetingPipeline(self.conf)
+        done, failures = [], []
+        worker.finished.connect(lambda *args: done.append(args))
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments", side_effect=transcribe), \
+                mock.patch.object(api, "cleanup", side_effect=cleanup):
+            worker._work(cfg.read_meetings()[0])
+        self.assertEqual(failures, [])
+        self.assertEqual(done[0], (self.base, "Kickoff"))
+        self.assertIn("hello", heard[0])
+
+    def test_no_words_on_either_side_is_still_a_failure(self):
+        worker = meeting.MeetingPipeline(self.conf)
+        failures = []
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments",
+                               side_effect=api.EmptyTranscript("empty")):
+            worker._work(cfg.read_meetings()[0])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Neither side of the recording had any speech in it.",
+                      failures[0][1])
+
     def test_a_recording_becomes_a_document(self):
         done, failures = self.run_pipeline()
         self.assertEqual(failures, [])
@@ -1084,6 +1125,60 @@ class Pipeline(DikteTest):
     def test_minutes_with_no_heading_fall_back_to_a_title(self):
         self.run_pipeline(minutes="We agreed to ship.")
         self.assertEqual(cfg.read_meetings()[0]["title"], "Meeting")
+
+    def test_the_calendar_subject_outranks_the_models_heading(self):
+        entry = dict(cfg.read_meetings()[0], subject="Bütçe toplantısı")
+        done, failures = self.run_pipeline(
+            entry=entry, minutes="# Model başlığı\n\nAgreed.")
+        self.assertEqual(failures, [])
+        self.assertEqual(done[0], (self.base, "Bütçe toplantısı"))
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Bütçe toplantısı\n"))
+        self.assertEqual(cfg.read_meetings()[0]["title"], "Bütçe toplantısı")
+
+    def test_without_a_subject_the_models_heading_stays(self):
+        done, _ = self.run_pipeline(minutes="# Model başlığı\n\nAgreed.")
+        self.assertEqual(done[0], (self.base, "Model başlığı"))
+        self.assertTrue(self.doc.read_text(encoding="utf-8")
+                        .startswith("# Model başlığı\n"))
+
+    def test_the_rows_participants_reach_the_transcription_and_the_minutes(self):
+        self.conf["meeting_participants"] = "Zeynep Arslan"
+        entry = dict(cfg.read_meetings()[0],
+                     participants="Ayşe Yılmaz\nMehmet Kaya")
+        worker = meeting.MeetingPipeline(self.conf)
+        with mock.patch.object(api, "transcribe_segments",
+                               return_value=[(0.0, 1.0, "hello")]) as transcribe, \
+                mock.patch.object(api, "cleanup",
+                                  return_value="# Kickoff\n\nAgreed.") as clean:
+            worker._work(entry)
+        hints = [call.kwargs["prompt"] for call in transcribe.call_args_list]
+        self.assertTrue(hints)
+        # The last cleanup call is the minutes; the one before it is the
+        # transcript's own cleanup, which names nobody.
+        minutes_prompt = clean.call_args_list[-1].args[3]
+        for text in hints + [minutes_prompt]:
+            for name in ("Ayşe Yılmaz", "Mehmet Kaya", "Zeynep Arslan"):
+                self.assertIn(name, text)
+
+    def test_an_unknown_mute_state_is_noted_in_the_document(self):
+        entry = dict(cfg.read_meetings()[0], mute_unknown=True)
+        self.run_pipeline(entry=entry)
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertIn("> **", text)
+        self.assertIn("Teams mute state could not be read. "
+                      "The microphone channel includes the moments you were muted.",
+                      text)
+
+    def test_the_mute_note_stays_beside_a_recording_gap(self):
+        issues = [{"channel": "system", "start": 0.5, "end": 1.0,
+                   "reason": "device changed"}]
+        entry = dict(cfg.read_meetings()[0], mute_unknown=True,
+                     recording_issues=issues)
+        self.run_pipeline(entry=entry)
+        text = self.doc.read_text(encoding="utf-8")
+        self.assertIn("System audio: 00:00 - 00:01 (device changed)", text)
+        self.assertIn("Teams mute state could not be read.", text)
 
     def write_document(self):
         """The lowest level of the chain: the .md landing on disk."""

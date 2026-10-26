@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -31,6 +32,7 @@ import hotkey
 import meeting
 import overlay as overlay_module
 import settings_api
+import settings_meeting
 import settings_minutes
 import settings_profiles
 import settings_shortcuts
@@ -303,6 +305,42 @@ class Settings(DikteTest):
                                  f" and {type(tab).__name__}")
                 claimed[key] = type(tab).__name__
         self.assertEqual(set(claimed), set(window._snapshot))
+
+    def on(self, platform):
+        """The Meeting tab built as it is on `platform`, and nothing else."""
+        return mock.patch.object(settings_meeting, "sys",
+                                 types.SimpleNamespace(platform=platform))
+
+    def test_the_meeting_tab_keeps_the_teams_choice(self):
+        self.write_config({"teams_meetings": "auto", "teams_outlook": False})
+        with self.on("win32"):
+            window = self.window(cfg.Config())
+        tab = window.meeting
+        self.assertEqual(
+            [tab.teams_meetings.itemText(i) for i in range(tab.teams_meetings.count())],
+            [t("Off"), t("Ask"), t("Start automatically")])
+        self.assertEqual(tab.teams_meetings.currentData(), "auto")
+        self.assertFalse(tab.teams_outlook.isChecked())
+        window._save()
+        self.assertEqual(self.read_config_file()["teams_meetings"], "auto")
+        select_data(tab.teams_meetings, "off")
+        tab.teams_outlook.setChecked(True)
+        window._save()
+        stored = self.read_config_file()
+        self.assertEqual(stored["teams_meetings"], "off")
+        self.assertTrue(stored["teams_outlook"])
+
+    def test_teams_is_offered_on_windows_alone(self):
+        """Only Windows has Teams' desktop app to watch; elsewhere a Save
+        passes the two settings through untouched."""
+        self.write_config({"teams_meetings": "auto"})
+        with self.on("linux"):
+            window = self.window(cfg.Config())
+        self.assertIsNone(window.meeting.teams_meetings)
+        self.assertNotIn("teams_meetings", window.meeting.entered())
+        self.assertNotIn("teams_outlook", window.meeting.entered())
+        window._save()
+        self.assertEqual(self.read_config_file()["teams_meetings"], "auto")
 
     def test_an_openrouter_model_list_reaches_the_meeting_tab_too(self):
         """One fetch serves both boxes that offer OpenRouter models."""
@@ -1086,6 +1124,116 @@ class Overlay(DikteTest):
         self.assertFalse(widget.muted)
 
 
+
+
+class TeamsCardTest(DikteTest):
+    """The card that asks to record a Teams meeting; it must never take the focus."""
+
+    def card(self):
+        import teamscard
+        widget = teamscard.TeamsCard("bottom-right")
+        self.addCleanup(widget.deleteLater)
+        self.addCleanup(widget.close)
+        return widget
+
+    def texts(self, widget):
+        from PyQt6.QtWidgets import QLabel, QPushButton
+        return ([label.text() for label in widget.findChildren(QLabel)],
+                [button.text() for button in widget.findChildren(QPushButton)
+                 if button.isVisibleTo(widget)])
+
+    def test_the_card_never_takes_the_focus(self):
+        widget = self.card()
+        self.assertTrue(widget.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+        self.assertTrue(widget.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.assertFalse(widget.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        from PyQt6.QtWidgets import QPushButton
+        for button in widget.findChildren(QPushButton):
+            self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)
+
+    def test_asking_shows_the_meetings_name_and_two_buttons(self):
+        widget = self.card()
+        widget.ask("meeting", "Weekly sync")
+        labels, buttons = self.texts(widget)
+        self.assertTrue(widget.isVisible())
+        self.assertIn("Teams meeting", labels)
+        self.assertTrue(any("Weekly sync" in text for text in labels))
+        self.assertEqual(buttons, ["Record", "Not this time"])
+
+    def test_a_meeting_without_a_name_asks_only_the_question(self):
+        widget = self.card()
+        widget.ask("meeting", "")
+        body = next(text for text in self.texts(widget)[0] if "Record it" in text)
+        self.assertEqual(body, t("Record it for the minutes? Let the "
+                                 "participants know you are recording."))
+        widget.recording("")
+        self.assertFalse(widget._body.isVisibleTo(widget))
+
+    def test_a_call_is_headed_as_a_call(self):
+        widget = self.card()
+        widget.ask("call", "Ayse")
+        self.assertIn("Teams call", self.texts(widget)[0])
+        widget.ask("unknown", "")
+        labels = self.texts(widget)[0]
+        self.assertIn("Teams", labels)
+        self.assertTrue(any("could not be recognised" in text for text in labels))
+
+    def test_record_and_skip_say_which_was_pressed(self):
+        from PyQt6.QtWidgets import QPushButton
+        widget = self.card()
+        seen = []
+        widget.record_clicked.connect(lambda: seen.append("record"))
+        widget.skip_clicked.connect(lambda: seen.append("skip"))
+        for label, expected in (("Record", "record"), ("Not this time", "skip")):
+            seen.clear()
+            widget.ask("meeting", "Sync")
+            button = next(b for b in widget.findChildren(QPushButton) if b.text() == label)
+            button.click()
+            self.assertEqual(seen, [expected])
+            self.assertFalse(widget.isVisible())
+            button.click()   # a late second click lands on nothing
+            self.assertEqual(seen, [expected])
+
+    def test_the_recording_card_hides_itself(self):
+        from PyQt6.QtCore import QTimer
+        import teams
+        widget = self.card()
+        widget.recording("Sync")
+        self.assertTrue(widget.isVisible())
+        self.assertIn("Cancel the recording", self.texts(widget)[1])
+        timers = [timer for timer in widget.findChildren(QTimer)
+                  if timer.isActive() and timer.isSingleShot()]
+        self.assertEqual([timer.interval() for timer in timers],
+                         [teams.AUTO_CARD_SECONDS * 1000])
+        timers[0].timeout.emit()
+        self.assertFalse(widget.isVisible())
+
+    def test_put_away_hides_any_card_and_silences_its_buttons(self):
+        from PyQt6.QtCore import QTimer
+        widget = self.card()
+        seen = []
+        widget.record_clicked.connect(lambda: seen.append("record"))
+        widget.cancel_clicked.connect(lambda: seen.append("cancel"))
+        widget.recording("Sync")
+        widget.put_away()
+        self.assertFalse(widget.isVisible())
+        self.assertFalse(any(timer.isActive() for timer in widget.findChildren(QTimer)))
+        widget._cancel.click()
+        widget.ask("meeting", "Sync")
+        widget.put_away()
+        self.assertFalse(widget.isVisible())
+        widget._record.click()
+        self.assertEqual(seen, [])
+
+    def test_withdraw_hides_a_question(self):
+        widget = self.card()
+        seen = []
+        widget.record_clicked.connect(lambda: seen.append("record"))
+        widget.ask("meeting", "Sync")
+        widget.withdraw()
+        self.assertFalse(widget.isVisible())
+        widget._record.click()
+        self.assertEqual(seen, [])
 
 
 class LocalModels(DikteTest):

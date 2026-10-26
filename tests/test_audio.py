@@ -24,6 +24,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication
 
 import audio
+from i18n import t
 from tests.support import (
     DikteTest,
     FakeCompleted,
@@ -1913,9 +1914,9 @@ class RecoveringLoopback(DikteTest):
             time.sleep(0.005)
         self.assertTrue(predicate(), "capture did not reach the expected state")
 
-    def capture(self, factories, checks=None):
+    def capture(self, factories, checks=None, chosen=(False, False)):
         cap = audio._LoopbackCapture(None, None, factories=factories,
-                                     device_checks=checks)
+                                     device_checks=checks, chosen=chosen)
         self.addCleanup(cap.wait, 1)
         self.addCleanup(cap.terminate)
         return cap
@@ -2169,6 +2170,81 @@ class RecoveringLoopback(DikteTest):
         self.assertEqual(system.call_count, 1)
         self.assertIn("default audio device changed", cap.capture_issues[0]["reason"])
 
+    def test_a_chosen_devices_channel_says_the_chosen_device_left_or_came_back(self):
+        current = ["before"]
+        microphone = mock.Mock(side_effect=lambda: (self.Stream(0.5), current[0]))
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "fixed")),
+                           (lambda: current[0], None), chosen=(True, False))
+        self.until(lambda: microphone.call_count == 1)
+        current[0] = "after"
+        self.until(lambda: microphone.call_count == 2 and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(cap.capture_issues[0]["reason"],
+                         t("The chosen audio device left or came back."))
+
+    def stand_in_after_a_failure(self, chosen):
+        """The stream on device "first" dies of a raw COM code; the reopen
+        lands on another device."""
+        class Dying(self.Stream):
+            def record(self, numframes=None):
+                raise OSError("Error 0x100000001")
+
+        microphone = mock.Mock(side_effect=[(Dying(0.5), "first")] +
+                               [(self.Stream(0.5), "second")] * 5)
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")),
+                           chosen=(chosen, False))
+        self.until(lambda: cap.capture_issues and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        return cap.capture_issues[0]["reason"]
+
+    def test_a_chosen_device_replaced_after_a_failure_does_not_blame_a_com_code(self):
+        self.assertEqual(self.stand_in_after_a_failure(True),
+                         t("The chosen audio device left or came back."))
+
+    def test_a_default_replaced_after_a_failure_does_not_blame_a_com_code(self):
+        self.assertEqual(self.stand_in_after_a_failure(False),
+                         t("The default audio device changed."))
+
+    def test_a_reopen_on_the_same_device_keeps_the_failures_own_text(self):
+        class Dying(self.Stream):
+            def record(self, numframes=None):
+                raise OSError("Error 0x100000001")
+
+        microphone = mock.Mock(side_effect=[(Dying(0.5), "same")] +
+                               [(self.Stream(0.5), "same")] * 5)
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")))
+        self.until(lambda: cap.capture_issues and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(cap.capture_issues[0]["reason"], "Error 0x100000001")
+
+    def test_a_reopen_that_finds_the_device_gone_says_so_in_words(self):
+        attempts = []
+
+        def microphone():
+            attempts.append(1)
+            raise IndexError("no device with id {0.0.1.00000000}.{1b56dee2}")
+
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")))
+        self.until(lambda: cap.poll() == 1)
+        self.assertEqual(cap.error, t("{channel} could not reconnect: {error}",
+                                      channel=t("Microphone"),
+                                      error=t("the device is no longer connected")))
+        self.assertEqual(cap.capture_issues[0]["reason"],
+                         t("the device is no longer connected"))
+        self.assertGreater(len(attempts), 1)
+
+    def test_another_reopen_failure_keeps_its_own_text(self):
+        def microphone():
+            raise OSError("the endpoint is busy")
+
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")))
+        self.until(lambda: cap.poll() == 1)
+        self.assertIn("the endpoint is busy", cap.error)
+        self.assertNotIn(t("the device is no longer connected"), cap.error)
+
     def test_windows_factories_keep_explicit_ids_and_follow_defaults(self):
         def device(device_id):
             made = mock.Mock()
@@ -2180,6 +2256,8 @@ class RecoveringLoopback(DikteTest):
         card.default_microphone.return_value = mic
         card.default_speaker.return_value = speaker
         card.get_microphone.side_effect = lambda target, **kw: device(target)
+        card.all_microphones.side_effect = lambda **kw: [
+            device("selected-mic"), device("selected-speaker")]
         with mock.patch.object(audio, "_meeting_libraries", return_value=card), \
                 mock.patch.object(audio, "_wasapi_name", side_effect=lambda x: x), \
                 mock.patch.object(audio, "_LoopbackCapture") as capture:
@@ -2190,11 +2268,146 @@ class RecoveringLoopback(DikteTest):
             self.assertEqual(options["factories"][0]()[1], "mic-2")
             self.assertEqual(options["factories"][1]()[1], "speaker-2")
             self.assertEqual(options["device_checks"][0](), "mic-2")
+            self.assertEqual(options["chosen"], (False, False))
             audio._open_capture_windows("selected-mic", "selected-speaker")
             options = capture.call_args.kwargs
+            self.assertEqual(options["chosen"], (True, True))
             self.assertEqual(options["factories"][0]()[1], "selected-mic")
             self.assertEqual(options["factories"][1]()[1], "selected-speaker")
-            self.assertEqual(options["device_checks"], (None, None))
+            self.assertEqual(options["device_checks"][0](), "selected-mic")
+            self.assertEqual(options["device_checks"][1](), "selected-speaker")
+
+    def chosen_devices(self):
+        """A soundcard whose chosen microphone and speaker can be unplugged."""
+        def device(device_id):
+            made = mock.Mock()
+            made.id = device_id
+            made.name = "same friendly name"
+            return made
+        present = {"chosen-mic", "chosen-speaker"}
+        card = mock.Mock()
+        card.default_microphone.side_effect = lambda: device("default-mic")
+        card.default_speaker.side_effect = lambda: device("default-speaker")
+
+        def get_microphone(target, include_loopback=False):
+            if target not in present and target not in ("default-speaker",):
+                raise IndexError(f"no device with id {target}")
+            return device(target)
+
+        card.get_microphone.side_effect = get_microphone
+
+        def listing(include_loopback=False):
+            return [device(d) for d in sorted(present)
+                    if include_loopback or d == "chosen-mic"]
+
+        card.all_microphones.side_effect = listing
+        card.all_speakers.side_effect = lambda: [device("default-speaker")]
+        patches = (mock.patch.object(audio, "_meeting_libraries", return_value=card),
+                   mock.patch.object(audio, "_wasapi_name", side_effect=lambda x: x),
+                   mock.patch.object(audio, "_LoopbackCapture"))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return card, present
+
+    def test_a_chosen_device_that_goes_is_stood_in_for_by_the_default(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        self.assertEqual(options["factories"][0]()[1], "chosen-mic")
+        self.assertEqual(options["factories"][1]()[1], "chosen-speaker")
+        present.clear()
+        self.assertEqual(options["device_checks"][0](), "default-mic")
+        self.assertEqual(options["device_checks"][1](), "default-speaker")
+        self.assertEqual(options["factories"][0]()[1], "default-mic")
+        self.assertEqual(options["factories"][1]()[1], "default-speaker")
+
+    def test_a_chosen_device_that_comes_back_is_returned_to(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        self.assertEqual(options["device_checks"][0](), "default-mic")
+        present.update({"chosen-mic", "chosen-speaker"})
+        self.assertEqual(options["device_checks"][0](), "chosen-mic")
+        self.assertEqual(options["device_checks"][1](), "chosen-speaker")
+        self.assertEqual(options["factories"][0]()[1], "chosen-mic")
+
+    def test_with_neither_the_chosen_device_nor_a_default_the_open_fails(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        card.default_microphone.side_effect = OSError("no default microphone")
+        with self.assertRaises(OSError):
+            options["factories"][0]()
+        with self.assertRaises(OSError):
+            options["device_checks"][0]()
+
+    def test_the_presence_check_never_reads_a_device_name(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+
+        def unreadable(device_id):
+            made = mock.Mock()
+            made.id = device_id
+            type(made).name = mock.PropertyMock(side_effect=OSError("name unreadable"))
+            return made
+
+        card.all_microphones.side_effect = lambda include_loopback=False: [
+            unreadable("chosen-mic"), unreadable("chosen-speaker"),
+            unreadable("somebody-else")]
+        card.get_microphone.side_effect = AssertionError("a lookup by id reads every name")
+        self.assertEqual(options["device_checks"][0](), "chosen-mic")
+        self.assertEqual(options["device_checks"][1](), "chosen-speaker")
+
+    def test_with_no_device_left_at_all_the_lookup_says_so_in_words(self):
+        """soundcard raises a bare COM code, not IndexError, when the machine
+        has no endpoint of the kind: that is the "gone" case the words are for."""
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        card.default_microphone.side_effect = RuntimeError("Error 0x80070490")
+        card.default_speaker.side_effect = RuntimeError("Error 0x80070490")
+        card.all_microphones.side_effect = lambda **kw: []
+        card.all_speakers.side_effect = lambda: []
+        gone = t("the device is no longer connected")
+        for call in (options["factories"][0], options["device_checks"][0],
+                     options["factories"][1], options["device_checks"][1]):
+            with self.assertRaises(OSError) as raised:
+                call()
+            self.assertEqual(str(raised.exception), gone)
+
+    def test_a_default_lookup_failing_with_devices_listed_keeps_its_own_text(self):
+        card, present = self.chosen_devices()
+        audio._open_capture_windows("chosen-mic", "chosen-speaker")
+        options = audio._LoopbackCapture.call_args.kwargs
+        present.clear()
+        card.default_microphone.side_effect = RuntimeError("Error 0x88890004")
+        card.all_microphones.side_effect = lambda **kw: [mock.Mock(id="other")]
+        with self.assertRaises(RuntimeError):
+            options["factories"][0]()
+
+    def test_a_meeting_stays_recording_through_its_chosen_device_leaving(self):
+        """The whole channel, not the factories: the stand-in opens, the gap
+        is marked, and the recording goes on rather than failing."""
+        chosen_here = [True]
+        microphone = mock.Mock(side_effect=lambda: (
+            self.Stream(0.5), "chosen" if chosen_here[0] else "default"))
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")),
+                           (lambda: "chosen" if chosen_here[0] else "default", None))
+        self.until(lambda: microphone.call_count == 1)
+        chosen_here[0] = False
+        self.until(lambda: microphone.call_count == 2 and
+                   cap.capture_issues[0]["end"] is not None)
+        chosen_here[0] = True
+        self.until(lambda: microphone.call_count == 3 and
+                   cap.capture_issues[-1]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(len(cap.capture_issues), 2)
+        self.assertEqual(cap.poll(), 0)
 
 
 class MeetingToWav(DikteTest):
@@ -2422,3 +2635,106 @@ class MeetingToWav(DikteTest):
         self.assertTrue([e for e in entries
                          if getpass.getuser().lower() in e.lower()],
                         "the account that owns the meeting cannot read it")
+
+
+class ScriptedProcess(FakeProcess):
+    """A recorder that does something just before a numbered read of stdout,
+    so that a mute lands between two blocks of a buffer otherwise read in a
+    moment. Reads count from 1."""
+
+    def __init__(self, data, before):
+        super().__init__(data)
+        self._data = self.stdout
+        self.stdout = self
+        self._before = before
+        self._reads = 0
+
+    def read(self, count):
+        self._reads += 1
+        action = self._before.get(self._reads)
+        if action:
+            action()
+        return self._data.read(count)
+
+
+class MutedMicrophone(DikteTest):
+    """While Teams says muted, the left channel of the file says nothing.
+
+    Teams keeps the microphone open when somebody mutes, so the recorder
+    writes the silence itself.
+    """
+
+    capture_patches = MeetingToWav.capture_patches
+
+    def record(self, data, before_read=None, name="muted.wav"):
+        """Record `data`; `before_read` maps a read number to what is done
+        with the recorder just before it, and gets the recorder."""
+        recorder = audio.MeetingRecorder()
+        warnings, levels = [], []
+        recorder.warned.connect(warnings.append)
+        recorder.levels.connect(lambda mine, theirs: levels.append((mine, theirs)))
+        path = str(self.path("meetings", name))
+        before = {number: (lambda act=act: act(recorder))
+                  for number, act in (before_read or {}).items()}
+        with self.capture_patches(ScriptedProcess(data, before)):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            _app.processEvents()
+            recorder.stop()
+            settle(recorder)
+        return recorder, path, warnings, levels
+
+    def channels(self, path):
+        with contextlib.closing(wave.open(path, "rb")) as wav:
+            samples = array.array("h")
+            samples.frombytes(wav.readframes(wav.getnframes()))
+        return samples[0::2], samples[1::2]
+
+    def test_a_muted_block_is_written_with_a_silent_left_channel(self):
+        block = audio.CHUNK_FRAMES * 16
+        source = tone(3.0)
+        _, path, _, levels = self.record(
+            stereo(source, source),
+            {17: lambda r: r.set_mic_muted(True),
+             33: lambda r: r.set_mic_muted(False)})
+        left, right = self.channels(path)
+        original = array.array("h")
+        original.frombytes(source)
+        self.assertEqual(list(left[block:2 * block]), [0] * block)
+        self.assertEqual(right, original)
+        self.assertEqual(left[:block], original[:block])
+        self.assertEqual(left[2 * block:], original[2 * block:])
+        self.assertEqual(levels[16][0], 0.0)
+        self.assertGreater(levels[16][1], 0.0)
+        self.assertGreater(levels[15][0], 0.0)
+
+    def test_a_mute_longer_than_the_quiet_window_raises_no_warning(self):
+        seconds = audio.QUIET_MIC_SECONDS + 2
+        _, _, warnings, _ = self.record(
+            stereo(tone(seconds), tone(seconds)),
+            {1: lambda r: r.set_mic_muted(True)})
+        self.assertEqual(warnings, [])
+
+    def test_a_new_recording_starts_unmuted(self):
+        recorder, _, _, _ = self.record(
+            stereo(tone(0.5), tone(0.5)),
+            {1: lambda r: r.set_mic_muted(True)})
+        path = str(self.path("meetings", "second.wav"))
+        with self.capture_patches(FakeProcess(stereo(tone(0.5), tone(0.5)))):
+            recorder.start(path, "a microphone", "some speakers")
+            recorder._thread.join(timeout=5)
+            recorder.stop()
+            settle(recorder)
+        left, _ = self.channels(path)
+        self.assertTrue(any(left))
+
+    @staticmethod
+    def pairs(left, right):
+        return stereo(array.array("h", left).tobytes(),
+                      array.array("h", right).tobytes())
+
+    def test_silence_left_leaves_the_right_channel_alone(self):
+        self.assertEqual(audio._silence_left(self.pairs([1, 2], [3, 4])),
+                         self.pairs([0, 0], [3, 4]))
+
+

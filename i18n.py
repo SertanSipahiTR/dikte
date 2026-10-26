@@ -931,10 +931,17 @@ TR = {
     "The microphone stopped delivering audio.": "Mikrofondan ses akışı durdu.",
     "The audio device stopped responding.": "Ses aygıtı yanıt vermeyi durdurdu.",
     "The default audio device changed.": "Varsayılan ses aygıtı değişti.",
+    "The chosen audio device left or came back.":
+        "Seçilen ses aygıtı ayrıldı ya da geri geldi.",
+    "the device is no longer connected": "aygıt artık bağlı değil",
     "Some audio is missing. The transcript and minutes cover only the "
     "captured audio.":
         "Sesin bir bölümü eksik. Döküm ve tutanak yalnızca kaydedilen "
         "sesi kapsıyor.",
+    "Teams mute state could not be read. The microphone channel includes "
+    "the moments you were muted.":
+        "Teams mute durumu okunamadı. Mikrofon kanalı mute olduğunuz "
+        "anları da içeriyor.",
     "Recording stopped: {error}": "Kayıt durdu: {error}",
     "unknown time": "bilinmeyen zaman",
     "end of recording": "kayıt sonu",
@@ -951,10 +958,6 @@ TR = {
     "{error}\n\nThe recording has been kept. Settings → Minutes can try again.":
         "{error}\n\nSes kaydı duruyor. Ayarlar → Tutanaklar üzerinden yeniden "
         "denenebilir.",
-    "Recording saved. The previous meeting is still being written up, so start "
-    "this one from Settings → Minutes when it is done.":
-        "Kayıt saklandı. Önceki toplantının tutanağı hâlâ çıkarılıyor; bu kaydı o "
-        "bitince Ayarlar → Tutanaklar üzerinden başlat.",
     "The recording stopped on its own; the sound device may have gone away. "
     "Keeping what was captured.":
         "Kayıt kendiliğinden durdu, ses aygıtı çekilmiş olabilir. O ana kadar "
@@ -1191,4 +1194,28 @@ TR = {
     "{error} Trying again ({attempt}/{total})…":
         "{error} Yeniden deneniyor ({attempt}/{total})…",
     "{model} cannot tell speakers apart.": "{model} konuşmacıları ayıramıyor.",
+    "Teams meeting": "Teams toplantısı",
+    "Teams call": "Teams görüşmesi",
+    "Teams": "Teams",
+    "Record it for the minutes? Let the participants know you are recording.":
+        "Tutanak için kaydedeyim mi? Katılımcılara kayıt aldığınızı bildirin.",
+    "Teams is using the microphone, but the meeting could not be recognised. "
+    "Record it?":
+        "Teams mikrofonu kullanıyor, toplantı tanınamadı. Kaydedeyim mi?",
+    "Record": "Kaydet",
+    "Not this time": "Bu sefer değil",
+    "Recording the Teams meeting.": "Teams toplantısı kaydediliyor.",
+    "Cancel the recording": "Kaydı iptal et",
+    "Ask": "Sor",
+    "Start automatically": "Otomatik başlat",
+    "Take the title and participants from the Outlook calendar":
+        "Başlığı ve katılımcıları Outlook takviminden al",
+    "Teams' window could not be read, so meetings are recognised only by the "
+    "microphone and the mute state is unknown.":
+        "Teams penceresi okunamadı. Toplantılar yalnız mikrofondan tanınıyor ve "
+        "mute durumu bilinmiyor.",
+    "A meeting is already being recorded, so {title} is not.":
+        "Zaten bir toplantı kaydediliyor, bu yüzden {title} kaydedilmiyor.",
+    "A meeting is already being recorded, so this one is not.":
+        "Zaten bir toplantı kaydediliyor, bu yüzden bu toplantı kaydedilmiyor.",
 }

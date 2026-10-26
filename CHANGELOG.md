@@ -7,6 +7,13 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Teams meetings on Windows: Dikte notices a Microsoft Teams meeting in the
+  Teams desktop app, asks in a small card whether to record it, and stops
+  when the meeting ends. The meeting is named from the Outlook calendar when
+  classic Outlook is already running. The Windows build now carries the
+  UI Automation wrapper this needs.
+
 ## [1.6.0] — 2026-10-21
 
 ### Added
