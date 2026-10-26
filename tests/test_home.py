@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from PyQt6.QtCore import QTimer
+from PyQt6.QtTest import QTest
 from PyQt6.QtGui import QCloseEvent, QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -125,6 +127,51 @@ class TheHome(DikteTest):
         hidden.assert_called_once()
         self.assertTrue(window.isVisibleTo(window.parent()) or True)
         self.assertIsNotNone(app.runs)   # nothing was shut down
+
+    def quit_asked(self, ask):
+        """Whether the loop ended by itself, and ran what hangs on aboutToQuit
+        once, when `ask` was made with the home window shown."""
+        self.enterContext(mock.patch.object(dikte.signal, "set_wakeup_fd"))
+        self.enterContext(mock.patch.object(dikte.signal, "signal"))
+        self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
+        conf = self.config(transcribe_provider="groq", groq_api_key="a-key")
+        app = dikte.Dikte(_app, conf, dikte.build_parts(conf))
+        app.home = window = home_ui.HomeWindow(app)
+        window.show()
+        # Qt only closes a window the platform shows; the loop is run until it does.
+        QTest.qWaitForWindowExposed(window)
+        plumbing = dikte.install_signal_handlers(_app)
+        self.addCleanup(plumbing[0].close)
+        self.addCleanup(plumbing[1].close)
+        self.addCleanup(plumbing[2].setEnabled, False)
+        ended = []
+        _app.aboutToQuit.connect(lambda: ended.append("about"))
+        self.addCleanup(_app.aboutToQuit.disconnect)
+        stalled = QTimer()
+        stalled.setSingleShot(True)
+        stalled.timeout.connect(lambda: (ended.append("stalled"), _app.exit()))
+        stalled.start(2000)
+        QTimer.singleShot(0, lambda: ask(app, plumbing))
+        _app.exec()
+        stalled.stop()
+        window.hide()
+        return ended
+
+    def test_the_tray_quits_on_the_first_ask(self):
+        """Qt closes the visible windows before it quits and gives up if one
+        refuses, even one that put itself away: the first Quit left the
+        application up and the second one worked."""
+        self.assertEqual(self.quit_asked(
+            lambda app, plumbing: app.quit_action.trigger()), ["about"])
+
+    def test_the_ipc_verb_quits_on_the_first_ask(self):
+        self.assertEqual(self.quit_asked(
+            lambda app, plumbing: app.handle({"cmd": "quit"}, lambda reply: None)),
+            ["about"])
+
+    def test_a_signal_quits_on_the_first_ask(self):
+        self.assertEqual(self.quit_asked(
+            lambda app, plumbing: plumbing[1].send(b"x")), ["about"])
 
     def test_the_tray_can_bring_the_window_back(self):
         app, window = self.home()

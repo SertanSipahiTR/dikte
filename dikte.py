@@ -489,7 +489,7 @@ class Dikte:
         self.menu.addSeparator()
 
         self.quit_action = QAction(t("Quit"), self.menu)
-        self.quit_action.triggered.connect(self.app.quit)
+        self.quit_action.triggered.connect(lambda: quit_application(self.app))
         self.menu.addAction(self.quit_action)
 
         self.tray.setContextMenu(self.menu)
@@ -751,7 +751,7 @@ class Dikte:
                 "home": self.open_home,
                 "reload": self.reload_settings,
                 "restart": self.restart,
-                "quit": self.app.quit,
+                "quit": lambda: quit_application(self.app),
             }.get(cmd)
             if handler is None:
                 reply({"ok": False, "error": f"unknown command: {cmd}"})
@@ -2324,6 +2324,21 @@ def install_excepthook():
     sys.excepthook = note_uncaught
 
 
+def quit_application(app):
+    """End the application: on the first ask, whatever windows are open.
+
+    Qt closes the visible windows before it quits and gives up if one refuses,
+    and the home window does refuse - it puts itself away instead - so a quit
+    asked for with it open only hid it and the second one worked. The windows
+    are closed here first; the one that hides is hidden by then, and the quit
+    finds nothing left to ask. aboutToQuit still runs shutdown(), once.
+    """
+    for window in app.topLevelWidgets():
+        if window.isVisible():
+            window.close()
+    app.quit()
+
+
 def install_signal_handlers(app):
     """Quit properly on the signals a session sends, rather than dying where we stand.
 
@@ -2349,7 +2364,7 @@ def install_signal_handlers(app):
     def woken():
         with contextlib.suppress(OSError):
             reader.recv(64)
-        app.quit()          # aboutToQuit runs shutdown()
+        quit_application(app)   # aboutToQuit runs shutdown()
 
     notifier.activated.connect(woken)
     for sig in _shutdown_signals():
