@@ -25,18 +25,28 @@ def item(subject="Weekly", start=NOW - timedelta(minutes=5), hours=1,
 
 
 class Picking(unittest.TestCase):
-    def test_the_one_teams_meeting_on_now_is_it(self):
+    def test_the_meeting_on_now_whose_subject_is_in_the_title_is_it(self):
         mine = item("Budget")
         later = item("Later", start=NOW + timedelta(hours=3))
-        self.assertIs(outlook.pick_meeting([later, mine], "Teams", NOW), mine)
+        self.assertIs(outlook.pick_meeting([later, mine], "Budget | Microsoft Teams", NOW), mine)
+
+    def test_a_lone_meeting_on_now_is_not_taken_for_another_window(self):
+        # An ad hoc call while a calendar meeting is on: its name and people
+        # would be wrong, so none is better.
+        self.assertIsNone(outlook.pick_meeting([item("Budget")],
+                                               "Ada | Microsoft Teams", NOW))
+
+    def test_a_bare_teams_window_title_does_not_name_a_lone_meeting(self):
+        # A call before Teams has renamed its window.
+        self.assertIsNone(outlook.pick_meeting([item("Budget")], "Microsoft Teams", NOW))
 
     def test_an_all_day_item_is_never_it(self):
         self.assertIsNone(outlook.pick_meeting([item(all_day=True)], "Weekly", NOW))
 
     def test_a_meeting_fifteen_minutes_early_counts_sixteen_does_not(self):
         at = lambda minutes: [item(start=NOW + timedelta(minutes=minutes))]
-        self.assertIsNotNone(outlook.pick_meeting(at(15), "", NOW))
-        self.assertIsNone(outlook.pick_meeting(at(16), "", NOW))
+        self.assertIsNotNone(outlook.pick_meeting(at(15), "Weekly - Teams", NOW))
+        self.assertIsNone(outlook.pick_meeting(at(16), "Weekly - Teams", NOW))
 
     def test_two_at_once_are_told_apart_by_the_window_title(self):
         a, b = item("Budget review"), item("Standup")
@@ -59,7 +69,7 @@ class Picking(unittest.TestCase):
     def test_the_meeting_comes_out_as_a_title_and_a_participant_list(self):
         with mock.patch.object(outlook, "calendar_items",
                                return_value=[item("Budget", participants=("Ada", "Bob"))]):
-            self.assertEqual(outlook.current_meeting("", NOW),
+            self.assertEqual(outlook.current_meeting("Budget - Teams", NOW),
                              {"subject": "Budget", "participants": "Ada\nBob"})
         with mock.patch.object(outlook, "calendar_items", return_value=[]):
             self.assertIsNone(outlook.current_meeting("", NOW))
