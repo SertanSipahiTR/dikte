@@ -1914,9 +1914,9 @@ class RecoveringLoopback(DikteTest):
             time.sleep(0.005)
         self.assertTrue(predicate(), "capture did not reach the expected state")
 
-    def capture(self, factories, checks=None):
+    def capture(self, factories, checks=None, chosen=(False, False)):
         cap = audio._LoopbackCapture(None, None, factories=factories,
-                                     device_checks=checks)
+                                     device_checks=checks, chosen=chosen)
         self.addCleanup(cap.wait, 1)
         self.addCleanup(cap.terminate)
         return cap
@@ -2170,6 +2170,19 @@ class RecoveringLoopback(DikteTest):
         self.assertEqual(system.call_count, 1)
         self.assertIn("default audio device changed", cap.capture_issues[0]["reason"])
 
+    def test_a_chosen_devices_channel_says_the_chosen_device_left_or_came_back(self):
+        current = ["before"]
+        microphone = mock.Mock(side_effect=lambda: (self.Stream(0.5), current[0]))
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "fixed")),
+                           (lambda: current[0], None), chosen=(True, False))
+        self.until(lambda: microphone.call_count == 1)
+        current[0] = "after"
+        self.until(lambda: microphone.call_count == 2 and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(cap.capture_issues[0]["reason"],
+                         t("The chosen audio device left or came back."))
+
     def test_a_reopen_that_finds_the_device_gone_says_so_in_words(self):
         attempts = []
 
@@ -2216,8 +2229,10 @@ class RecoveringLoopback(DikteTest):
             self.assertEqual(options["factories"][0]()[1], "mic-2")
             self.assertEqual(options["factories"][1]()[1], "speaker-2")
             self.assertEqual(options["device_checks"][0](), "mic-2")
+            self.assertEqual(options["chosen"], (False, False))
             audio._open_capture_windows("selected-mic", "selected-speaker")
             options = capture.call_args.kwargs
+            self.assertEqual(options["chosen"], (True, True))
             self.assertEqual(options["factories"][0]()[1], "selected-mic")
             self.assertEqual(options["factories"][1]()[1], "selected-speaker")
             self.assertEqual(options["device_checks"][0](), "selected-mic")

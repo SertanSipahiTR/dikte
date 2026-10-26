@@ -482,7 +482,7 @@ class _LoopbackCapture:
     """
 
     def __init__(self, mic_stream, system_stream, *, factories=None,
-                 device_checks=None):
+                 device_checks=None, chosen=(False, False)):
         self._buffers = [bytearray(), bytearray()]
         self._out = bytearray()
         self._lock = threading.Lock()
@@ -495,6 +495,10 @@ class _LoopbackCapture:
         self.stdout = _CaptureReader(self)
         self._factories = factories
         self._device_checks = device_checks or (None, None)
+        # Per channel: whether its device was picked by the user, so that a
+        # changed check means that device left or came back rather than that
+        # Windows' default moved.
+        self._chosen = chosen
         self._started = time.monotonic()
         self._last_data = [self._started, self._started]
         self._last_return = [self._started, self._started]
@@ -750,6 +754,9 @@ class _LoopbackCapture:
                         if check is not None and now - last_check >= CAPTURE_DEVICE_CHECK_SECONDS:
                             last_check = now
                             if check() != device_id:
+                                if self._chosen[index]:
+                                    raise OSError(t("The chosen audio device left "
+                                                    "or came back."))
                                 raise OSError(t("The default audio device changed."))
                         if len(block):
                             data = _to_s16(block)
@@ -1021,11 +1028,14 @@ def _open_capture_windows(mic_target, system_target):
         return device.recorder(samplerate=RATE, channels=1,
                                blocksize=CHUNK_FRAMES), identity(device)
 
-    # A chosen device is a preference, not a requirement: the channel reopens
-    # on the default when the chosen one goes, and back on it when it returns,
-    # as it does for a default that changes.
+    # Once the recording runs, a chosen device is a preference, not a
+    # requirement: the channel reopens on the default when the chosen one
+    # goes, and back on it when it returns, as it does for a default that
+    # changes. At the start it is a requirement: a missing one is reported,
+    # not guessed at (the lookups above).
     return _LoopbackCapture(
         None, None, factories=(open_microphone, open_system),
+        chosen=(bool(mic_target), bool(system_target)),
         device_checks=((lambda: identity(microphone_now())) if mic_target
                        else (lambda: identity(card.default_microphone())),
                        (lambda: identity(system_now())) if system_target

@@ -931,6 +931,8 @@ TR = {
     "The microphone stopped delivering audio.": "Mikrofondan ses akışı durdu.",
     "The audio device stopped responding.": "Ses aygıtı yanıt vermeyi durdurdu.",
     "The default audio device changed.": "Varsayılan ses aygıtı değişti.",
+    "The chosen audio device left or came back.":
+        "Seçilen ses aygıtı ayrıldı ya da geri geldi.",
     "the device is no longer connected": "aygıt artık bağlı değil",
     "Some audio is missing. The transcript and minutes cover only the "
     "captured audio.":
