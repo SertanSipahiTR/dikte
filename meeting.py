@@ -284,10 +284,16 @@ class MeetingPipeline(QObject):
                         continue
                     # Restore trimmed times before adding this chunk's offset.
                     sent, kept = self._trimmed(chunk_path, chunk_dir, index)
-                    heard_here = filetranscribe.restore_times(
-                        api.transcribe_segments(target, sent, language=language,
-                                                prompt=hint, aborter=self._abort),
-                        kept)
+                    # A chime or a device's tone is loud enough to be sent and
+                    # has no words in it: this side said nothing here, which
+                    # is not a failure while the other side spoke.
+                    try:
+                        answer = api.transcribe_segments(
+                            target, sent, language=language, prompt=hint,
+                            aborter=self._abort)
+                    except api.EmptyTranscript:
+                        continue
+                    heard_here = filetranscribe.restore_times(answer, kept)
                     heard = filetranscribe.stitch(heard, [
                         (start + offset, end + offset, text)
                         for start, end, text in heard_here

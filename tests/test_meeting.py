@@ -860,6 +860,47 @@ class Pipeline(DikteTest):
             worker._work(cfg.read_meetings()[0])
         self.assertIn("Stopped.", progress)
 
+    def test_a_side_with_sound_but_no_words_is_a_side_that_said_nothing(self):
+        """Smoke test, 2026-10-26: a device's tones and Teams' chimes on the
+        system channel were loud enough to be sent, the model heard no words
+        in them, and its empty answer failed the whole meeting although the
+        microphone side had a minute of speech."""
+        answers = iter([[(0.0, 1.0, "hello")],
+                        api.EmptyTranscript("Transcript came back empty.")])
+        heard = []
+
+        def transcribe(*args, **kwargs):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def cleanup(text, *args, **kwargs):
+            heard.append(text)
+            return "# Kickoff\n\nAgreed."
+
+        worker = meeting.MeetingPipeline(self.conf)
+        done, failures = [], []
+        worker.finished.connect(lambda *args: done.append(args))
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments", side_effect=transcribe), \
+                mock.patch.object(api, "cleanup", side_effect=cleanup):
+            worker._work(cfg.read_meetings()[0])
+        self.assertEqual(failures, [])
+        self.assertEqual(done[0], (self.base, "Kickoff"))
+        self.assertIn("hello", heard[0])
+
+    def test_no_words_on_either_side_is_still_a_failure(self):
+        worker = meeting.MeetingPipeline(self.conf)
+        failures = []
+        worker.failed.connect(lambda *args: failures.append(args))
+        with mock.patch.object(api, "transcribe_segments",
+                               side_effect=api.EmptyTranscript("empty")):
+            worker._work(cfg.read_meetings()[0])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Neither side of the recording had any speech in it.",
+                      failures[0][1])
+
     def test_a_recording_becomes_a_document(self):
         done, failures = self.run_pipeline()
         self.assertEqual(failures, [])

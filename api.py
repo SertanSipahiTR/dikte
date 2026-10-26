@@ -151,6 +151,10 @@ class ApiError(Exception):
                           if retryable is None else bool(retryable))
 
 
+class EmptyTranscript(ApiError):
+    """The model answered and heard no words: the audio had no speech in it."""
+
+
 class Aborted(Exception):
     """A request that was cut off from another thread rather than answered."""
 
@@ -815,7 +819,7 @@ def transcribe(target, audio_path, language="", prompt="", timeout=300, aborter=
     )
     text = SPEECH[target.provider].text(data.get("text") or "").strip()
     if not text:
-        raise ApiError(t("Transcript came back empty."))
+        raise EmptyTranscript(t("Transcript came back empty."))
     return text
 
 
@@ -855,7 +859,7 @@ def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
     if not out:
         text = row.text(data.get("text") or "").strip()
         if not text:
-            raise ApiError(t("Transcript came back empty."))
+            raise EmptyTranscript(t("Transcript came back empty."))
         out = [(0.0, 0.0, text)]
     return out
 
@@ -888,7 +892,7 @@ def transcribe_speakers(target, audio_path, language="", prompt="", timeout=300,
     if not out:
         text = (data.get("text") or "").strip()
         if not text:
-            raise ApiError(t("Transcript came back empty."))
+            raise EmptyTranscript(t("Transcript came back empty."))
         out = [(0.0, 0.0, text, None)]
     return out
 
