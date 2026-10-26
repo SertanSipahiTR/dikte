@@ -1062,13 +1062,13 @@ class TeamsWatcher(QObject):
     before the process does.
     """
 
-    asked = pyqtSignal(str, str)                 # kind, title
+    asked = pyqtSignal(str, str)                 # kind, the meeting's name
     withdrawn = pyqtSignal()
     start_requested = pyqtSignal(str, str, bool)  # kind, title, asked
     stop_requested = pyqtSignal()
     mute_changed = pyqtSignal(object)            # True, False or None (not known)
     limited = pyqtSignal()
-    busy = pyqtSignal(str)                       # the title not recorded
+    busy = pyqtSignal(str)                       # the name not recorded
     # A reading, from the reading thread: its run and number, whether Teams
     # holds the microphone, uia_ok, the windows, and when it was made.
     _reading = pyqtSignal(object, int, bool, bool, object, float)
