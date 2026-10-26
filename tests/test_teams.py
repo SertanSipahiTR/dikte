@@ -14,6 +14,7 @@ is open on it or not, and the watcher that carries their readings to the
 rules and the rules' answers out as signals, fed readings by hand.
 """
 
+import threading
 import unittest
 from unittest import mock
 
@@ -543,17 +544,30 @@ class ReadingTheWindows(unittest.TestCase):
         self.assertEqual(searched, [1, 5, 6, 7])
 
 
+def off_the_main_thread(read):
+    """What `read` returns, read on a thread of its own, as the watcher
+    reads. comtypes stays in the apartment of the thread that first imports
+    it, and the runner's main thread is in none - offscreen Qt puts it in
+    none - so read there, it would be left in the multithreaded one, and
+    soundcard, imported on it by a later test, would fail to load."""
+    answer = []
+    thread = threading.Thread(target=lambda: answer.append(read()))
+    thread.start()
+    thread.join()
+    return answer[0]
+
+
 class OnThisMachine(unittest.TestCase):
     """The readers against the machine the suite runs on, with Teams open on
     it or not: they answer in the shapes the rules take, and never fail."""
 
     @windows_only
     def test_the_microphone_record_can_be_read(self):
-        self.assertIsInstance(teams.mic_in_use(), bool)
+        self.assertIsInstance(off_the_main_thread(teams.mic_in_use), bool)
 
     @windows_only
     def test_teams_windows_come_back_as_observations(self):
-        uia_ok, windows = teams.read_windows()
+        uia_ok, windows = off_the_main_thread(teams.read_windows)
         self.assertIsInstance(uia_ok, bool)
         self.assertIsInstance(windows, tuple)
         for window in windows:
@@ -563,7 +577,8 @@ class OnThisMachine(unittest.TestCase):
 
     @windows_only
     def test_endpoints_are_ids_or_empty(self):
-        for endpoints in (teams.teams_endpoints(), teams.default_endpoints()):
+        for endpoints in (off_the_main_thread(teams.teams_endpoints),
+                          off_the_main_thread(teams.default_endpoints)):
             with self.subTest(endpoints=endpoints):
                 self.assertEqual(len(endpoints), 2)
                 for endpoint in endpoints:
