@@ -1192,7 +1192,7 @@ TR = {
         "{error} Yeniden deneniyor ({attempt}/{total})…",
     "{model} cannot tell speakers apart.": "{model} konuşmacıları ayıramıyor.",
     "Teams meeting": "Teams toplantısı",
-    "Teams call": "Teams araması",
+    "Teams call": "Teams görüşmesi",
     "Teams": "Teams",
     "Record it for the minutes? Let the participants know you are recording.":
         "Tutanak için kaydedeyim mi? Katılımcılara kayıt aldığınızı bildirin.",
