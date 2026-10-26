@@ -722,8 +722,23 @@ class _LoopbackCapture:
                 with self._arrived:
                     self._arrived.notify_all()
 
+    def _device_changed(self, index):
+        """Name a gap by what happened to the device, not by the code it died of.
+
+        A stand-in or a return is routine, and what the stream failed with
+        (a bare 'Error 0x100000001' from Stop) says nothing to whoever reads
+        the minutes.
+        """
+        with self._arrived:
+            issue = self._open_issues[index]
+            if issue is not None:
+                issue["reason"] = (
+                    t("The chosen audio device left or came back.")
+                    if self._chosen[index] else t("The default audio device changed."))
+
     def _drain_recovering(self, index):
         attempts = 0
+        opened = None
         while not self._stop.is_set():
             try:
                 try:
@@ -732,6 +747,9 @@ class _LoopbackCapture:
                     # What soundcard raises for an id it finds no device
                     # with, in its own English and with the endpoint's id.
                     raise OSError(t("the device is no longer connected")) from exc
+                if opened is not None and device_id != opened:
+                    self._device_changed(index)
+                opened = device_id
                 if self._stop.is_set():
                     # Enter/exit on the owning thread also releases a recorder
                     # created just as Stop was pressed.

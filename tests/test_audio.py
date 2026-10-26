@@ -2183,6 +2183,43 @@ class RecoveringLoopback(DikteTest):
         self.assertEqual(cap.capture_issues[0]["reason"],
                          t("The chosen audio device left or came back."))
 
+    def stand_in_after_a_failure(self, chosen):
+        """The stream on device "first" dies of a raw COM code; the reopen
+        lands on another device."""
+        class Dying(self.Stream):
+            def record(self, numframes=None):
+                raise OSError("Error 0x100000001")
+
+        microphone = mock.Mock(side_effect=[(Dying(0.5), "first")] +
+                               [(self.Stream(0.5), "second")] * 5)
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")),
+                           chosen=(chosen, False))
+        self.until(lambda: cap.capture_issues and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        return cap.capture_issues[0]["reason"]
+
+    def test_a_chosen_device_replaced_after_a_failure_does_not_blame_a_com_code(self):
+        self.assertEqual(self.stand_in_after_a_failure(True),
+                         t("The chosen audio device left or came back."))
+
+    def test_a_default_replaced_after_a_failure_does_not_blame_a_com_code(self):
+        self.assertEqual(self.stand_in_after_a_failure(False),
+                         t("The default audio device changed."))
+
+    def test_a_reopen_on_the_same_device_keeps_the_failures_own_text(self):
+        class Dying(self.Stream):
+            def record(self, numframes=None):
+                raise OSError("Error 0x100000001")
+
+        microphone = mock.Mock(side_effect=[(Dying(0.5), "same")] +
+                               [(self.Stream(0.5), "same")] * 5)
+        cap = self.capture((microphone, lambda: (self.Stream(-0.5), "system")))
+        self.until(lambda: cap.capture_issues and
+                   cap.capture_issues[0]["end"] is not None)
+        self.finish(cap)
+        self.assertEqual(cap.capture_issues[0]["reason"], "Error 0x100000001")
+
     def test_a_reopen_that_finds_the_device_gone_says_so_in_words(self):
         attempts = []
 
