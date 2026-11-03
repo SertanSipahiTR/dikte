@@ -1218,4 +1218,11 @@ TR = {
         "Zaten bir toplantı kaydediliyor, bu yüzden {title} kaydedilmiyor.",
     "A meeting is already being recorded, so this one is not.":
         "Zaten bir toplantı kaydediliyor, bu yüzden bu toplantı kaydedilmiyor.",
+
+    # --- asking about the selected text --------------------------------------
+    "Selected ({count} characters): {preview}": "Seçili ({count} karakter): {preview}",
+    "Nothing selected": "Seçim yok",
+    "The clipboard holds an image, files or a password, so no selection was read.":
+        "Panoda resim, dosya ya da parola var, seçim okunmadı.",
+    "This agent does not read the selection.": "Bu ajan seçimi okumaz.",
 }
