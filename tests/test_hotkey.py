@@ -69,6 +69,11 @@ class Table(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(spec.setting, cfg.DEFAULTS)
 
+    def test_the_selection_key_is_off_until_one_is_picked(self):
+        self.assertEqual(hotkey.SHORTCUTS["assist"].setting, "selection_assist_shortcut")
+        self.assertEqual(hotkey.SHORTCUTS["assist"].fallback, "")
+        self.assertEqual(hotkey.SHORTCUTS["assist"].verb, "assist")
+
     def test_a_hold_has_a_key_of_its_own_in_the_table(self):
         """Off until you pick one, like cancel: the tray menu holds it too."""
         self.assertEqual(hotkey.SHORTCUTS["pause"].setting, "pause_shortcut")

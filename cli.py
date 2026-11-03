@@ -45,7 +45,7 @@ GUI_VERBS = {"", "home", "settings", "toggle", "ask", "meeting"}
 # Asking a process that is not there to stop, cancel or quit is not a failure;
 # it is already in the state that was asked for.
 IDEMPOTENT_VERBS = {"cancel", "stop", "quit", "restart", "ask-cancel",
-                    "ask-reset", "meeting-cancel", "pause"}
+                    "ask-reset", "meeting-cancel", "pause", "assist"}
 
 _app = None
 
@@ -960,6 +960,8 @@ def build_parser():
 
     leaf(subs, "cancel", "throw away the recording").set_defaults(func=cmd_cancel)
     leaf(subs, "pause", "hold the recording, or take it up again"
+         ).set_defaults(func=cmd_plain)
+    leaf(subs, "assist", "ask the agent about the selected text"
          ).set_defaults(func=cmd_plain)
 
     # --- the agent --------------------------------------------------------

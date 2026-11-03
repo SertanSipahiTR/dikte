@@ -1247,4 +1247,16 @@ TR = {
     "Cancel": "İptal",
     "Closes this and leaves the original text alone.": "Kapatır, asıl metne dokunmaz.",
     "Copy failed": "Kopyalanamadı",
+    "Selected text": "Seçili metin",
+    "Select some text, press this shortcut and say what you want done with it. "
+    "The answer opens in a window of its own, and nothing is pasted until you "
+    "press Apply. Claude Code and OpenRouter read the selection with no tools; "
+    "Codex and Antigravity never read it, and the question goes without it.":
+        "Bir metni seçip bu kısayola bas, ne istediğini söyle. Cevap kendi "
+        "penceresinde açılır, Uygula'ya basmadan hiçbir şey yapıştırılmaz. "
+        "Claude Code ve OpenRouter seçimi araçsız okur; Codex ve Antigravity "
+        "seçimi hiç okumaz, soru seçimsiz gider.",
+    "Ask about the selected text with its own shortcut":
+        "Seçili metin hakkında ayrı bir kısayolla sor",
+    "Only on Windows for now.": "Şimdilik yalnız Windows'ta.",
 }

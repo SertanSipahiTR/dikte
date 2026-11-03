@@ -51,10 +51,13 @@ import ipc  # noqa: E402
 import meeting  # noqa: E402
 import outlook  # noqa: E402
 import paths  # noqa: E402
+import selection  # noqa: E402
 import spawn  # noqa: E402
 import teams  # noqa: E402
 import trayicon  # noqa: E402
 import vad  # noqa: E402
+import worker  # noqa: E402
+from answer_window import AnswerWindow  # noqa: E402
 from i18n import t  # noqa: E402
 from meeting import MeetingPipeline  # noqa: E402
 from overlay import Overlay  # noqa: E402
@@ -230,6 +233,11 @@ def serve(server, handle, bus):
 # The machines the application is wired to. Built for real by build_parts,
 # and by the tests out of fakes, so that a Dikte is always built the one
 # way run_app builds it rather than out of __new__ and a bag of attributes.
+# A question about the selected text while it runs: the read of the selection,
+# the window it was read from (where Apply pastes), and that window's profile
+# (whose key Apply pastes with).
+AssistRun = collections.namedtuple("AssistRun", "grab hwnd profile")
+
 Parts = collections.namedtuple(
     "Parts", "overlay ask_overlay recorder pipeline ask_pipeline "
              "meeting_recorder meetings evdev tray live teams teams_card")
@@ -342,6 +350,16 @@ class Dikte:
         # they take their turn behind it, or the second would be pasted
         # before the first.
         self._after_live = []
+        # The question about the selected text being asked, if one is: the
+        # agent takes one command at a time, so there is at most one.
+        self._assist = None
+        # The window the last such question answered in, until the next.
+        self.answer_window = None
+        # Asks the read of the selection, every tenth of a second, whether it
+        # is over, so the strip can say what goes along.
+        self._grab_timer = QTimer()
+        self._grab_timer.setInterval(100)
+        self._grab_timer.timeout.connect(self._show_grab_note)
 
         self.recorder.level.connect(self._on_level)
         self.recorder.stopped.connect(self._on_recorded)
@@ -362,6 +380,7 @@ class Dikte:
         self.ask_pipeline.finished.connect(self._on_ask_finished)
         self.ask_pipeline.failed.connect(self._on_ask_error)
         self.ask_pipeline.cancelled.connect(self._on_ask_cancelled)
+        self.ask_pipeline.assisted.connect(self._on_assist_finished)
         self.meeting_recorder.levels.connect(self._on_meeting_levels)
         self.meeting_recorder.stopped.connect(self._on_meeting_recorded)
         self.meeting_recorder.died.connect(self._on_meeting_died)
@@ -656,6 +675,9 @@ class Dikte:
     def toggle_ask(self):
         self._external("ask", self._toggle_ask)
 
+    def toggle_assist(self):
+        self._external("assist", self._toggle_assist)
+
     def toggle_meeting(self):
         return self._external("meeting", self._toggle_meeting)
 
@@ -689,6 +711,7 @@ class Dikte:
             timer = self.last_evdev[name] = QElapsedTimer()
         timer.restart()
         handlers = {"meeting": self._toggle_meeting, "ask": self._toggle_ask,
+                    "assist": self._toggle_assist,
                     "cancel": self._cancel, "pause": self._toggle_pause}
         handlers.get(name, self._toggle)()
 
@@ -743,6 +766,7 @@ class Dikte:
             handler = {
                 "cancel": self.cancel,
                 "pause": self.toggle_pause,
+                "assist": self.toggle_assist,
                 "ask-cancel": self.cancel_ask,
                 "ask-reset": self.reset_conversation,
                 "meeting-cancel": self.cancel_meeting,
@@ -891,6 +915,19 @@ class Dikte:
         elif self.runs.ask_state == IDLE:
             self.start_ask()
 
+    def _toggle_assist(self):
+        """The selection key: read the selection and start a question, or stop
+        the one being recorded. Nothing at all while the feature is off,
+        whatever is still bound to the key."""
+        if not (self.conf["selection_assist"] and selection.supported()):
+            return
+        if self._repeated():
+            return
+        if self.runs.ask_state == RECORDING:
+            self.stop_ask()
+        elif self.runs.ask_state == IDLE:
+            self.start_assist()
+
     def _repeated(self):
         if self.last_toggle.isValid() and self.last_toggle.elapsed() < 400:
             return True
@@ -907,9 +944,43 @@ class Dikte:
     def start_ask(self):
         if not self.runs.try_start(ASK, self._capture):
             return
+        self._assist = None
         self.ask_overlay.show_recording(asking=True)
         self._cue("start")
         self._prewarm_for_recording()
+
+    def start_assist(self):
+        """Read the selection, then record what to do with it."""
+        if (not (self.conf["selection_assist"] and selection.supported())
+                or self.runs.ask_state != IDLE or self.runs.recording):
+            return
+        # Before anything else, while the window holding the selection still
+        # has the keyboard: the copy is a key press into it. An agent that is
+        # never sent a selection gets none read at all.
+        hwnd = focus.foreground_window()
+        grab = (selection.Grab() if assistant.can_run_tool_free(self.conf)
+                else selection.NoGrab())
+        if not self.runs.try_start(ASK, self._capture):
+            # The read finishes on its thread and puts the clipboard back;
+            # nobody asks it for what it read.
+            return
+        self._assist = AssistRun(grab, hwnd, self._profile)
+        self.ask_overlay.show_recording(asking=True)
+        self._cue("start")
+        self._prewarm_for_recording()
+        self._grab_timer.start()
+
+    def _show_grab_note(self):
+        """Say under the strip what goes along, once the read is over, while
+        the instruction is still being recorded and can be cancelled."""
+        run = self._assist
+        if run is None or self.runs.ask_state != RECORDING:
+            self._grab_timer.stop()
+            return
+        if not run.grab.done:
+            return
+        self._grab_timer.stop()
+        self.ask_overlay.set_note(selection.note(run.grab.result(0)))
 
     def _capture(self):
         """What holding the microphone means here: the clock, the ticker, a
@@ -1761,6 +1832,8 @@ class Dikte:
     def _start_run(self, owner, wav_path, duration, rms_values, wants_paste,
                    profile, **extra):
         if owner == ASK:
+            if self._assist is not None:
+                extra["assist"] = self._assist.grab
             self.ask_pipeline.run(wav_path, duration, rms_values, ask=True,
                                   paste=wants_paste, profile=profile, **extra)
         else:
@@ -1849,7 +1922,43 @@ class Dikte:
         self.runs.ended(ASK, {"ok": True, "answer": text, "question": _raw,
                               "warning": warning, "agent": agent})
 
+    def _on_assist_finished(self, instruction, kind, text, selected, warning):
+        """Show what came back in a window of its own, which pastes nothing
+        until Apply is pressed."""
+        run, self._assist = self._assist, None
+        self._cue("failed" if warning else "done")
+        agent = assistant.display_name(self.conf)
+        if warning:
+            self.ask_overlay.show_warning(
+                t("{name} answered, but: {error}",
+                  name=agent, error=warning.splitlines()[0]))
+        else:
+            self.ask_overlay.show_done(
+                t("{name}: {preview}", name=agent, preview=_preview(text)), 3000)
+        if self.answer_window is not None:
+            self.answer_window.close()
+            self.answer_window.deleteLater()
+        hwnd = run.hwnd if run is not None else 0
+        paste_shortcut = worker.paste_key(run.profile if run is not None else None,
+                                          self.conf)
+        note = (selection.note(run.grab.result(0))
+                if run is not None and not selected else "")
+        window = AnswerWindow(
+            instruction, text, selected=selected,
+            can_apply=selection.can_apply(kind, selected) and bool(hwnd),
+            apply_fn=lambda edited: selection.apply(edited, selected, hwnd,
+                                                    paste_shortcut),
+            agent=agent, note=note, theme_name=self.conf["ui_theme"])
+        # Why an Apply came back unpasted, in the corner as well.
+        window.applied.connect(
+            lambda error: error and self.ask_overlay.show_warning(error.splitlines()[0]))
+        self.answer_window = window
+        window.show()
+        self.runs.ended(ASK, {"ok": True, "answer": text, "question": instruction,
+                              "warning": warning, "agent": agent, "assist": True})
+
     def _on_ask_cancelled(self):
+        self._assist = None
         self.ask_overlay.show_done(t("Stopped."), 2000)
         self.runs.ended(ASK, {"ok": False, "cancelled": True, "error": "stopped"})
 
@@ -1915,6 +2024,7 @@ class Dikte:
         self.runs.ended(DICTATION, {"ok": False, "error": message})
 
     def _on_ask_error(self, message):
+        self._assist = None
         self._cue("failed")
         self._report(message, self.ask_overlay)
         self.runs.ended(ASK, {"ok": False, "error": message})
