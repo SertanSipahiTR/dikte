@@ -12,10 +12,18 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import spawn
 from i18n import t
+
+# A dictation, a command to the agent and a question about the selection can
+# reach for the clipboard at the same moment. Each use is several steps that
+# must not interleave (read what is there, put ours there, press a key, put
+# the old back), so they all take this one lock. Not re-entrant: none of them
+# takes it twice.
+effects_lock = threading.Lock()
 
 # Linux input event codes (linux/input-event-codes.h), which is what ydotool
 # takes. They are also the list of keys a paste shortcut may be built from, so
@@ -162,6 +170,14 @@ def _win32():
     user32.GetClipboardData.restype = wintypes.HANDLE
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
     user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+    user32.EnumClipboardFormats.restype = wintypes.UINT
+    user32.GetClipboardSequenceNumber.argtypes = []
+    user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+    user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+    user32.RegisterClipboardFormatW.restype = wintypes.UINT
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = wintypes.SHORT
 
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -263,6 +279,60 @@ def _clipboard_set_windows(text):
     finally:
         if not taken:
             kernel32.GlobalFree(block)
+
+
+def clipboard_formats():
+    """The formats on the clipboard, in the order offered; [] when it is
+    empty. OSError when it could not be opened. Windows only."""
+    import ctypes
+    user32, _kernel32 = _win32()
+    if not _open_clipboard_windows(user32):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        formats = []
+        current = user32.EnumClipboardFormats(0)
+        while current:
+            formats.append(current)
+            current = user32.EnumClipboardFormats(current)
+        return formats
+    finally:
+        user32.CloseClipboard()
+
+
+def clipboard_sequence():
+    """A number that moves on every write to the clipboard, by anybody."""
+    user32, _kernel32 = _win32()
+    return int(user32.GetClipboardSequenceNumber())
+
+
+def clipboard_text():
+    """The clipboard's text, or None when it holds none. OSError when it could
+    not be opened."""
+    return _clipboard_get_windows()
+
+
+def empty_clipboard():
+    import ctypes
+    user32, _kernel32 = _win32()
+    if not _open_clipboard_windows(user32):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        if not user32.EmptyClipboard():
+            raise OSError(ctypes.get_last_error(), "could not empty the clipboard")
+    finally:
+        user32.CloseClipboard()
+
+
+def registered_format(name):
+    """The number Windows gave a named clipboard format, 0 when it would not."""
+    user32, _kernel32 = _win32()
+    return int(user32.RegisterClipboardFormatW(name))
+
+
+def key_down(code):
+    """Whether the key with this virtual-key code is held down right now."""
+    user32, _kernel32 = _win32()
+    return bool(user32.GetAsyncKeyState(code) & 0x8000)
 
 
 def _send_key_events_windows(events):

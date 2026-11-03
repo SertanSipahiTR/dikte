@@ -493,5 +493,25 @@ class WindowsClipboard(DikteTest):
             paste.press("ctrl+v")
 
 
+@windows_only
+class TheRealClipboard(DikteTest):
+    """The primitives the selection assistant reads the clipboard through,
+    against this machine's own clipboard - read only: whoever runs the suite
+    keeps what they copied."""
+
+    def test_the_readers_answer_without_changing_anything(self):
+        start = paste.clipboard_sequence()
+        formats = paste.clipboard_formats()
+        self.assertIsInstance(formats, list)
+        self.assertTrue(all(isinstance(code, int) and code for code in formats))
+        if paste.CF_UNICODETEXT in formats:
+            self.assertIsInstance(paste.clipboard_text(), str)
+        self.assertEqual(paste.clipboard_sequence(), start)
+        self.assertFalse(paste.key_down(0x87))   # F24: on no keyboard
+
+    def test_a_named_format_gets_a_number(self):
+        self.assertGreater(paste.registered_format("Clipboard Viewer Ignore"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

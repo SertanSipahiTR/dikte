@@ -35,13 +35,33 @@ import collections
 import re
 import secrets
 import sys
+import threading
+import time
 
+import paste
 from i18n import t
 
 # A selection longer than this is cut, and the prompt says so: a whole page
 # selected by accident should not become a bill. A cut selection is never
 # offered Apply, which would paste the shorter rewrite over all of it.
 MAX_CHARS = 20000
+
+# The shortcut that started this is still under the hand when the copy is
+# pressed, and Ctrl+Shift+Insert is not a copy everywhere: Shift, Alt and the
+# Windows keys are waited out for up to this long first.
+MODIFIER_WAIT = 1.0
+# How long the window gets to answer the copy, read every POLL seconds.
+SETTLE = 1.0
+POLL = 0.05
+# With nothing read, how long after the restore a late answer is still caught
+# and put back over.
+LATE = 0.5
+# How long Apply gives the window it brings back to take the keyboard.
+APPLY_DELAY = 0.4
+# The most a run waits on a read that should be over in a second.
+GRAB_TIMEOUT = 3.0
+
+_sleep = time.sleep
 
 EDIT, ANSWER = "edit", "answer"
 
@@ -195,3 +215,176 @@ def note(read):
     if read.status == NOT_READ:
         return t("This agent does not read the selection.")
     return t("Nothing selected")
+
+
+# --- reading the selection (Windows) ----------------------------------------
+
+CF_UNICODETEXT = 13
+# An image or files: put back as text they would be lost, so a clipboard
+# holding one without any text is left alone and no copy is pressed.
+IMAGE_OR_FILES = frozenset((2, 3, 8, 14, 15, 17))   # bitmap, metafile, DIB, EMF, HDROP, DIBV5
+# What Windows password managers register beside a copied password, asking
+# clipboard histories and monitors to leave it alone. Restoring writes text
+# only, which would drop the request, so such a clipboard is not touched.
+PRIVATE_FORMATS = ("ExcludeClipboardContentFromMonitorProcessing",
+                   "Clipboard Viewer Ignore")
+# The modifiers the copy must not be pressed under: Shift, Alt, both Windows keys.
+HELD_KEYS = (0x10, 0x12, 0x5B, 0x5C)
+
+Snapshot = collections.namedtuple("Snapshot", "kind text")
+EMPTY_CLIPBOARD = Snapshot("empty", None)
+KEEP = Snapshot("keep", None)
+
+
+def snapshot():
+    """The clipboard as restore() can put it back: empty, its text, or KEEP
+    for one that is not to be touched at all.
+
+    Text wins over the pictures an office suite puts beside it: Excel's cells
+    and Outlook's paragraphs go back as their text, the way a dictation's
+    restore puts them back, dropping the formatting. A clipboard that could
+    not be read is KEEP: what it holds is not known.
+    """
+    try:
+        formats = set(paste.clipboard_formats())
+        if not formats:
+            return EMPTY_CLIPBOARD
+        private = {paste.registered_format(name) for name in PRIVATE_FORMATS} - {0}
+        if formats & private:
+            return KEEP
+        if CF_UNICODETEXT in formats:
+            text = paste.clipboard_text()
+            if text is not None:
+                return Snapshot("text", text)
+        return KEEP
+    except OSError:
+        return KEEP
+
+
+def restore(snap, ours):
+    """Put back what snapshot() took, only while the clipboard still holds
+    what this module put there (its sequence number is still `ours`): a copy
+    the user made in the meantime is theirs, and is left where it is. Never
+    raises."""
+    if snap.kind == "keep":
+        return
+    try:
+        if paste.clipboard_sequence() != ours:
+            return
+        if snap.kind == "text":
+            paste.copy(snap.text)
+        else:
+            paste.empty_clipboard()
+    except (OSError, paste.PasteError):
+        pass
+
+
+def wait_for_modifiers(limit=MODIFIER_WAIT):
+    """Until Shift, Alt and the Windows keys are up, or `limit` has passed."""
+    for _ in range(int(limit / POLL)):
+        try:
+            if not any(paste.key_down(code) for code in HELD_KEYS):
+                return
+        except OSError:
+            return
+        _sleep(POLL)
+
+
+def read_selection():
+    """What is selected in the focused window, by pressing Ctrl+Insert in it.
+
+    The clipboard is saved and emptied first, so a copy that finds nothing
+    selected reads back as nothing rather than as the old contents, and put
+    back afterwards. The text read is never printed anywhere.
+    """
+    wait_for_modifiers()
+    with paste.effects_lock:
+        snap = snapshot()
+        if snap.kind == "keep":
+            return Selection("", LEFT_ALONE)
+        try:
+            paste.empty_clipboard()
+        except OSError:
+            return Selection("", LEFT_ALONE)
+        ours = paste.clipboard_sequence()
+        try:
+            paste.press("ctrl+insert", delay=0)
+        except paste.PasteError:
+            restore(snap, ours)
+            return Selection("", NOTHING)
+        text = ""
+        for _ in range(int(SETTLE / POLL)):
+            _sleep(POLL)
+            try:
+                now = paste.clipboard_sequence()
+                if now == ours:
+                    continue
+                # Whatever the copy left is this module's to put back over.
+                ours = now
+                text = paste.clipboard_text() or ""
+            except OSError:
+                continue
+            if text:
+                break
+        restore(snap, ours)
+        if text:
+            return Selection(text, READ)
+        # A copy answered after the wait would otherwise sit on the
+        # clipboard in place of what the user had there.
+        try:
+            settled = paste.clipboard_sequence()
+            for _ in range(int(LATE / POLL)):
+                _sleep(POLL)
+                now = paste.clipboard_sequence()
+                if now != settled:
+                    if paste.clipboard_text() is not None:
+                        restore(snap, now)
+                    break
+        except OSError:
+            pass
+        return Selection("", NOTHING)
+
+
+class Grab:
+    """A read of the selection, started at once on a thread of its own.
+
+    It starts the moment the key is pressed, while the window holding the
+    selection still has the keyboard, and the recording of the instruction
+    goes on beside it. A read that fails, or takes longer than GRAB_TIMEOUT,
+    is nothing selected.
+    """
+
+    reads = True
+
+    def __init__(self, read=read_selection):
+        self._read = read
+        self._result = Selection("", NOTHING)
+        self._finished = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            self._result = self._read()
+        except Exception:     # noqa: BLE001 - a failed read is nothing read
+            self._result = Selection("", NOTHING)
+        finally:
+            self._finished.set()
+
+    @property
+    def done(self):
+        return self._finished.is_set()
+
+    def result(self, timeout=GRAB_TIMEOUT):
+        if not self._finished.wait(timeout):
+            return Selection("", NOTHING)
+        return self._result
+
+
+class NoGrab:
+    """For an agent that is never sent a selection: nothing pressed, nothing read."""
+
+    reads = False
+    done = True
+
+    def result(self, timeout=None):
+        return Selection("", NOT_READ)

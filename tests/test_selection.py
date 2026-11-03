@@ -6,7 +6,9 @@ held onto here is the fence around it and the line the reply is read from.
 """
 
 import re
+import threading
 
+import paste
 import selection
 from tests.support import DikteTest
 
@@ -95,3 +97,209 @@ class Reply(DikteTest):
                                 selection.NOT_READ)}
         self.assertEqual(len(lines), 3)
         self.assertNotIn("", lines)
+
+
+PRIVATE = 0xC0DE
+
+
+class FakeClipboard:
+    """The clipboard and the keyboard, as the reading and the putting back see
+    them: a sequence number that moves on every write, the formats on offer,
+    and a window that answers Ctrl+Insert with whatever is selected in it.
+    Time passes only when the code under test sleeps."""
+
+    def __init__(self, text=None, formats=None, selected=None, private=False,
+                 after_read=None, delay_polls=0, held=(), release_after_polls=0):
+        self.text = text
+        self.formats = list(formats) if formats is not None else (
+            [13] if text is not None else [])
+        self.private = private
+        self.selected = selected
+        self.seq = 1
+        self.pressed = []
+        self.pasted = []
+        self.writes = 0
+        self.pending = None
+        self.after_read = after_read
+        self.delay_polls = delay_polls
+        self.held = set(held)
+        self.release_after = release_after_polls
+        self.pressed_while_held = []
+
+    def put(self, text):
+        self.text = text
+        self.formats = [13] if text is not None else []
+        self.seq += 1
+
+    def clipboard_formats(self):
+        return list(self.formats) + ([PRIVATE] if self.private else [])
+
+    def clipboard_sequence(self):
+        return self.seq
+
+    def clipboard_text(self):
+        text = self.text if 13 in self.formats else None
+        if self.after_read is not None and text is not None and text == self.selected:
+            # Somebody else writes the moment the selection has been read.
+            after, self.after_read = self.after_read, None
+            after(self)
+        return text
+
+    def empty_clipboard(self):
+        self.text = None
+        self.formats = []
+        self.seq += 1
+
+    def copy(self, text):
+        self.writes += 1
+        self.put(text)
+
+    def registered_format(self, name):
+        return PRIVATE if name == "ExcludeClipboardContentFromMonitorProcessing" else 0xC100
+
+    def key_down(self, code):
+        return code in self.held
+
+    def press(self, shortcut, delay=0):
+        self.pressed.append(shortcut)
+        if self.held:
+            self.pressed_while_held.append(shortcut)
+        if shortcut == "ctrl+insert":
+            if self.selected is not None:
+                if self.delay_polls:
+                    self.pending = [self.delay_polls, self.selected]
+                else:
+                    self.put(self.selected)
+        else:
+            self.pasted.append(self.text)
+
+    def sleep(self, _seconds):
+        if self.pending is not None:
+            self.pending[0] -= 1
+            if self.pending[0] <= 0:
+                text, self.pending = self.pending[1], None
+                self.put(text)
+        if self.held and self.release_after:
+            self.release_after -= 1
+            if self.release_after <= 0:
+                self.held.clear()
+
+
+class WithAFakeClipboard(DikteTest):
+    def clipboard(self, **kwargs):
+        clip = FakeClipboard(**kwargs)
+        for name in ("clipboard_formats", "clipboard_sequence", "clipboard_text",
+                     "empty_clipboard", "copy", "registered_format", "key_down",
+                     "press"):
+            self.patch_attr(paste, name, getattr(clip, name))
+        self.patch_attr(selection, "_sleep", clip.sleep)
+        return clip
+
+
+class Read(WithAFakeClipboard):
+    def test_the_selection_is_read_and_the_old_text_goes_back(self):
+        clip = self.clipboard(text="what I copied", selected="toplantı yarına kaldı")
+        self.assertEqual(selection.read_selection(),
+                         selection.Selection("toplantı yarına kaldı", selection.READ))
+        self.assertEqual(clip.text, "what I copied")
+        self.assertEqual(clip.pressed, ["ctrl+insert"])
+
+    def test_nothing_selected_reads_as_nothing_rather_than_the_old_clipboard(self):
+        clip = self.clipboard(text="an hour old", selected=None)
+        self.assertEqual(selection.read_selection().status, selection.NOTHING)
+        self.assertEqual(clip.text, "an hour old")
+
+    def test_an_image_on_the_clipboard_is_left_alone_and_nothing_is_pressed(self):
+        clip = self.clipboard(text=None, formats=[8, 2], selected="x")
+        self.assertEqual(selection.read_selection().status, selection.LEFT_ALONE)
+        self.assertEqual(clip.pressed, [])
+        self.assertEqual(clip.writes, 0)
+        self.assertEqual(clip.formats, [8, 2])
+
+    def test_copied_cells_come_back_as_their_text(self):
+        """Excel and Outlook put a picture of the copy beside its text. The
+        text is what goes back, the way a dictation's restore puts it back."""
+        clip = self.clipboard(text="1\t2", formats=[13, 14, 2], selected="merhaba")
+        self.assertEqual(selection.read_selection().status, selection.READ)
+        self.assertEqual(clip.text, "1\t2")
+
+    def test_a_password_manager_s_copy_is_left_alone(self):
+        clip = self.clipboard(text="hunter2", private=True, selected="x")
+        self.assertEqual(selection.read_selection().status, selection.LEFT_ALONE)
+        self.assertEqual(clip.pressed, [])
+        self.assertEqual(clip.text, "hunter2")
+
+    def test_a_clipboard_that_cannot_be_opened_is_left_alone(self):
+        clip = self.clipboard(text="old", selected="x")
+
+        def refuse():
+            raise OSError(5, "could not open the clipboard")
+
+        self.patch_attr(paste, "clipboard_formats", refuse)
+        self.assertEqual(selection.read_selection().status, selection.LEFT_ALONE)
+        self.assertEqual(clip.pressed, [])
+
+    def test_an_empty_clipboard_is_emptied_again_after_the_read(self):
+        clip = self.clipboard(text=None, selected="merhaba")
+        self.assertEqual(selection.read_selection().text, "merhaba")
+        self.assertIsNone(clip.text)
+
+    def test_a_clipboard_changed_by_someone_else_is_not_written_over(self):
+        clip = self.clipboard(text="old", selected="merhaba",
+                              after_read=lambda c: c.put("the user's own copy"))
+        self.assertEqual(selection.read_selection().text, "merhaba")
+        self.assertEqual(clip.text, "the user's own copy")
+
+    def test_a_late_copy_is_put_back_over_once(self):
+        clip = self.clipboard(text="old", selected="late", delay_polls=25)
+        self.assertEqual(selection.read_selection().status, selection.NOTHING)
+        self.assertEqual(clip.text, "old")
+
+    def test_the_copy_waits_for_shift_and_alt_to_come_up(self):
+        clip = self.clipboard(text="old", selected="x", held={0x10},
+                              release_after_polls=3)
+        selection.read_selection()
+        self.assertEqual(clip.pressed, ["ctrl+insert"])
+        self.assertEqual(clip.pressed_while_held, [])
+
+    def test_a_key_still_held_after_a_second_does_not_hold_the_read_up(self):
+        self.clipboard(text="old", selected="x", held={0x12})
+        self.assertEqual(selection.read_selection().text, "x")
+
+
+class Grabs(WithAFakeClipboard):
+    def test_no_grab_presses_nothing_and_reads_nothing(self):
+        clip = self.clipboard(text="old", selected="x")
+        grab = selection.NoGrab()
+        self.assertFalse(grab.reads)
+        self.assertTrue(grab.done)
+        self.assertEqual(grab.result(), selection.Selection("", selection.NOT_READ))
+        self.assertEqual(clip.pressed, [])
+
+    def test_a_grab_hands_its_read_over_once_it_is_done(self):
+        grab = selection.Grab(read=lambda: selection.Selection("x", selection.READ))
+        self.assertTrue(grab.reads)
+        self.assertEqual(grab.result(), selection.Selection("x", selection.READ))
+        self.assertTrue(grab.done)
+
+    def test_a_grab_that_takes_too_long_reads_as_nothing(self):
+        release = threading.Event()
+
+        def slow():
+            release.wait(5)
+            return selection.Selection("late", selection.READ)
+
+        grab = selection.Grab(read=slow)
+        try:
+            self.assertEqual(grab.result(timeout=0.05),
+                             selection.Selection("", selection.NOTHING))
+            self.assertFalse(grab.done)
+        finally:
+            release.set()
+
+    def test_a_read_that_fails_reads_as_nothing(self):
+        def broken():
+            raise RuntimeError("boom")
+
+        grab = selection.Grab(read=broken)
+        self.assertEqual(grab.result(), selection.Selection("", selection.NOTHING))

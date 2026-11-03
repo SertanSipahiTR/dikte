@@ -57,7 +57,8 @@ def is_kept_recording(path):
 # same moment. Pasting is not one step but three that must not interleave: read
 # what is on the clipboard, put ours there, press the key. Two runs doing that
 # at once would paste one answer and restore the other's clipboard over it.
-_paste_lock = threading.Lock()
+# The selection assistant reads and puts back through the same lock.
+_paste_lock = paste.effects_lock
 
 # Claims the name of a kept recording, shared by both pipelines: the
 # dictation's and the agent's can each keep one in the same second, and the
