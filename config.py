@@ -18,6 +18,7 @@ import wave
 import api
 import ggml
 import hotkey
+import hub
 import i18n
 import paths
 import spawn
@@ -923,8 +924,14 @@ class Config:
         if self["transcribe_provider"] == "local":
             return self.local_whisper_ready()
         if self["transcribe_provider"] == "custom":
-            # A key it may do without; an address it cannot.
-            return bool(self["custom_base_url"].strip())
+            # A key it may do without; an address it cannot, nor one every
+            # request would be refused at, which would only let a meeting be
+            # sat through before saying so.
+            try:
+                base = api.custom_base(self["custom_base_url"], "")
+            except api.ApiError:
+                return False
+            return not hub.plaintext_off_machine(base)
         return bool(self.transcribe_target().api_key)
 
     def local_whisper_ready(self):

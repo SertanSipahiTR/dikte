@@ -1459,6 +1459,19 @@ class ReadyToRun(DikteTest):
         self.assertFalse(self.config(transcribe_provider="custom",
                                      custom_base_url="  ").transcribe_ready())
 
+    def test_the_custom_server_is_not_ready_at_an_address_it_would_refuse(self):
+        """Every request to it would be turned down, so "ready" would only
+        let a whole meeting be recorded first."""
+        for base in ("http://192.168.1.20:8000/v1", "ftp://stt.example/v1",
+                     "stt.example/v1"):
+            with self.subTest(base=base):
+                self.assertFalse(self.config(transcribe_provider="custom",
+                                             custom_base_url=base)
+                                 .transcribe_ready())
+        self.assertTrue(self.config(transcribe_provider="custom",
+                                    custom_base_url="http://127.0.0.1:8000/v1")
+                        .transcribe_ready())
+
     def test_how_long_a_model_may_sit_unused(self):
         """Ten minutes by default; off means kept; a window is a minute at
         the least, since the spin box starts there."""

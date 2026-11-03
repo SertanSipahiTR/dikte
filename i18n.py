@@ -1283,4 +1283,8 @@ TR = {
         "adresi, /v1 dahil. Sunucu bu makinede değilse https olmalı.",
     "Address changed. Fetch again.": "Adres değişti. Yeniden getir.",
     "Address changed. Try again.": "Adres değişti. Yeniden dene.",
+    "{service} has no address it can be reached at. Set an https:// address "
+    "under Settings → API and models before recording.":
+        "{service} için ulaşılabilecek bir adres yok. Kayda başlamadan önce "
+        "Ayarlar → API ve modeller altından bir https:// adresi gir.",
 }

@@ -1227,6 +1227,11 @@ class Dikte:
         or "Record" would be answered with an error.
         """
         target = self.conf.transcribe_target()
+        if not self.conf.transcribe_ready() and target.provider == "custom":
+            return t(
+                "{service} has no address it can be reached at. Set an https:// "
+                "address under Settings → API and models before recording.",
+                service=target.service)
         if not self.conf.transcribe_ready():
             return t(
                 "{service} is not ready to transcribe the meeting. Add its API "
