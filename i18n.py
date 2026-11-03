@@ -1227,4 +1227,12 @@ TR = {
     "This agent does not read the selection.": "Bu ajan seçimi okumaz.",
     "{name} cannot be run without tools, so it is not sent the selected text.":
         "{name} araçsız çalıştırılamıyor, bu yüzden seçili metin ona gönderilmez.",
+    "Nothing was pasted. Use Copy instead.": "Hiçbir şey yapıştırılmadı. Kopyala'yı kullan.",
+    "The window the text came from could not be brought back.":
+        "Metnin geldiği pencere öne getirilemedi.",
+    "The selection changed while the answer was on its way.":
+        "Cevap gelirken seçim değişti.",
+    "The clipboard holds an image, files or a password, which could not be put back.":
+        "Panoda resim, dosya ya da parola var, geri konamazdı.",
+    "Copied, but pasting failed: {error}": "Panoya kopyalandı ama yapıştırılamadı: {error}",
 }

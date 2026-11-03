@@ -1294,5 +1294,16 @@ class TransientRetries(DikteTest):
         copied.assert_not_called()
         pressed.assert_not_called()
 
+
+class PasteKey(DikteTest):
+    def test_the_profile_s_paste_key_wins_and_a_bad_one_falls_back(self):
+        conf = self.config(paste_shortcut="ctrl+v")
+        self.assertEqual(worker.paste_key({"paste_shortcut": "shift+insert"}, conf),
+                         "shift+insert")
+        self.assertEqual(worker.paste_key({"paste_shortcut": "ctrl"}, conf), "ctrl+v")
+        self.assertEqual(worker.paste_key({"paste_shortcut": ""}, conf), "ctrl+v")
+        self.assertEqual(worker.paste_key(None, conf), "ctrl+v")
+
+
 if __name__ == "__main__":
     unittest.main()

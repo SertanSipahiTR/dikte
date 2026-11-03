@@ -8,6 +8,7 @@ held onto here is the fence around it and the line the reply is read from.
 import re
 import threading
 
+import focus
 import paste
 import selection
 from tests.support import DikteTest
@@ -265,6 +266,96 @@ class Read(WithAFakeClipboard):
     def test_a_key_still_held_after_a_second_does_not_hold_the_read_up(self):
         self.clipboard(text="old", selected="x", held={0x12})
         self.assertEqual(selection.read_selection().text, "x")
+
+
+class Apply(WithAFakeClipboard):
+    def forward(self, back):
+        calls = []
+
+        def bring_forward(hwnd):
+            calls.append(hwnd)
+            return back
+
+        self.patch_attr(focus, "bring_forward", bring_forward)
+        return calls
+
+    def test_apply_pastes_over_the_same_selection_and_puts_the_clipboard_back(self):
+        clip = self.clipboard(text="mine", selected="merhaba")
+        brought = self.forward(True)
+        selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(brought, [42])
+        self.assertEqual(clip.pressed, ["ctrl+insert", "ctrl+v"])
+        self.assertEqual(clip.pasted, ["Hello"])
+        self.assertEqual(clip.text, "mine")
+
+    def test_apply_uses_the_paste_key_it_is_given(self):
+        clip = self.clipboard(text="mine", selected="merhaba")
+        self.forward(True)
+        selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="shift+insert")
+        self.assertEqual(clip.pressed[-1], "shift+insert")
+
+    def test_apply_refuses_when_the_window_cannot_be_brought_back(self):
+        clip = self.clipboard(text="mine", selected="merhaba")
+        self.forward(False)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.pressed, [])
+        self.assertIn("could not be brought back", str(caught.exception))
+        self.assertTrue(str(caught.exception).startswith("Nothing was pasted."))
+
+    def test_apply_refuses_when_the_selection_has_changed(self):
+        clip = self.clipboard(text="mine", selected="another paragraph")
+        self.forward(True)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertNotIn("ctrl+v", clip.pressed)
+        self.assertEqual(clip.text, "mine")
+        self.assertIn("selection changed", str(caught.exception))
+
+    def test_apply_refuses_when_nothing_is_selected_any_more(self):
+        clip = self.clipboard(text="mine", selected=None)
+        self.forward(True)
+        with self.assertRaises(paste.PasteError):
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertNotIn("ctrl+v", clip.pressed)
+
+    def test_line_endings_alone_do_not_count_as_a_change(self):
+        clip = self.clipboard(text="mine", selected="a\r\nb")
+        self.forward(True)
+        selection.apply("A\nB", "a\nb", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertIn("ctrl+v", clip.pressed)
+
+    def test_apply_refuses_over_a_clipboard_it_could_not_put_back(self):
+        clip = self.clipboard(text="mine", selected="merhaba")
+        self.forward(True)
+        real_read = selection.read_selection
+
+        def read_then_an_image_lands():
+            read = real_read()
+            clip.text, clip.formats = None, [8]
+            clip.seq += 1
+            return read
+
+        self.patch_attr(selection, "read_selection", read_then_an_image_lands)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertNotIn("ctrl+v", clip.pressed)
+        self.assertIn("could not be put back", str(caught.exception))
+
+    def test_a_paste_key_that_fails_leaves_the_text_on_the_clipboard(self):
+        clip = self.clipboard(text="mine", selected="merhaba")
+        self.forward(True)
+
+        def press(shortcut, delay=0):
+            if shortcut == "ctrl+insert":
+                return clip.press(shortcut, delay)
+            raise paste.PasteError("refused")
+
+        self.patch_attr(paste, "press", press)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.text, "Hello")
+        self.assertIn("pasting failed", str(caught.exception))
 
 
 class Grabs(WithAFakeClipboard):

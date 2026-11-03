@@ -187,6 +187,20 @@ def _sweep_empty_claims():
         pass
 
 
+def paste_key(profile, conf):
+    """The key that pastes into the application a profile was chosen for: its
+    own when it names one that presses something, the general one otherwise."""
+    profile = profile if isinstance(profile, dict) else {}
+    shortcut = str(profile.get("paste_shortcut") or "").strip()
+    if shortcut and not paste.valid_shortcut(shortcut):
+        # A key that would press nothing, or press Ctrl and call it a
+        # paste: the general one, and a line about it.
+        print(f"dikte: the profile's paste key {shortcut!r} presses "
+              f"nothing; using the general one", file=sys.stderr)
+        shortcut = ""
+    return shortcut or conf["paste_shortcut"]
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str)  # raw transcript, final text, warning
@@ -375,14 +389,7 @@ class Pipeline(QObject):
         language = (str(profile.get("language") or "").strip().lower()
                     or conf["language"])
         rules = str(profile.get("rules") or "").strip()
-        paste_shortcut = str(profile.get("paste_shortcut") or "").strip()
-        if paste_shortcut and not paste.valid_shortcut(paste_shortcut):
-            # A key that would press nothing, or press Ctrl and call it a
-            # paste: the general one, and a line about it.
-            print(f"dikte: the profile's paste key {paste_shortcut!r} presses "
-                  f"nothing; using the general one", file=sys.stderr)
-            paste_shortcut = ""
-        paste_shortcut = paste_shortcut or conf["paste_shortcut"]
+        paste_shortcut = paste_key(profile, conf)
         live = (text or "").strip()
         started = time.monotonic()
         raw = ""

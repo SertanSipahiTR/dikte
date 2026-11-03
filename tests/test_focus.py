@@ -66,5 +66,41 @@ class TheFocusedApplication(unittest.TestCase):
         self.assertEqual(focus.application(), "")
 
 
+class BringingAWindowBack(unittest.TestCase):
+    @linux_only
+    def test_off_windows_there_is_no_foreground_window_to_bring_back(self):
+        self.assertEqual(focus.foreground_window(), 0)
+        self.assertFalse(focus.bring_forward(5))
+
+    @windows_only
+    def test_no_window_at_all_cannot_be_brought_back(self):
+        self.assertFalse(focus.bring_forward(0))
+
+    @windows_only
+    def test_a_window_that_is_gone_cannot_be_brought_back(self):
+        with mock.patch.object(focus, "_is_window", return_value=False), \
+                mock.patch.object(focus, "_set_foreground") as raise_it:
+            self.assertFalse(focus.bring_forward(1234))
+        raise_it.assert_not_called()
+
+    @windows_only
+    def test_the_window_is_back_once_it_is_the_foreground_one(self):
+        with mock.patch.object(focus, "_is_window", return_value=True), \
+                mock.patch.object(focus, "_restore_if_minimised"), \
+                mock.patch.object(focus, "_set_foreground"), \
+                mock.patch.object(focus, "_foreground_window", side_effect=[7, 7, 1234]), \
+                mock.patch.object(focus, "_sleep"):
+            self.assertTrue(focus.bring_forward(1234))
+
+    @windows_only
+    def test_a_window_windows_will_not_raise_is_not_back(self):
+        with mock.patch.object(focus, "_is_window", return_value=True), \
+                mock.patch.object(focus, "_restore_if_minimised"), \
+                mock.patch.object(focus, "_set_foreground"), \
+                mock.patch.object(focus, "_foreground_window", return_value=7), \
+                mock.patch.object(focus, "_sleep"):
+            self.assertFalse(focus.bring_forward(1234))
+
+
 if __name__ == "__main__":
     unittest.main()

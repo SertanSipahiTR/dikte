@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 
+import focus
 import paste
 from i18n import t
 
@@ -388,3 +389,52 @@ class NoGrab:
 
     def result(self, timeout=None):
         return Selection("", NOT_READ)
+
+
+# --- putting an edit back ----------------------------------------------------
+
+def _refusal(reason):
+    # The first line is what the indicator has room for; the reason follows
+    # on the next, for the answer window.
+    return t("Nothing was pasted. Use Copy instead.") + "\n" + reason
+
+
+def _same(text):
+    return (text or "").replace("\r\n", "\n").strip()
+
+
+def apply(text, original, hwnd, paste_shortcut):
+    """Paste `text` over the selection it was made from, in the window it was
+    made in, then put the clipboard back.
+
+    Only when that window could be brought back to the front and still has
+    the same text selected: the answer can take half a minute, and by then a
+    click may have moved the selection, or the user may be in a terminal,
+    where a pasted rewrite would run. Anything else raises PasteError and
+    pastes nothing, and the text can still be copied by hand.
+    """
+    if not focus.bring_forward(hwnd):
+        raise paste.PasteError(_refusal(t(
+            "The window the text came from could not be brought back.")))
+    current = read_selection()
+    if current.status != READ or _same(current.text) != _same(original):
+        raise paste.PasteError(_refusal(t(
+            "The selection changed while the answer was on its way.")))
+    with paste.effects_lock:
+        snap = snapshot()
+        if snap.kind == "keep":
+            raise paste.PasteError(_refusal(t(
+                "The clipboard holds an image, files or a password, which "
+                "could not be put back.")))
+        paste.copy(text)
+        ours = paste.clipboard_sequence()
+        try:
+            paste.press(paste_shortcut, delay=0)
+        except paste.PasteError as exc:
+            # The text stays on the clipboard to paste by hand.
+            raise paste.PasteError(t("Copied, but pasting failed: {error}",
+                                     error=exc)) from exc
+        # Let the application read the paste before the old clipboard
+        # goes back over it.
+        _sleep(paste.RESTORE_DELAY)
+        restore(snap, ours)
