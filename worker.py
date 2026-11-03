@@ -521,7 +521,7 @@ class Pipeline(QObject):
                         spoken=False,
                         keep_session=False,
                         tool_free=bool(selected),
-                        system=selection.SYSTEM_PROMPT,
+                        system=selection.SYSTEM_PROMPT if selected else None,
                     )
                     kind, text = selection.parse_reply(reply, selected)
                 warning = "\n".join(x for x in (warning, denied) if x)

@@ -1351,6 +1351,16 @@ class AssistRuns(Chain):
         run = self.run_assist(selection.Selection("", selection.NOT_READ), "Done.")
         self.assertEqual(run["ask"].call_args.kwargs["tool_free"], False)
 
+    def test_a_question_without_a_selection_keeps_the_instruction_from_settings(self):
+        """It runs with the agent's tools, so it runs under the guidance the
+        user wrote for them; the selection's own instruction is for a run
+        that carries one."""
+        for read in (selection.Selection("", selection.NOTHING),
+                     selection.Selection("", selection.NOT_READ)):
+            with self.subTest(status=read.status):
+                run = self.run_assist(read, "Done.")
+                self.assertIsNone(run["ask"].call_args.kwargs["system"])
+
     def test_the_clipboard_is_never_touched_by_a_selection_run(self):
         run = self.run_assist(selection.Selection("merhaba", selection.READ),
                               "[[replace]]\nHello")
