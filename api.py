@@ -674,16 +674,19 @@ def _custom_transcribe(target, audio_path, language, prompt, response_format,
     Its model has no default to fall back on, and the servers seen so far
     answer a missing one with a 422 only once the whole recording is up, so
     an empty one is said before anything is sent. The server is one's own
-    too, so a long wait spends nothing but time, as on this machine.
+    too, so a run that can be stopped - a file, a meeting - waits as long as
+    one on this machine. A dictation cannot be cut off, and those queued
+    behind it wait with it, so it keeps the timeout it was given.
     """
     target = target._replace(base_url=custom_base(target.base_url, target.service),
                              model=target.model.strip())
     if not target.model:
         raise ApiError(t("{service} model is empty. Pick one in Settings.",
                          service=target.service))
+    if aborter is not None:
+        timeout = max(timeout, LOCAL_TIMEOUT)
     return _hosted_transcribe(target, audio_path, language, prompt,
-                              response_format, granularity,
-                              max(timeout, LOCAL_TIMEOUT), aborter)
+                              response_format, granularity, timeout, aborter)
 
 
 def _local_transcribe(target, audio_path, language, prompt, response_format,

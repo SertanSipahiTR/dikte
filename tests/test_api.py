@@ -2001,8 +2001,19 @@ class CustomServer(DikteTest):
             api.transcribe(CUSTOM._replace(api_key=""), self.wav)
         self.assertIsNone(calls[0].get_header("Authorization"))
 
-    def test_the_timeout_is_the_long_local_one(self):
-        """The server is one's own: the only thing a long wait spends is time."""
+    def test_a_run_that_can_be_stopped_gets_the_long_local_timeout(self):
+        """A file or a meeting: the server is one's own, and the only thing
+        a long wait spends is time, with Stop there to end it."""
+        stopper = object()
+        with mock.patch.object(api, "_hosted_transcribe",
+                               return_value={"text": "hi"}) as sent:
+            api.transcribe(CUSTOM, self.wav, timeout=300, aborter=stopper)
+        self.assertGreaterEqual(sent.call_args.args[6], api.LOCAL_TIMEOUT)
+        self.assertIs(sent.call_args.args[7], stopper)
+
+    def test_a_dictation_keeps_its_own_timeout(self):
+        """Nothing can cut a dictation's request off, and the ones queued
+        behind it wait too: a server that stalls must not hold them an hour."""
         seen = []
 
         def opener(req, timeout=None):
@@ -2011,7 +2022,7 @@ class CustomServer(DikteTest):
 
         with mock.patch("urllib.request.urlopen", side_effect=opener):
             api.transcribe(CUSTOM, self.wav, timeout=300)
-        self.assertGreaterEqual(seen[0], api.LOCAL_TIMEOUT)
+        self.assertEqual(seen, [300])
 
     def test_segments_ask_the_chosen_model(self):
         reply = {"text": "bir iki", "segments": [
