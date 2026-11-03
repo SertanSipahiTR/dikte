@@ -80,6 +80,11 @@ can be selected for downloads and new runs; existing models are not moved.
   it, and without it the meeting is named from the Teams window.
 - **The shortcut is swallowed**: while Dikte holds `Ctrl+J`, the focused
   application does not see it, unlike the Linux listener, which shares the key.
+- **A speech server of your own**: pick "Custom server" under Settings →
+  Speech to text, then fill in the server address (ending in `/v1`), its key
+  and the model. The address has to be `https://`; a plain `http://` address
+  on the local network is refused, since the key and the audio would cross it
+  unencrypted (only `http://127.0.0.1` and `localhost` are allowed).
 - **Asking about the selected text** is Windows-only. Switch it on and pick a
   key under Settings → Agent → Selected text, select some text anywhere, press
   the key and say what to do with it. The selection is read by pressing

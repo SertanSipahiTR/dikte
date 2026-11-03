@@ -15,6 +15,12 @@ follows [Semantic Versioning](https://semver.org/).
   selected in the window it came from. Off until you switch it on under
   Settings → Agent → Selected text. Claude Code and OpenRouter read the
   selection with no tools at all; Codex and Antigravity are never sent it.
+- Speech to text on a server of your own: "Custom server" in Settings →
+  Speech to text takes the address of anything that answers OpenAI's
+  `/audio/transcriptions` (faster-whisper/Speaches, whisper.cpp, LiteLLM), a
+  key if it wants one, and the model it serves. Dictation, audio files and
+  meeting transcripts all run on it, timestamps included. The address has to
+  be https unless the server is on this machine.
 
 ## [1.7.0] — 2026-10-26
 

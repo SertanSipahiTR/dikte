@@ -5,6 +5,25 @@ with where it came from, why it came, what changed on the way, and the tests
 that hold it here. Written so that a later merge or a later port knows what
 is shared and what has grown apart.
 
+## v2.3 custom speech server, adopted on 2026-11-04
+
+- **Source:** upstream v2.3.0 (`e5791c6`), #136: a "custom server" provider
+  whose address, key and model are typed in.
+- **Taken as it was:** the provider name, `custom_base`'s refusal of an empty
+  or non-HTTP(S) address, an optional key (no header when empty), the model
+  list from `/models`, and the timestamp model being the one chosen.
+- **Adapted:** one row each in `config.TRANSCRIBERS` and `api.SPEECH` rather
+  than upstream's branches. The plaintext policy still holds, so a LAN
+  `http://` address is refused. An empty model is refused before the upload
+  (Speaches answers it with a 422 only after the whole file), the timeout is
+  the local one (`LOCAL_TIMEOUT`), and the model defaults to Speaches' turbo
+  large-v3. The address has its own row in Settings, shown only for this
+  provider, and a changed address cancels a list or a key check on its way.
+- **Not taken:** cleanup on a custom server (`cleanup_custom_model`); the
+  server this was added for does speech only.
+- **Held here by:** `test_api.CustomServer`, `test_config.TranscribeTarget`,
+  `test_settings_api_audit`, `test_ui`, `test_cli.EveryProviderIsAsked`.
+
 ## v2.3 asking about the selected text, adopted on 2026-11-03
 
 - **Source:** upstream v2.3.0 (`e5791c6`), #139 (`625e322`): select text,
