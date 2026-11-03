@@ -1235,4 +1235,16 @@ TR = {
     "The clipboard holds an image, files or a password, which could not be put back.":
         "Panoda resim, dosya ya da parola var, geri konamazdı.",
     "Copied, but pasting failed: {error}": "Panoya kopyalandı ama yapıştırılamadı: {error}",
+    "Dikte: {name}": "Dikte: {name}",
+    "You said: {text}": "Söylediğin: {text}",
+    "About the selection ({count} characters): {preview}":
+        "Seçim ({count} karakter): {preview}",
+    "Apply": "Uygula",
+    "Replaces the selected text in the window it came from. Nothing is pasted "
+    "until you press this.":
+        "Seçili metni geldiği pencerede değiştirir. Buna basmadan hiçbir şey "
+        "yapıştırılmaz.",
+    "Cancel": "İptal",
+    "Closes this and leaves the original text alone.": "Kapatır, asıl metne dokunmaz.",
+    "Copy failed": "Kopyalanamadı",
 }
