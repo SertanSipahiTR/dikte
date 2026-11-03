@@ -37,7 +37,8 @@ atexit.register(shutil.rmtree, _SANDBOX, True)
 # runs before anything under test may be imported; a test in test_config keeps
 # the list in step with the providers.
 SCRUBBED_KEYS = ("OPENAI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY",
-                 "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "ZAI_API_KEY")
+                 "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "ZAI_API_KEY",
+                 "CUSTOM_API_KEY")
 for _var in SCRUBBED_KEYS:
     os.environ.pop(_var, None)
 

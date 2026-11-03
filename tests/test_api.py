@@ -31,6 +31,7 @@ from tests.support import (
     DikteTest,
     fake_urlopen,
     http_error,
+    json_body as json_reply,
     multipart_fields,
     raw_body,
     sent_json,
@@ -1913,9 +1914,10 @@ class TheSpeechTable(DikteTest):
             with self.assertRaises(api.ApiError):
                 api.key_status("local", "", "http://127.0.0.1:1/v1", "Local whisper")
 
-    def test_this_machine_is_the_row_that_needs_no_key(self):
+    def test_this_machine_and_a_server_of_ones_own_need_no_key(self):
         self.assertFalse(api.SPEECH["local"].needs_key)
-        for name in cfg.TRANSCRIBERS:
+        self.assertFalse(api.SPEECH["custom"].needs_key)
+        for name in set(cfg.TRANSCRIBERS) - {"custom"}:
             with self.subTest(name=name):
                 self.assertTrue(api.SPEECH[name].needs_key)
 
@@ -1927,6 +1929,135 @@ class TheSpeechTable(DikteTest):
                 self.assertTrue(api.SPEECH[name].timestamps)
                 self.assertEqual(api.SPEECH[name].upload_limit,
                                  api.MULTIPART_UPLOAD_LIMIT)
+
+
+CUSTOM = api.Target("custom", "Custom server", "k", "https://stt.example/v1", "m")
+
+
+class CustomServer(DikteTest):
+    """An OpenAI-shaped speech server whose address is typed in by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.wav = str(self.path("clip.wav"))
+        os.makedirs(self.root, exist_ok=True)
+        with open(self.wav, "wb") as fh:
+            fh.write(b"RIFFfake")
+
+    def test_the_request_goes_to_the_typed_address(self):
+        with fake_urlopen({"text": "merhaba"}) as calls:
+            self.assertEqual(api.transcribe(CUSTOM, self.wav, language="tr"), "merhaba")
+        self.assertEqual(calls[0].full_url,
+                         "https://stt.example/v1/audio/transcriptions")
+        self.assertEqual(calls[0].get_header("Authorization"), "Bearer k")
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["model"], "m")
+        self.assertEqual(fields["language"], "tr")
+        self.assertEqual(fields["response_format"], "json")
+
+    def test_the_address_is_trimmed_before_the_path_is_added(self):
+        target = CUSTOM._replace(base_url=" https://stt.example/v1/ ")
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(target, self.wav)
+        self.assertEqual(calls[0].full_url,
+                         "https://stt.example/v1/audio/transcriptions")
+
+    def test_an_empty_address_is_refused_before_any_request(self):
+        with fake_urlopen({"text": "hi"}) as calls:
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(CUSTOM._replace(base_url="  "), self.wav)
+        self.assertIn("address is empty", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_an_address_that_is_not_http_is_refused(self):
+        for base in ("ftp://stt.example/v1", "stt.example/v1", "file:///c:/x"):
+            with self.subTest(base=base), fake_urlopen({"text": "hi"}) as calls:
+                with self.assertRaises(api.ApiError) as caught:
+                    api.transcribe(CUSTOM._replace(base_url=base), self.wav)
+                self.assertIn("must start with http:// or https://",
+                              str(caught.exception))
+                self.assertEqual(calls, [])
+
+    def test_a_plaintext_address_on_the_network_is_refused(self):
+        """The key and the audio would cross the network unencrypted."""
+        target = CUSTOM._replace(base_url="http://192.168.1.20:8000/v1")
+        with fake_urlopen({"text": "hi"}) as calls:
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(target, self.wav)
+        self.assertIn("https", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_an_empty_model_is_refused_before_any_request(self):
+        """The server answers a missing model with a 422, and only after the
+        whole recording has gone up."""
+        with fake_urlopen({"text": "hi"}) as calls:
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(CUSTOM._replace(model=" "), self.wav)
+        self.assertIn("model is empty", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_an_empty_key_sends_no_authorization(self):
+        with fake_urlopen({"text": "hi"}) as calls:
+            api.transcribe(CUSTOM._replace(api_key=""), self.wav)
+        self.assertIsNone(calls[0].get_header("Authorization"))
+
+    def test_the_timeout_is_the_long_local_one(self):
+        """The server is one's own: the only thing a long wait spends is time."""
+        seen = []
+
+        def opener(req, timeout=None):
+            seen.append(timeout)
+            return json_reply({"text": "hi"})
+
+        with mock.patch("urllib.request.urlopen", side_effect=opener):
+            api.transcribe(CUSTOM, self.wav, timeout=300)
+        self.assertGreaterEqual(seen[0], api.LOCAL_TIMEOUT)
+
+    def test_segments_ask_the_chosen_model(self):
+        reply = {"text": "bir iki", "segments": [
+            {"start": 0.0, "end": 1.2, "text": " bir"},
+            {"start": 1.2, "end": 2.0, "text": " iki"}]}
+        with fake_urlopen(reply) as calls:
+            segments = api.transcribe_segments(CUSTOM, self.wav, language="tr")
+        self.assertEqual(segments, [(0.0, 1.2, "bir"), (1.2, 2.0, "iki")])
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["model"], "m")
+        self.assertEqual(fields["response_format"], "verbose_json")
+        self.assertEqual(fields["timestamp_granularities[]"], "segment")
+
+    def test_the_model_list_is_every_audio_model_it_serves(self):
+        listed = {"data": [{"id": "Systran/faster-whisper-large-v3"},
+                           {"id": "local/whisper-tr-general"},
+                           {"id": "deepdml/faster-whisper-large-v3-turbo-ct2"}]}
+        with fake_urlopen(listed) as calls:
+            models = api.models_for("custom", "", "https://stt.example/v1/",
+                                    "Custom server", transcription=True)
+        self.assertEqual(models, sorted(m["id"] for m in listed["data"]))
+        self.assertEqual(calls[0].full_url, "https://stt.example/v1/models")
+        self.assertIsNone(calls[0].get_header("Authorization"))
+
+    def test_the_key_check_counts_what_it_serves(self):
+        listed = {"data": [{"id": "a-whisper"}, {"id": "b-whisper"}]}
+        with fake_urlopen(listed) as calls:
+            line = api.key_status("custom", "k", "https://stt.example/v1",
+                                  "Custom server")
+        self.assertIn("2", line)
+        self.assertEqual(calls[0].get_header("Authorization"), "Bearer k")
+
+    def test_the_model_list_needs_an_address(self):
+        with fake_urlopen({"data": []}) as calls:
+            with self.assertRaises(api.ApiError) as caught:
+                api.models_for("custom", "k", "", "Custom server")
+        self.assertIn("address is empty", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_a_rejected_key_says_check_the_key(self):
+        refused = http_error(403, '{"detail": "Not authenticated"}')
+        with fake_urlopen(refused):
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(CUSTOM, self.wav)
+        self.assertIn("rejected the API key", str(caught.exception))
+        self.assertIn("Custom server", str(caught.exception))
 
 
 class Retryable(unittest.TestCase):

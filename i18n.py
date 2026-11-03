@@ -1265,4 +1265,12 @@ TR = {
     "stopped and its answer thrown away.":
         "Claude'a araçsız olması gereken bir çalışmada araç verildi; çalışma "
         "durduruldu, cevabı atıldı.",
+    # A speech server of one's own.
+    "Custom server": "Özel sunucu",
+    "{service} address is empty. Add it in Settings.":
+        "{service} adresi boş. Ayarlar'dan gir.",
+    "{service} address must start with http:// or https://.":
+        "{service} adresi http:// ya da https:// ile başlamalı.",
+    "{service} model is empty. Pick one in Settings.":
+        "{service} modeli boş. Ayarlar'dan birini seç.",
 }

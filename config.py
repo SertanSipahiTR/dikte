@@ -472,6 +472,13 @@ DEFAULTS = {
     # own, so it is not in TRANSCRIBERS with the rest of these.
     "zai_api_key": "",
     "zai_base_url": api.ZAI_URL,
+    # A speech server of one's own that answers OpenAI's audio endpoint
+    # (faster-whisper, whisper.cpp, LiteLLM...). Everything about it is typed
+    # in: there is no address to default to, its key may be none, and the
+    # models are whatever it serves.
+    "custom_base_url": "",
+    "custom_api_key": "",
+    "custom_transcribe_model": "",
     "language": "tr",
     "transcribe_prompt": "",
 
@@ -678,6 +685,9 @@ TRANSCRIBERS = {
     "elevenlabs": Transcriber("ElevenLabs", "elevenlabs_api_key",
                               "elevenlabs_base_url",
                               "elevenlabs_transcribe_model"),
+    # Last: nobody's brand, and the one row whose address is the user's.
+    "custom": Transcriber("Custom server", "custom_api_key", "custom_base_url",
+                          "custom_transcribe_model"),
 }
 
 # Corners used to be stored with Turkish names.
@@ -898,7 +908,10 @@ class Config:
             # to land on rather than reading it from there.
             name = "openai"
         who = TRANSCRIBERS[name]
-        return api.Target(name, who.service, self.api_key(who.key),
+        # The custom server's name is a phrase rather than a brand, and is
+        # shown in the language the rest of the window speaks.
+        service = t(who.service) if name == "custom" else who.service
+        return api.Target(name, service, self.api_key(who.key),
                           self[who.url], self[who.model],
                           file_model=self["openrouter_file_model"]
                           if name == "openrouter" else "")
@@ -907,6 +920,9 @@ class Config:
         """Whether speech to text could run right now, without opening Settings."""
         if self["transcribe_provider"] == "local":
             return self.local_whisper_ready()
+        if self["transcribe_provider"] == "custom":
+            # A key it may do without; an address it cannot.
+            return bool(self["custom_base_url"].strip())
         return bool(self.transcribe_target().api_key)
 
     def local_whisper_ready(self):
