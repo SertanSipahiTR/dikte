@@ -601,6 +601,50 @@ class AskClaude(DikteTest):
         _, cmd, _ = self.run_ask(tool_free=True, keep_session=False)
         self.assertFalse(os.path.exists(cmd[cmd.index("--settings") + 1]))
 
+    def test_a_tool_free_run_that_is_offered_tools_is_stopped(self):
+        """The flags are what take the tools away, and a later Claude may
+        read them differently: what the run says it has is checked too."""
+        offered = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": ["Bash"], "mcp_servers": []},
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": [], "mcp_servers": [{"name": "gmail", "status": "connected"}]},
+        ]
+        for init in offered:
+            with self.subTest(init=init), self.assertRaises(assistant.AssistantError):
+                self.run_ask(events=[init, {"type": "result", "session_id": "abc",
+                                            "result": "done"}],
+                             tool_free=True, keep_session=False)
+
+    def test_a_tool_free_run_that_reaches_for_a_tool_is_stopped(self):
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": [], "mcp_servers": []},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "dir"}}]}},
+            {"type": "result", "session_id": "abc", "result": "done"},
+        ]
+        with self.assertRaises(assistant.AssistantError):
+            self.run_ask(events=events, tool_free=True, keep_session=False)
+
+    def test_a_tool_free_run_with_nothing_offered_answers(self):
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": [], "mcp_servers": []},
+            {"type": "result", "session_id": "abc", "result": "  done  "},
+        ]
+        result, _, _ = self.run_ask(events=events, tool_free=True, keep_session=False)
+        self.assertEqual(result[0], "done")
+
+    def test_an_ordinary_run_may_be_offered_tools(self):
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": ["Bash"], "mcp_servers": [{"name": "gmail"}]},
+            {"type": "result", "session_id": "abc", "result": "done"},
+        ]
+        result, _, _ = self.run_ask(events=events)
+        self.assertEqual(result[0], "done")
+
     def test_a_tool_free_run_ignores_the_deny_list(self):
         _, cmd, _ = self.run_ask(self.config(assistant_disallowed_tools="Bash"),
                                  tool_free=True, keep_session=False)

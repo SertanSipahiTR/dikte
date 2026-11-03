@@ -441,15 +441,24 @@ class _SessionGone(Exception):
 def _ask_claude(prompt, conf, session, on_stage, should_stop, keep_session=True,
                 tool_free=False, system=None):
     found = {"answer": "", "warning": "", "session": "", "failure": ""}
+    # Set when a run that was to have no tools turns out to have one: the
+    # flags are what take them away, and what the run says it has is the
+    # check that they did.
+    armed = threading.Event()
 
     def on_event(event):
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             found["session"] = event.get("session_id") or found["session"]
-        elif kind == "assistant" and on_stage:
+            if tool_free and (event.get("tools") or event.get("mcp_servers")):
+                armed.set()
+        elif kind == "assistant":
             for block in event.get("message", {}).get("content", []) or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
-                    on_stage(_claude_label(block))
+                    if tool_free:
+                        armed.set()
+                    elif on_stage:
+                        on_stage(_claude_label(block))
         elif kind == "result":
             found["session"] = event.get("session_id") or found["session"]
             answer = (event.get("result") or "").strip()
@@ -489,7 +498,19 @@ def _ask_claude(prompt, conf, session, on_stage, should_stop, keep_session=True,
             disallowed = _disallowed_tools(conf)
             if disallowed:
                 cmd += ["--disallowedTools", *disallowed]
-        code, stderr = _stream(cmd, conf, on_event, should_stop, prompt)
+        stop = should_stop
+        if tool_free:
+            def stop():
+                return armed.is_set() or bool(should_stop and should_stop())
+        try:
+            code, stderr = _stream(cmd, conf, on_event, stop, prompt)
+        except Cancelled:
+            if not armed.is_set():
+                raise
+        if armed.is_set():
+            raise AssistantError(t(
+                "Claude was given tools in a run that was to have none, so it "
+                "was stopped and its answer thrown away."))
     return _conclude(found, code, stderr, session, "Claude", keep_session)
 
 
