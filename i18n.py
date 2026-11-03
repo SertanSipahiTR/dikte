@@ -1222,8 +1222,9 @@ TR = {
     # --- asking about the selected text --------------------------------------
     "Selected ({count} characters): {preview}": "Seçili ({count} karakter): {preview}",
     "Nothing selected": "Seçim yok",
-    "The clipboard holds an image, files or a password, so no selection was read.":
-        "Panoda resim, dosya ya da parola var, seçim okunmadı.",
+    "The clipboard holds a password or something that cannot be put back as "
+    "it was, so no selection was read.":
+        "Panoda bir parola ya da olduğu gibi geri konamayacak bir şey var, seçim okunmadı.",
     "This agent does not read the selection.": "Bu ajan seçimi okumaz.",
     "{name} cannot be run without tools, so it is not sent the selected text.":
         "{name} araçsız çalıştırılamıyor, bu yüzden seçili metin ona gönderilmez.",
@@ -1232,8 +1233,9 @@ TR = {
         "Metnin geldiği pencere öne getirilemedi.",
     "The selection changed while the answer was on its way.":
         "Cevap gelirken seçim değişti.",
-    "The clipboard holds an image, files or a password, which could not be put back.":
-        "Panoda resim, dosya ya da parola var, geri konamazdı.",
+    "The clipboard holds a password or something that could not be put back "
+    "as it was.":
+        "Panoda bir parola ya da olduğu gibi geri konamayacak bir şey var.",
     "Copied, but pasting failed: {error}": "Panoya kopyalandı ama yapıştırılamadı: {error}",
     "Dikte: {name}": "Dikte: {name}",
     "You said: {text}": "Söylediğin: {text}",
@@ -1259,4 +1261,8 @@ TR = {
     "Ask about the selected text with its own shortcut":
         "Seçili metin hakkında ayrı bir kısayolla sor",
     "Only on Windows for now.": "Şimdilik yalnız Windows'ta.",
+    "Claude was given tools in a run that was to have none, so it was "
+    "stopped and its answer thrown away.":
+        "Claude'a araçsız olması gereken bir çalışmada araç verildi; çalışma "
+        "durduruldu, cevabı atıldı.",
 }

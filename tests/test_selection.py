@@ -101,6 +101,10 @@ class Reply(DikteTest):
 
 
 PRIVATE = 0xC0DE
+HTML = 0xC0F1          # what "HTML Format" is registered as here
+DATAOBJECT = 0xC102    # OLE's pointer to the object a copy came from
+NAMES = {"ExcludeClipboardContentFromMonitorProcessing": PRIVATE,
+         "Clipboard Viewer Ignore": 0xC101, "DataObject": DATAOBJECT}
 
 
 class FakeClipboard:
@@ -132,6 +136,26 @@ class FakeClipboard:
         self.formats = [13] if text is not None else []
         self.seq += 1
 
+    def block(self, fmt):
+        if fmt == 13:
+            return (self.text or "").encode("utf-16-le") + b"\0\0"
+        return f"<{fmt}>".encode()
+
+    def clipboard_blocks(self, formats):
+        self.read_blocks = list(formats)
+        return [(fmt, self.block(fmt)) for fmt in formats]
+
+    def put_blocks(self, blocks):
+        self.writes += 1
+        self.formats = [fmt for fmt, _ in blocks]
+        self.text = None
+        for fmt, data in blocks:
+            if fmt == 13:
+                self.text = data.decode("utf-16-le").rstrip("\0")
+            else:
+                assert data == f"<{fmt}>".encode(), (fmt, data)
+        self.seq += 1
+
     def clipboard_formats(self):
         return list(self.formats) + ([PRIVATE] if self.private else [])
 
@@ -156,7 +180,7 @@ class FakeClipboard:
         self.put(text)
 
     def registered_format(self, name):
-        return PRIVATE if name == "ExcludeClipboardContentFromMonitorProcessing" else 0xC100
+        return NAMES.get(name, 0xC1FF)
 
     def key_down(self, code):
         return code in self.held
@@ -191,7 +215,7 @@ class WithAFakeClipboard(DikteTest):
         clip = FakeClipboard(**kwargs)
         for name in ("clipboard_formats", "clipboard_sequence", "clipboard_text",
                      "empty_clipboard", "copy", "registered_format", "key_down",
-                     "press"):
+                     "press", "clipboard_blocks", "put_blocks"):
             self.patch_attr(paste, name, getattr(clip, name))
         self.patch_attr(selection, "_sleep", clip.sleep)
         return clip
@@ -210,19 +234,60 @@ class Read(WithAFakeClipboard):
         self.assertEqual(selection.read_selection().status, selection.NOTHING)
         self.assertEqual(clip.text, "an hour old")
 
-    def test_an_image_on_the_clipboard_is_left_alone_and_nothing_is_pressed(self):
+    def test_an_image_on_the_clipboard_goes_back_as_it_was(self):
+        """The DIB goes back; Windows makes the bitmap out of it again."""
         clip = self.clipboard(text=None, formats=[8, 2], selected="x")
+        self.assertEqual(selection.read_selection().text, "x")
+        self.assertEqual(clip.formats, [8])
+
+    def test_copied_cells_come_back_with_every_format(self):
+        """Excel and Outlook put the copy on the clipboard several ways: its
+        text, its HTML, a picture of it. All of them go back, so the table
+        still pastes as a table. The old metafile and the bitmap are made
+        again by Windows out of the enhanced metafile and the DIB."""
+        clip = self.clipboard(text="1\t2", formats=[14, 3, 2, 8, HTML, 13],
+                              selected="merhaba")
+        self.assertEqual(selection.read_selection().text, "merhaba")
+        self.assertEqual(clip.formats, [14, 8, HTML, 13])
+        self.assertEqual(clip.text, "1\t2")
+
+    def test_ole_s_pointer_to_the_copy_is_not_put_back(self):
+        """It names an object in the program that copied, which the copy
+        put back no longer is; Windows' own flush of the clipboard drops it."""
+        clip = self.clipboard(text="1\t2", formats=[13, HTML, DATAOBJECT],
+                              selected="merhaba")
+        selection.read_selection()
+        self.assertEqual(clip.formats, [13, HTML])
+
+    def test_what_cannot_be_held_as_bytes_is_left_alone_and_nothing_is_pressed(self):
+        """An old metafile with nothing to make it again from, and the
+        handles a program keeps to itself."""
+        for formats in ([3], [0x80], [13, 0x200], [13, 0x300]):
+            with self.subTest(formats=formats):
+                clip = self.clipboard(text="x" if 13 in formats else None,
+                                      formats=formats, selected="x")
+                self.assertEqual(selection.read_selection().status,
+                                 selection.LEFT_ALONE)
+                self.assertEqual(clip.pressed, [])
+                self.assertEqual(clip.writes, 0)
+                self.assertEqual(clip.formats, formats)
+
+    def test_a_clipboard_too_big_to_hold_is_left_alone(self):
+        clip = self.clipboard(text=None, formats=[8], selected="x")
+        self.patch_attr(selection, "MAX_SNAPSHOT", 2)
         self.assertEqual(selection.read_selection().status, selection.LEFT_ALONE)
         self.assertEqual(clip.pressed, [])
-        self.assertEqual(clip.writes, 0)
-        self.assertEqual(clip.formats, [8, 2])
 
-    def test_copied_cells_come_back_as_their_text(self):
-        """Excel and Outlook put a picture of the copy beside its text. The
-        text is what goes back, the way a dictation's restore puts it back."""
-        clip = self.clipboard(text="1\t2", formats=[13, 14, 2], selected="merhaba")
-        self.assertEqual(selection.read_selection().status, selection.READ)
-        self.assertEqual(clip.text, "1\t2")
+    def test_a_block_that_cannot_be_read_leaves_the_clipboard_alone(self):
+        clip = self.clipboard(text="old", formats=[13, HTML], selected="x")
+
+        def refuse(_formats):
+            raise OSError(0, "the owner did not render it")
+
+        self.patch_attr(paste, "clipboard_blocks", refuse)
+        self.assertEqual(selection.read_selection().status, selection.LEFT_ALONE)
+        self.assertEqual(clip.pressed, [])
+        self.assertEqual(clip.formats, [13, HTML])
 
     def test_a_password_manager_s_copy_is_left_alone(self):
         clip = self.clipboard(text="hunter2", private=True, selected="x")
@@ -250,6 +315,23 @@ class Read(WithAFakeClipboard):
                               after_read=lambda c: c.put("the user's own copy"))
         self.assertEqual(selection.read_selection().text, "merhaba")
         self.assertEqual(clip.text, "the user's own copy")
+
+    def test_a_clipboard_busy_for_a_moment_does_not_lose_the_read(self):
+        """Somebody holds the clipboard just as the copy lands; the next poll
+        has to read again rather than take the copy as already seen."""
+        clip = self.clipboard(text="old", selected="merhaba")
+        busy = [True]
+
+        def flaky():
+            if clip.text == "merhaba" and busy:
+                busy.clear()
+                raise OSError(5, "could not open the clipboard")
+            return clip.clipboard_text()
+
+        self.patch_attr(paste, "clipboard_text", flaky)
+        self.assertEqual(selection.read_selection(),
+                         selection.Selection("merhaba", selection.READ))
+        self.assertEqual(clip.text, "old")
 
     def test_a_late_copy_is_put_back_over_once(self):
         clip = self.clipboard(text="old", selected="late", delay_polls=25)
@@ -332,7 +414,7 @@ class Apply(WithAFakeClipboard):
 
         def read_then_an_image_lands():
             read = real_read()
-            clip.text, clip.formats = None, [8]
+            clip.text, clip.formats = None, [3]
             clip.seq += 1
             return read
 

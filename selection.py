@@ -211,8 +211,8 @@ def note(read):
         return t("Selected ({count} characters): {preview}",
                  count=len(read.text), preview=one_line(read.text, 40))
     if read.status == LEFT_ALONE:
-        return t("The clipboard holds an image, files or a password, so no "
-                 "selection was read.")
+        return t("The clipboard holds a password or something that cannot "
+                 "be put back as it was, so no selection was read.")
     if read.status == NOT_READ:
         return t("This agent does not read the selection.")
     return t("Nothing selected")
@@ -221,43 +221,71 @@ def note(read):
 # --- reading the selection (Windows) ----------------------------------------
 
 CF_UNICODETEXT = 13
-# An image or files: put back as text they would be lost, so a clipboard
-# holding one without any text is left alone and no copy is pressed.
-IMAGE_OR_FILES = frozenset((2, 3, 8, 14, 15, 17))   # bitmap, metafile, DIB, EMF, HDROP, DIBV5
+CF_BITMAP, CF_METAFILEPICT, CF_PALETTE = 2, 3, 9
+CF_DIB, CF_ENHMETAFILE, CF_DIBV5 = 8, 14, 17
+# Formats held as GDI handles that Windows makes again by itself out of
+# another one on the clipboard: the bitmap and its palette out of a DIB, the
+# old metafile out of the enhanced one. The one they are made from is read;
+# without it they could not be put back.
+REMADE_FROM = {CF_BITMAP: (CF_DIB, CF_DIBV5), CF_PALETTE: (CF_DIB, CF_DIBV5),
+               CF_METAFILEPICT: (CF_ENHMETAFILE,)}
+# OLE's pointer to the object a copy came from, which the copy put back is
+# no longer; Windows' own flush of the clipboard drops it the same way.
+OLE_POINTER = "DataObject"
+# More than this is not held in memory; the clipboard is left alone instead.
+MAX_SNAPSHOT = 64 * 1024 * 1024
 # What Windows password managers register beside a copied password, asking
-# clipboard histories and monitors to leave it alone. Restoring writes text
-# only, which would drop the request, so such a clipboard is not touched.
+# clipboard histories and monitors to leave it alone - which this is one of,
+# so such a clipboard is not read and not touched.
 PRIVATE_FORMATS = ("ExcludeClipboardContentFromMonitorProcessing",
                    "Clipboard Viewer Ignore")
 # The modifiers the copy must not be pressed under: Shift, Alt, both Windows keys.
 HELD_KEYS = (0x10, 0x12, 0x5B, 0x5C)
 
-Snapshot = collections.namedtuple("Snapshot", "kind text")
+Snapshot = collections.namedtuple("Snapshot", "kind data")
 EMPTY_CLIPBOARD = Snapshot("empty", None)
 KEEP = Snapshot("keep", None)
 
 
-def snapshot():
-    """The clipboard as restore() can put it back: empty, its text, or KEEP
-    for one that is not to be touched at all.
+def _unheld(fmt):
+    """A format whose handle has no bytes to be had out of it: what its
+    program draws itself, and the ranges kept for a program's own handles
+    and GDI objects."""
+    return fmt in (0x80, 0x82, 0x83, 0x8E) or 0x200 <= fmt < 0x400
 
-    Text wins over the pictures an office suite puts beside it: Excel's cells
-    and Outlook's paragraphs go back as their text, the way a dictation's
-    restore puts them back, dropping the formatting. A clipboard that could
-    not be read is KEEP: what it holds is not known.
+
+def snapshot():
+    """The clipboard as restore() can put it back: empty, every format on it
+    as bytes, or KEEP for one that is not to be touched at all.
+
+    Every format goes back, so Excel's cells still paste as a table and an
+    Outlook paragraph keeps its formatting. A clipboard holding something
+    that cannot be copied out as bytes, a password, or more than
+    MAX_SNAPSHOT is KEEP, and so is one that could not be read: what it
+    holds is not known.
     """
     try:
-        formats = set(paste.clipboard_formats())
+        formats = paste.clipboard_formats()
         if not formats:
             return EMPTY_CLIPBOARD
         private = {paste.registered_format(name) for name in PRIVATE_FORMATS} - {0}
-        if formats & private:
+        if set(formats) & private:
             return KEEP
-        if CF_UNICODETEXT in formats:
-            text = paste.clipboard_text()
-            if text is not None:
-                return Snapshot("text", text)
-        return KEEP
+        pointer = paste.registered_format(OLE_POINTER)
+        wanted = []
+        for fmt in formats:
+            if fmt in REMADE_FROM:
+                if any(source in formats for source in REMADE_FROM[fmt]):
+                    continue
+                return KEEP
+            if _unheld(fmt):
+                return KEEP
+            if fmt != pointer:
+                wanted.append(fmt)
+        blocks = paste.clipboard_blocks(wanted)
+        if sum(len(data) for _fmt, data in blocks) > MAX_SNAPSHOT:
+            return KEEP
+        return Snapshot("blocks", tuple(blocks))
     except OSError:
         return KEEP
 
@@ -272,8 +300,8 @@ def restore(snap, ours):
     try:
         if paste.clipboard_sequence() != ours:
             return
-        if snap.kind == "text":
-            paste.copy(snap.text)
+        if snap.kind == "blocks":
+            paste.put_blocks(snap.data)
         else:
             paste.empty_clipboard()
     except (OSError, paste.PasteError):
@@ -320,11 +348,12 @@ def read_selection():
                 now = paste.clipboard_sequence()
                 if now == ours:
                     continue
-                # Whatever the copy left is this module's to put back over.
-                ours = now
                 text = paste.clipboard_text() or ""
             except OSError:
+                # Somebody holds it for a moment; the next poll reads again.
                 continue
+            # Whatever the copy left is this module's to put back over.
+            ours = now
             if text:
                 break
         restore(snap, ours)
@@ -424,8 +453,8 @@ def apply(text, original, hwnd, paste_shortcut):
         snap = snapshot()
         if snap.kind == "keep":
             raise paste.PasteError(_refusal(t(
-                "The clipboard holds an image, files or a password, which "
-                "could not be put back.")))
+                "The clipboard holds a password or something that could not "
+                "be put back as it was.")))
         paste.copy(text)
         ours = paste.clipboard_sequence()
         try:

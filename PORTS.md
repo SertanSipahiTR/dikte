@@ -18,9 +18,9 @@ is shared and what has grown apart.
   kept conversation, and Codex and Antigravity never being sent a selection.
 - **Adapted:** Windows only (`selection.supported()`); the Linux PRIMARY and
   macOS reads were not taken. The clipboard is read under the same lock as
-  dictation (`paste.effects_lock`), and a clipboard with text goes back as
-  its text, as a dictation's restore puts it back. Claude Code's hooks are
-  switched off too (`--settings` with `disableAllHooks`), which upstream does
+  dictation (`paste.effects_lock`), and goes back with every format it held
+  (memory blocks as bytes, the enhanced metafile as its bits). Claude Code's
+  hooks are switched off too (`--settings` with `disableAllHooks`), which upstream does
   not do. Apply brings back the window the text came from and pastes only if
   it is in front and the same text is still selected; upstream pastes into
   whatever has focus. The window reports through its own signals rather than

@@ -84,8 +84,10 @@ can be selected for downloads and new runs; existing models are not moved.
   key under Settings → Agent → Selected text, select some text anywhere, press
   the key and say what to do with it. The selection is read by pressing
   `Ctrl+Insert` in that window, with the clipboard saved first and put back
-  after. A clipboard holding only an image or files, or a password a password
-  manager marked private, is left alone, and then no selection is read. The
+  after with every format it held, so copied cells, formatted text, pictures
+  and files paste as they did. A password a password manager marked private,
+  or something that cannot be copied out of the clipboard, is left alone, and
+  then no selection is read. The
   answer opens in its own window and is pasted over the selection only when you
   press Apply. Windows' clipboard history (`Win+V`) may keep the selection,
   since the copy is the other application's own.
