@@ -140,6 +140,22 @@ def provider(conf):
     return chosen if chosen in AGENTS else "claude"
 
 
+# The agents that can be run with no tools at all, which is the only way a
+# selection is ever sent to one: what was selected was written by somebody
+# else, and a model that takes an order hidden in it can then do nothing with
+# it. Claude Code is run with its tools, MCP servers and hooks switched off;
+# OpenRouter never had any. Codex and Antigravity cannot be made tool-free.
+TOOL_FREE = ("claude", "openrouter")
+# Handed to Claude Code as a file of settings on a tool-free run: the user's
+# own hooks and the plugins' (a Stop hook, a SessionStart that injects a
+# skill) would otherwise still run, and be handed the prompt.
+TOOL_FREE_SETTINGS = {"disableAllHooks": True}
+
+
+def can_run_tool_free(conf):
+    return provider(conf) in TOOL_FREE
+
+
 def executable(name):
     """The CLI a provider runs, or "" when it needs none."""
     return AGENTS[name].executable if name in AGENTS else ""
@@ -252,7 +268,7 @@ def _fence(prompt):
 
 
 @contextlib.contextmanager
-def prompt_file(text):
+def prompt_file(text, suffix=".txt"):
     """An instruction handed to a CLI by path rather than as an argument.
 
     npm installs the CLIs as .cmd shims on Windows, and CreateProcess hands
@@ -264,7 +280,7 @@ def prompt_file(text):
     the instruction in this file, and the shim and the native binary read
     the same thing.
     """
-    handle, path = tempfile.mkstemp(prefix="dikte-prompt-", suffix=".txt")
+    handle, path = tempfile.mkstemp(prefix="dikte-prompt-", suffix=suffix)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -312,7 +328,8 @@ def _disallowed_tools(conf):
             conf["assistant_disallowed_tools"].replace(",", " ").split() if word]
 
 
-def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
+def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False,
+        keep_session=True, tool_free=False, system=None):
     """Run the prompt through the configured agent. Returns (answer, warning).
 
     `warning` is set when the answer arrived but something about the run should
@@ -320,9 +337,19 @@ def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
     one, and only the denial explains why it did not do what it was asked to.
     `spoken` marks the prompt as transcribed speech rather than typed text,
     which sends it to the CLIs fenced off as data (see _fence).
+
+    `keep_session` False runs the prompt on its own: no conversation is resumed
+    and none is written back, so a question about selected text neither joins
+    the spoken conversation nor lands in its file. `tool_free` runs it with no
+    tools at all, and is refused outright by an agent that cannot be run that
+    way. `system` takes the place of the instruction from Settings.
     """
     name = provider(conf)
     agent = AGENTS[name]
+    if tool_free and not can_run_tool_free(conf):
+        raise AssistantError(t(
+            "{name} cannot be run without tools, so it is not sent the "
+            "selected text.", name=agent.label))
     # Before the agents part ways: OpenRouter's answer lands on the
     # clipboard and in the conversation kept for the next command, so a
     # transcript reaches it fenced like it reaches the two CLIs.
@@ -334,19 +361,30 @@ def ask(prompt, conf, on_stage=None, should_stop=None, spoken=False):
             "Settings → Agent.", binary=agent.executable,
         ))
 
-    session = read_session(name, conf["assistant_session_minutes"] * 60)
+    session = (read_session(name, conf["assistant_session_minutes"] * 60)
+               if keep_session else "")
+    # Passed on only when asked for, so a row whose run takes the five
+    # arguments it always took still runs everything else.
+    options = {}
+    if not keep_session:
+        options["keep_session"] = False
+    if tool_free:
+        options["tool_free"] = True
+    if system is not None:
+        options["system"] = system
     # Whether or not a process comes of it, it is a run of the agent, and the
     # run count does not care which kind made it.
     started = time.monotonic()
     try:
         try:
-            result = agent.run(prompt, conf, session, on_stage, should_stop)
+            result = agent.run(prompt, conf, session, on_stage, should_stop,
+                               **options)
         except _SessionGone:
             # The conversation it pointed at is not there any more: the history was
             # cleared, or it was started somewhere else. Say nothing and start over,
             # because from the outside this is just the first command of the day.
             clear_session()
-            result = agent.run(prompt, conf, "", on_stage, should_stop)
+            result = agent.run(prompt, conf, "", on_stage, should_stop, **options)
     except (AssistantError, Cancelled) as exc:
         _audit(name, conf, started, exc)
         raise
@@ -400,7 +438,8 @@ class _SessionGone(Exception):
 
 # --- Claude Code ----------------------------------------------------------
 
-def _ask_claude(prompt, conf, session, on_stage, should_stop):
+def _ask_claude(prompt, conf, session, on_stage, should_stop, keep_session=True,
+                tool_free=False, system=None):
     found = {"answer": "", "warning": "", "session": "", "failure": ""}
 
     def on_event(event):
@@ -422,7 +461,8 @@ def _ask_claude(prompt, conf, session, on_stage, should_stop):
 
     # The prompt on stdin and the instruction by file, for the reason
     # prompt_file gives; -p with nothing after it is Claude's word for stdin.
-    with prompt_file(conf.assistant_prompt()) as instruction:
+    with prompt_file(conf.assistant_prompt() if system is None else system) \
+            as instruction, contextlib.ExitStack() as stack:
         cmd = [
             "claude", "-p",
             "--output-format", "stream-json", "--verbose",
@@ -433,13 +473,24 @@ def _ask_claude(prompt, conf, session, on_stage, should_stop):
         effort = CLAUDE_EFFORT.get(conf["assistant_reasoning"], "")
         if effort:
             cmd += ["--effort", effort]
-        if session:
-            cmd += ["--resume", session]
-        disallowed = _disallowed_tools(conf)
-        if disallowed:
-            cmd += ["--disallowedTools", *disallowed]
+        if tool_free:
+            # No tools named is no tools at all; no MCP config with the strict
+            # flag is no servers; and the hooks are switched off by a file of
+            # settings, since --bare would also skip the OAuth login. Nothing
+            # is resumed and nothing is kept on Claude's side either, and the
+            # deny list has nothing left to deny.
+            settings = stack.enter_context(
+                prompt_file(json.dumps(TOOL_FREE_SETTINGS), suffix=".json"))
+            cmd += ["--tools", "", "--strict-mcp-config",
+                    "--no-session-persistence", "--settings", settings]
+        else:
+            if session:
+                cmd += ["--resume", session]
+            disallowed = _disallowed_tools(conf)
+            if disallowed:
+                cmd += ["--disallowedTools", *disallowed]
         code, stderr = _stream(cmd, conf, on_event, should_stop, prompt)
-    return _conclude(found, code, stderr, session, "Claude")
+    return _conclude(found, code, stderr, session, "Claude", keep_session)
 
 
 def _claude_label(block):
@@ -466,10 +517,17 @@ def _denial_warning(event):
 
 # --- Codex ----------------------------------------------------------------
 
-def _ask_codex(prompt, conf, session, on_stage, should_stop):
+def _ask_codex(prompt, conf, session, on_stage, should_stop, keep_session=True,
+               tool_free=False, system=None):
+    if tool_free:
+        # ask() turns this down first; this is the second lock on the door.
+        raise AssistantError(t(
+            "{name} cannot be run without tools, so it is not sent the "
+            "selected text.", name="Codex"))
     # Codex takes no system prompt of its own, so the instruction rides along in
     # front of the command, kept apart from it so the two are not read as one.
-    body = f"{conf.assistant_prompt()}\n\n---\n\n{prompt}"
+    instruction = conf.assistant_prompt() if system is None else system
+    body = f"{instruction}\n\n---\n\n{prompt}"
     # Nothing is made of the disallowed-tools setting here: Codex has no flag
     # like --disallowedTools, and the sandbox mode and the never-approve
     # policy below are the containment. Passing the list in under some other
@@ -513,7 +571,7 @@ def _ask_codex(prompt, conf, session, on_stage, should_stop):
                                 else str(error)) or t("Codex ended with an error.")
 
     code, stderr = _stream(cmd, conf, on_event, should_stop, body)
-    return _conclude(found, code, stderr, session, "Codex")
+    return _conclude(found, code, stderr, session, "Codex", keep_session)
 
 
 def _codex_label(item):
@@ -557,7 +615,12 @@ def agy_input(body):
     return ["--input-format", "stream-json"], json.dumps(event) + "\n"
 
 
-def _ask_agy(prompt, conf, session, on_stage, should_stop):
+def _ask_agy(prompt, conf, session, on_stage, should_stop, keep_session=True,
+             tool_free=False, system=None):
+    if tool_free:
+        raise AssistantError(t(
+            "{name} cannot be run without tools, so it is not sent the "
+            "selected text.", name="Antigravity"))
     # Antigravity takes no system prompt of its own either, so the instruction
     # rides in front of the command, kept apart from it so the two are not read
     # as one. On the command line when agy is a program of its own, which is
@@ -567,7 +630,8 @@ def _ask_agy(prompt, conf, session, on_stage, should_stop):
     # it. Nothing is made of the permission mode or the disallowed tools: agy
     # has no flag for either, and what it may do without asking is whatever
     # its own allow-rules say.
-    body = f"{conf.assistant_prompt()}\n\n---\n\n{prompt}"
+    instruction = conf.assistant_prompt() if system is None else system
+    body = f"{instruction}\n\n---\n\n{prompt}"
     arguments, stdin = agy_input(body)
     cmd = [
         "agy", *arguments,
@@ -614,7 +678,7 @@ def _ask_agy(prompt, conf, session, on_stage, should_stop):
                                          service="Antigravity"))
 
     code, stderr = _stream(cmd, conf, on_event, should_stop, stdin)
-    return _conclude(found, code, stderr, session, "Antigravity")
+    return _conclude(found, code, stderr, session, "Antigravity", keep_session)
 
 
 def _agy_label(step):
@@ -659,7 +723,8 @@ def agy_models():
 
 # --- OpenRouter -----------------------------------------------------------
 
-def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
+def _ask_openrouter(prompt, conf, session, on_stage, should_stop,
+                    keep_session=True, tool_free=False, system=None):
     """No tools, no files, no calendar: a question and an answer.
 
     It is the fallback for a machine with neither CLI on it, so it says what it
@@ -670,7 +735,9 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
     """
     if on_stage:
         on_stage(t("Thinking…"))
-    history = read_messages("openrouter", conf["assistant_session_minutes"] * 60)
+    # It has no tools either way, so `tool_free` asks nothing more of it.
+    history = (read_messages("openrouter", conf["assistant_session_minutes"] * 60)
+               if keep_session else [])
     messages = history + [{"role": "user", "content": prompt}]
     # The request runs on a thread of its own so that a Stop is answered at
     # once rather than when OpenRouter is: cut loose, the request runs out
@@ -683,7 +750,8 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
         try:
             result["answer"] = api.chat(
                 messages, conf.openrouter_key(), conf["assistant_openrouter_model"],
-                conf.assistant_prompt(), reasoning=conf["assistant_reasoning"],
+                conf.assistant_prompt() if system is None else system,
+                reasoning=conf["assistant_reasoning"],
                 base_url=conf["openrouter_base_url"],
                 timeout=conf["assistant_timeout"],
             )
@@ -707,8 +775,9 @@ def _ask_openrouter(prompt, conf, session, on_stage, should_stop):
             raise AssistantError(str(error)) from error
         raise error
     answer = result["answer"]
-    write_session("openrouter",
-                  messages=messages + [{"role": "assistant", "content": answer}])
+    if keep_session:
+        write_session("openrouter",
+                      messages=messages + [{"role": "assistant", "content": answer}])
     return answer, ""
 
 
@@ -795,7 +864,7 @@ def _stream(cmd, conf, on_event, should_stop, body):
     return proc.returncode, stderr
 
 
-def _conclude(found, code, stderr, session, service):
+def _conclude(found, code, stderr, session, service, keep_session=True):
     """Turn what the stream said into an answer, or into the reason there is none."""
     if code != 0 and not found["answer"]:
         if session and _session_missing(stderr):
@@ -806,7 +875,7 @@ def _conclude(found, code, stderr, session, service):
         raise AssistantError(found["failure"])
     if not found["answer"]:
         raise AssistantError(t("{service} answered with nothing.", service=service))
-    if found["session"]:
+    if found["session"] and keep_session:
         # Under the name of the row that answered, since none of them can
         # pick up another's thread.
         name = next((name for name, agent in AGENTS.items()

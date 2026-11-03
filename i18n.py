@@ -1225,4 +1225,6 @@ TR = {
     "The clipboard holds an image, files or a password, so no selection was read.":
         "Panoda resim, dosya ya da parola var, seçim okunmadı.",
     "This agent does not read the selection.": "Bu ajan seçimi okumaz.",
+    "{name} cannot be run without tools, so it is not sent the selected text.":
+        "{name} araçsız çalıştırılamıyor, bu yüzden seçili metin ona gönderilmez.",
 }
