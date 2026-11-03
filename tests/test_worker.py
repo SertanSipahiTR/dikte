@@ -8,6 +8,7 @@ afterwards. A pull request that reorders any of it shows up here.
 import contextlib
 import getpass
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -24,6 +25,7 @@ import assistant
 import config as cfg
 import paste
 import paths
+import selection
 import worker
 from tests.support import (
     DikteTest,
@@ -50,7 +52,7 @@ class Chain(DikteTest):
                   cleaned="Book it for Thursday.",
                   cleanup_error=None, answer=("Booked.", ""), rms=None,
                   clipboard=b"what was there before", stolen=None,
-                  profile=None, text=None):
+                  profile=None, text=None, assist=None):
         """`stolen` is text another application puts on the clipboard while
         the paste key is going in: the restore must not write over it."""
         pipeline = worker.Pipeline(self.conf)
@@ -59,6 +61,9 @@ class Chain(DikteTest):
         pipeline.failed.connect(failures.append)
         pipeline.stage.connect(stages.append)
         pipeline.cancelled.connect(lambda: cancels.append(True))
+        assisted = []
+        if assist is not None:
+            pipeline.assisted.connect(lambda *args: assisted.append(args))
 
         cleanup = (mock.Mock(side_effect=cleanup_error) if cleanup_error
                    else mock.Mock(return_value=cleaned))
@@ -84,12 +89,14 @@ class Chain(DikteTest):
                                   side_effect=lambda: board[-1]) as read, \
                 mock.patch.object(worker.time, "sleep", lambda seconds: None):
             calls = {"transcribe": tr, "cleanup": cleanup, "ask": ask_call,
-                     "copy": copy, "copy_bytes": copy_bytes, "press": press}
+                     "copy": copy, "copy_bytes": copy_bytes, "press": press,
+                     "read": read}
+            options = {} if assist is None else {"assist": assist}
             pipeline._work(self.wav, duration,
                            self.rms if rms is None else rms, ask, paste_override,
-                           profile, text)
+                           profile, text, **options)
         return {"done": done, "failures": failures, "stages": stages,
-                "cancelled": cancels, **calls}
+                "cancelled": cancels, "assisted": assisted, **calls}
 
     # ---- the ordinary run -------------------------------------------------
 
@@ -1293,6 +1300,90 @@ class TransientRetries(DikteTest):
         self.assertEqual(cancelled, [True])
         copied.assert_not_called()
         pressed.assert_not_called()
+
+
+class FakeGrab:
+    reads = True
+    done = True
+
+    def __init__(self, read):
+        self.read = read
+
+    def result(self, timeout=None):
+        return self.read
+
+
+class AssistRuns(Chain):
+    """A question about the selected text: the selection goes along fenced,
+    with no tools and no conversation, and what comes back goes to the
+    window, never to the clipboard."""
+
+    def run_assist(self, read, answer):
+        return self.run_chain(ask=True, transcript="make it polite",
+                              answer=(answer, ""), assist=FakeGrab(read))
+
+    def test_a_selection_goes_to_the_agent_fenced_with_no_tools_and_no_session(self):
+        run = self.run_assist(selection.Selection("merhaba", selection.READ),
+                              "[[replace]]\nHello")
+        prompt = run["ask"].call_args.args[0]
+        kwargs = run["ask"].call_args.kwargs
+        self.assertIn("<<<SELECTION", prompt)
+        self.assertIn("merhaba", prompt)
+        self.assertIn("make it polite", prompt)
+        self.assertEqual(kwargs["tool_free"], True)
+        self.assertEqual(kwargs["keep_session"], False)
+        self.assertEqual(kwargs["spoken"], False)
+        self.assertEqual(kwargs["system"], selection.SYSTEM_PROMPT)
+        self.assertEqual(run["assisted"],
+                         [("make it polite", selection.EDIT, "Hello", "merhaba", "")])
+
+    def test_nothing_selected_is_asked_with_the_agent_s_tools_but_no_session(self):
+        run = self.run_assist(selection.Selection("", selection.NOTHING), "It is 3 pm.")
+        kwargs = run["ask"].call_args.kwargs
+        self.assertEqual(kwargs["tool_free"], False)
+        self.assertEqual(kwargs["keep_session"], False)
+        self.assertNotIn("<<<SELECTION", run["ask"].call_args.args[0])
+        self.assertEqual(run["assisted"][0][1:4],
+                         (selection.ANSWER, "It is 3 pm.", ""))
+
+    def test_an_agent_that_reads_no_selection_is_asked_a_plain_question(self):
+        self.conf["assistant_provider"] = "codex"
+        run = self.run_assist(selection.Selection("", selection.NOT_READ), "Done.")
+        self.assertEqual(run["ask"].call_args.kwargs["tool_free"], False)
+
+    def test_the_clipboard_is_never_touched_by_a_selection_run(self):
+        run = self.run_assist(selection.Selection("merhaba", selection.READ),
+                              "[[replace]]\nHello")
+        run["copy"].assert_not_called()
+        run["press"].assert_not_called()
+        run["read"].assert_not_called()
+        self.assertEqual(run["done"], [])
+
+    def test_the_history_keeps_the_instruction_and_the_result_but_not_the_selection(self):
+        self.run_assist(selection.Selection("gizli mail metni", selection.READ),
+                        "[[replace]]\nHello")
+        row = cfg.read_history()[-1]
+        self.assertTrue(row["assist"])
+        self.assertEqual(row["mode"], "ask")
+        self.assertEqual(row["question"], "make it polite")
+        self.assertEqual(row["text"], "Hello")
+        self.assertNotIn("gizli mail metni", json.dumps(row, ensure_ascii=False))
+
+    def test_an_ordinary_command_still_pastes_its_answer(self):
+        run = self.run_chain(ask=True)
+        run["copy"].assert_called_once_with("Booked.")
+        self.assertNotIn("assist", cfg.read_history()[-1])
+        self.assertNotIn("tool_free", run["ask"].call_args.kwargs)
+
+    def test_a_queued_selection_question_carries_its_grab_to_the_run(self):
+        pipeline = worker.Pipeline(self.conf)
+        seen = []
+        grab = FakeGrab(selection.Selection("merhaba", selection.READ))
+        with mock.patch.object(pipeline, "_work",
+                               side_effect=lambda *a, **k: seen.append(k.get("assist"))):
+            pipeline.run(self.wav, 2.0, self.rms, ask=True, assist=grab)
+            pipeline._thread.join(2)
+        self.assertEqual(seen, [grab])
 
 
 class PasteKey(DikteTest):

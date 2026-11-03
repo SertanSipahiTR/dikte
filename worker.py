@@ -26,6 +26,7 @@ import cleanup
 import config as cfg
 import i18n
 import paste
+import selection
 import stream
 import vad
 from i18n import t
@@ -212,6 +213,11 @@ class Pipeline(QObject):
     retry_finished = pyqtSignal(str, str, str)
     retry_failed = pyqtSignal(str)
     retry_cancelled = pyqtSignal()
+    # A question about the selected text: the instruction, EDIT or ANSWER,
+    # the text to show, the selection it was about, and a warning. Shown in
+    # a window of its own and never put on the clipboard, so it does not go
+    # through `finished`, whose listener pastes.
+    assisted = pyqtSignal(str, str, str, str, str)
 
     def __init__(self, conf, parent=None):
         super().__init__(parent)
@@ -245,7 +251,7 @@ class Pipeline(QObject):
         return self._thread is not None and self._thread.is_alive()
 
     def run(self, wav_path, duration, rms_values=(), ask=False, paste=None,
-            profile=None, text=None, retry=None):
+            profile=None, text=None, retry=None, assist=None):
         """`paste` overrides the setting for this one run, which is what a
         dictation asked for from a terminal wants: the text comes back down the
         socket, and pasting it into whatever had focus is nobody's intention.
@@ -258,6 +264,9 @@ class Pipeline(QObject):
         `retry` identifies a failed history row. Accepted retries return True,
         copy without pasting, and report through retry-only signals. An unsafe
         recording or a duplicate queued/running retry returns False.
+
+        `assist` is the read of the selection a question about it carries
+        (selection.Grab or NoGrab), with `ask`; a retry carries none.
         """
         if retry is not None:
             if not isinstance(retry, dict) or not retry.get("failed") \
@@ -267,7 +276,7 @@ class Pipeline(QObject):
                 return False
             wav_path = os.path.realpath(wav_path)
             retry = copy.deepcopy(retry)
-            ask, paste, text = False, False, None
+            ask, paste, text, assist = False, False, None, None
         stop = threading.Event()
         # Capture settings before queuing: a later Settings edit must not
         # change the provider, prompt, or history metadata of this recording.
@@ -282,8 +291,11 @@ class Pipeline(QObject):
                     return False
                 self._retrying.add(key)
             # The cancel flag and retry metadata belong to this queued job.
+            # The read of the selection rides along as it is, not copied: it
+            # is a thread that may still be finishing.
             self._jobs.append((wav_path, duration, list(rms_values), ask, paste,
-                               profile, text, conf, stop, retry))
+                               profile, text, conf, assist if ask else None,
+                               stop, retry))
             self._latest_stop = stop
             if self._draining:
                 return True if retry is not None else None
@@ -298,10 +310,12 @@ class Pipeline(QObject):
                 if not self._jobs:
                     self._draining = False
                     return
-                *job, self._stop, retry = self._jobs.popleft()
+                *job, assist, self._stop, retry = self._jobs.popleft()
                 self._current = job[0] if retry is None else None
             try:
-                if retry is None:
+                if retry is None and assist is not None:
+                    self._work(*job, assist=assist)
+                elif retry is None:
                     self._work(*job)
                 else:
                     self._work(*job, retry=retry)
@@ -368,7 +382,7 @@ class Pipeline(QObject):
                 if os.path.exists(path)]
 
     def _work(self, wav_path, duration, rms_values, ask, paste_override=None,
-              profile=None, text=None, conf=None, retry=None):
+              profile=None, text=None, conf=None, retry=None, assist=None):
         """`text` is a transcript that arrived while the words were spoken,
         which skips the transcription; empty or None, the recording is
         transcribed here as usual."""
@@ -381,7 +395,9 @@ class Pipeline(QObject):
             if not is_kept_recording(wav_path):
                 failed(t("The recording is no longer there: {path}", path=wav_path))
                 return
-            ask, paste_override, text = False, False, None
+            ask, paste_override, text, assist = False, False, None, None
+        if not ask:
+            assist = None
         # The application's own choices, where its profile makes any: the
         # language it is spoken in, rules of its own after the general ones,
         # and the key that pastes there. An empty field is the general setting.
@@ -477,16 +493,37 @@ class Pipeline(QObject):
                     print(f"dikte: cleanup failed: {exc}", file=sys.stderr)
 
             question = ""
+            kind = selected = ""
             if ask:
                 question = text
                 stage(t("Asking {name}…", name=i18n.name(
                     assistant.display_name(conf), "dative")))
-                text, denied = assistant.ask(
-                    question, conf,
-                    on_stage=stage,
-                    should_stop=self._stop.is_set,
-                    spoken=True,
-                )
+                if assist is None:
+                    text, denied = assistant.ask(
+                        question, conf,
+                        on_stage=stage,
+                        should_stop=self._stop.is_set,
+                        spoken=True,
+                    )
+                else:
+                    # The selection is fenced by the prompt itself, and the
+                    # instruction after it is what says what to do, so the
+                    # whole is not fenced again as speech. No tools when
+                    # anything was selected, and no conversation either way.
+                    selected = assist.result().text
+                    reply, denied = assistant.ask(
+                        selection.build_prompt(
+                            question, selected,
+                            tools=assistant.provider(conf) != "openrouter"),
+                        conf,
+                        on_stage=stage,
+                        should_stop=self._stop.is_set,
+                        spoken=False,
+                        keep_session=False,
+                        tool_free=bool(selected),
+                        system=selection.SYSTEM_PROMPT,
+                    )
+                    kind, text = selection.parse_reply(reply, selected)
                 warning = "\n".join(x for x in (warning, denied) if x)
 
             if not ask and self._stop.is_set():
@@ -521,6 +558,10 @@ class Pipeline(QObject):
                 "raw": raw,
                 "text": text,
             }
+            if assist is not None:
+                # The instruction and what came of it, like any command; the
+                # selection itself stays where it was, in its document.
+                record["assist"] = True
             if retry is not None:
                 record["ts"] = retry.get("ts") or record["ts"]
             if retry is None:
@@ -533,6 +574,13 @@ class Pipeline(QObject):
             # The words are in the history: the recording is no longer the
             # only copy of them, and a quit has nothing of this run to keep.
             self._current = None
+
+            if assist is not None:
+                # To the window, which pastes nothing until Apply: the
+                # clipboard is left exactly as it was.
+                if not self._quitting.is_set():
+                    self.assisted.emit(question, kind, text, selected, warning)
+                return
 
             with self._effects_lock:
                 if self._quitting.is_set():
