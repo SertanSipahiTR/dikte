@@ -7,6 +7,15 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Asking about the selected text, on Windows: select something, press a
+  shortcut of its own and say what to do with it ("translate this", "say it
+  more politely"). The answer opens in a small window; an edit replaces the
+  selection only when you press Apply, and only if the same text is still
+  selected in the window it came from. Off until you switch it on under
+  Settings → Agent → Selected text. Claude Code and OpenRouter read the
+  selection with no tools at all; Codex and Antigravity are never sent it.
+
 ## [1.7.0] — 2026-10-26
 
 ### Added

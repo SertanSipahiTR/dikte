@@ -80,6 +80,15 @@ can be selected for downloads and new runs; existing models are not moved.
   it, and without it the meeting is named from the Teams window.
 - **The shortcut is swallowed**: while Dikte holds `Ctrl+J`, the focused
   application does not see it, unlike the Linux listener, which shares the key.
+- **Asking about the selected text** is Windows-only. Switch it on and pick a
+  key under Settings → Agent → Selected text, select some text anywhere, press
+  the key and say what to do with it. The selection is read by pressing
+  `Ctrl+Insert` in that window, with the clipboard saved first and put back
+  after. A clipboard holding only an image or files, or a password a password
+  manager marked private, is left alone, and then no selection is read. The
+  answer opens in its own window and is pasted over the selection only when you
+  press Apply. Windows' clipboard history (`Win+V`) may keep the selection,
+  since the copy is the other application's own.
 - No external tools for the clipboard or the key press: both go straight
   through the Windows API.
 - Settings live under `%APPDATA%\Dikte`; models, history, meetings and

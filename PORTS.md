@@ -5,6 +5,32 @@ with where it came from, why it came, what changed on the way, and the tests
 that hold it here. Written so that a later merge or a later port knows what
 is shared and what has grown apart.
 
+## v2.3 asking about the selected text, adopted on 2026-11-03
+
+- **Source:** upstream v2.3.0 (`e5791c6`), #139 (`625e322`): select text,
+  press a key of its own, say what to do with it; the selection goes to the
+  agent fenced as data, and the answer opens in a window with Apply, Copy and
+  Cancel. Design: `docs/superpowers/specs/2026-11-03-selection-assist-design.md`.
+- **Taken as it was:** the prompt and its random marker, the `[[replace]]` /
+  `[[answer]]` reply tags and their parsing, the 20 000-character cut, the
+  instruction used in place of the Settings one, tool-free runs (Claude Code:
+  `--tools "" --strict-mcp-config --no-session-persistence`; OpenRouter), no
+  kept conversation, and Codex and Antigravity never being sent a selection.
+- **Adapted:** Windows only (`selection.supported()`); the Linux PRIMARY and
+  macOS reads were not taken. The clipboard is read under the same lock as
+  dictation (`paste.effects_lock`), and a clipboard with text goes back as
+  its text, as a dictation's restore puts it back. Claude Code's hooks are
+  switched off too (`--settings` with `disableAllHooks`), which upstream does
+  not do. Apply brings back the window the text came from and pastes only if
+  it is in front and the same text is still selected; upstream pastes into
+  whatever has focus. The window reports through its own signals rather than
+  upstream's AnswerBridge tokens. The one-second preview hold before a stop is
+  not taken: the read is over before an instruction can be said.
+- **Held here by:** `test_selection`, `test_answer_window`, the
+  `AskWithoutTools` and tool-free `AskClaude` cases in `test_assistant`,
+  `AssistRuns` in `test_worker`, `SelectionAssist` in `test_dikte`, and the
+  shortcut table in `test_hotkey` and `test_cli`.
+
 ## v2.2 reliability and options adopted on 2026-10-21
 
 - **Source:** upstream v2.2.0 (`18566bb`), compared with the previous v2.0.0
