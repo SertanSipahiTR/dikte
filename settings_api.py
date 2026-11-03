@@ -29,6 +29,10 @@ TRANSCRIBE_PROVIDERS = ([("This machine (whisper.cpp)", "local")]
 # Starting points for the model box; "Fetch model list" replaces them with
 # whatever the provider offers today.
 TRANSCRIBE_MODELS = {
+    # What a faster-whisper server (Speaches) is asked for by name; another
+    # server's own list replaces these the moment it is fetched.
+    "custom": ["deepdml/faster-whisper-large-v3-turbo-ct2",
+               "Systran/faster-whisper-large-v3"],
     "openai": ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"],
     "groq": ["whisper-large-v3-turbo", "whisper-large-v3"],
     "openrouter": [
@@ -124,6 +128,12 @@ class ApiTab(Tab):
             keys_form, "elevenlabs",
             t("sk_… (falls back to ELEVENLABS_API_KEY)"),
             self._test_elevenlabs)
+        # A phrase rather than a brand, so the row is named in the
+        # language shown; a server of one's own may take no key at all.
+        self.custom_key = self._key_row(
+            keys_form, "custom", t("Optional (falls back to CUSTOM_API_KEY)"),
+            self._test_custom, label=t("Custom server"))
+        self.custom_key_test = self._testers["custom"][0]
         # Not one of the transcribers above, so the row says its own name:
         # this key only ever cleans a transcript up.
         self.zai_key = self._key_row(
@@ -138,6 +148,15 @@ class ApiTab(Tab):
         for label, value in TRANSCRIBE_PROVIDERS:
             self.transcribe_provider.addItem(t(label), value)
         stt_form.addRow(t("Provider"), self.transcribe_provider)
+        # Where the custom server is; on screen only while it is the one chosen.
+        self.custom_base_url = QLineEdit()
+        self.custom_base_url.setPlaceholderText("https://…/v1")
+        self.custom_base_url.setToolTip(t(
+            "The address of a server that answers OpenAI's "
+            "/audio/transcriptions, up to and including /v1. It has to be "
+            "https unless the server is on this machine."))
+        self.custom_base_url.textChanged.connect(self._address_changed)
+        stt_form.addRow(t("Server address"), self.custom_base_url)
 
         # A hosted provider takes any model id that is typed at it; the local
         # one offers what has been published. One row each, and only the rows of
@@ -408,6 +427,7 @@ class ApiTab(Tab):
             self._key_fields[name].setText(conf[who.key])
             self._models[name] = conf[who.model]
         self._key_fields["zai"].setText(conf["zai_api_key"])
+        self.custom_base_url.setText(conf["custom_base_url"])
         self.openrouter_file_model.setText(conf["openrouter_file_model"])
         self._shown_provider = ""
         self.elevenlabs_live.setChecked(bool(conf["elevenlabs_live"]))
@@ -454,6 +474,7 @@ class ApiTab(Tab):
             entered[who.key] = self._key_fields[name].text().strip()
             entered[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
         entered["zai_api_key"] = self._key_fields["zai"].text().strip()
+        entered["custom_base_url"] = self.custom_base_url.text().strip()
         entered["local_model"] = self.local_whisper.selected()
         entered["models_dir"] = self.local_models_dir.text()
         entered["local_gpu"] = self.local_gpu.isChecked()
@@ -647,6 +668,7 @@ class ApiTab(Tab):
         self.stt_form.setRowVisible(self.transcribe_status, not local)
         self.stt_form.setRowVisible(self.openrouter_file_model, provider == "openrouter")
         self.stt_form.setRowVisible(self.elevenlabs_live, provider == "elevenlabs")
+        self.stt_form.setRowVisible(self.custom_base_url, provider == "custom")
         self.stt_form.setRowVisible(self.local_whisper, local)
         self._update_key_visibility()
         self._update_local_options()
@@ -666,8 +688,12 @@ class ApiTab(Tab):
         its list would only come back as the missing key.
         """
         provider = self.transcribe_provider.currentData() or "openai"
-        if provider != "local" and self._typed_key(provider)[0]:
-            self._load_transcribe_models()
+        if provider != "local":
+            key, base = self._typed_key(provider)
+            # A server of one's own may take no key; its address is what
+            # says there is somewhere to ask.
+            if base if provider == "custom" else key:
+                self._load_transcribe_models()
         chosen = self.cleanup_provider.currentData() or "openrouter"
         for name, key, load in (("openrouter", self.conf.openrouter_key(), self._load_models),
                                 ("google", self.conf.google_key(), self._load_google_models),
@@ -718,7 +744,7 @@ class ApiTab(Tab):
         """The model list of whichever provider is selected."""
         provider = self.transcribe_provider.currentData() or "openai"
         key, base = self._typed_key(provider)
-        service = cfg.TRANSCRIBERS[provider].service
+        service = t(cfg.TRANSCRIBERS[provider].service)
         number = self._begin_operation(
             "transcribe", self.refresh_transcribe_models,
             lambda: self.transcribe_status.setText(t("Could not fetch the list: {error}",
@@ -917,11 +943,31 @@ class ApiTab(Tab):
         self._test_key("elevenlabs",
                        lambda: api.elevenlabs_key_status(key, base))
 
+    def _test_custom(self):
+        key, base = self._typed_key("custom")
+        self._test_key("custom", lambda: api.key_status(
+            "custom", key, base, t("Custom server")))
+
+    def _address_changed(self):
+        """A list or a check on its way from the old address must not land
+        as the new one's, as with a changed key."""
+        if (self.transcribe_provider.currentData() == "custom"
+                and "transcribe" in self._operations):
+            self._cancel_operation("transcribe")
+            self.transcribe_status.setText(t("Address changed. Fetch again."))
+        if "test:custom" in self._operations:
+            self._cancel_operation("test:custom")
+            self._testers["custom"][1].setText(t("Address changed. Try again."))
+            self._update_key_visibility()
+
     def _typed_key(self, provider):
-        """(key, base URL) for a provider, preferring what is in the field now."""
+        """(key, base URL) for a provider, preferring what is in the field now
+        - the custom server's address too, which has a field of its own."""
         who = cfg.TRANSCRIBERS[provider]
         typed = self._key_fields[provider].text().strip()
-        return typed or self.conf.api_key(who.key), self.conf[who.url]
+        base = (self.custom_base_url.text().strip() if provider == "custom"
+                else self.conf[who.url])
+        return typed or self.conf.api_key(who.key), base
 
     def _test_key(self, provider, ask):
         """Run `ask` off the interface thread and write its answer under the key.

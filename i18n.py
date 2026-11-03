@@ -1273,4 +1273,14 @@ TR = {
         "{service} adresi http:// ya da https:// ile başlamalı.",
     "{service} model is empty. Pick one in Settings.":
         "{service} modeli boş. Ayarlar'dan birini seç.",
+    "Optional (falls back to CUSTOM_API_KEY)":
+        "İsteğe bağlı (boşsa CUSTOM_API_KEY kullanılır)",
+    "Server address": "Sunucu adresi",
+    "The address of a server that answers OpenAI's /audio/transcriptions, up "
+    "to and including /v1. It has to be https unless the server is on this "
+    "machine.":
+        "OpenAI'ın /audio/transcriptions ucunu cevaplayan bir sunucunun "
+        "adresi, /v1 dahil. Sunucu bu makinede değilse https olmalı.",
+    "Address changed. Fetch again.": "Adres değişti. Yeniden getir.",
+    "Address changed. Try again.": "Adres değişti. Yeniden dene.",
 }

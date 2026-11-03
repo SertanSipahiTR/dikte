@@ -107,6 +107,59 @@ class ProviderSettings(DikteTest):
         self.assertEqual(tab.transcribe_model.findText("from-old-key"), -1)
         self.assertIn("Key changed", tab.transcribe_status.text())
 
+    def test_the_typed_address_is_what_the_list_is_fetched_from(self):
+        """Typed and not saved yet is what Fetch has to ask, as with a key."""
+        tab = self.tab(transcribe_provider="custom")
+        tab.custom_base_url.setText(" https://typed.example/v1 ")
+        asked = []
+
+        def models(provider, key, base, service, transcription=False):
+            asked.append((provider, base))
+            return ["a-whisper"]
+
+        with mock.patch.object(api, "models_for", side_effect=models):
+            _fetch_transcribe(tab)
+            self.assertTrue(pump_until(
+                lambda: tab.transcribe_model.findText("a-whisper") >= 0))
+        self.assertEqual(asked, [("custom", "https://typed.example/v1")])
+
+    def test_a_list_from_the_old_address_is_not_shown(self):
+        tab = self.tab(transcribe_provider="custom",
+                       custom_base_url="https://old.example/v1")
+        release = threading.Event()
+        started = threading.Event()
+
+        def models(*_args, **_kwargs):
+            started.set()
+            release.wait(2)
+            return ["from-old-address"]
+
+        with mock.patch.object(api, "models_for", side_effect=models):
+            _fetch_transcribe(tab)
+            self.assertTrue(started.wait(1))
+            tab.custom_base_url.setText("https://new.example/v1")
+            self.assertTrue(tab.refresh_transcribe_models.isEnabled())
+            release.set()
+            _app.processEvents()
+        self.assertEqual(tab.transcribe_model.findText("from-old-address"), -1)
+        self.assertIn("Fetch again", tab.transcribe_status.text())
+
+    def test_the_custom_key_is_tested_at_the_typed_address(self):
+        tab = self.tab(transcribe_provider="custom")
+        tab.custom_base_url.setText("https://typed.example/v1")
+        tab.custom_key.setText("typed-key")
+        asked = []
+
+        def status(provider, key, base, service):
+            asked.append((provider, key, base))
+            return "connection works, 3 models visible"
+
+        with mock.patch.object(api, "key_status", side_effect=status):
+            tab.custom_key_test.click()
+            answer = tab._testers["custom"][1]
+            self.assertTrue(pump_until(lambda: "3 models" in answer.text()))
+        self.assertEqual(asked, [("custom", "typed-key", "https://typed.example/v1")])
+
     def test_unexpected_failure_and_timeout_restore_fetch_button(self):
         tab = self.tab(transcribe_provider="openai")
         with mock.patch.object(api, "models_for", side_effect=RuntimeError("bad worker")):

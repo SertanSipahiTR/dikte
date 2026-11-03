@@ -478,7 +478,9 @@ DEFAULTS = {
     # models are whatever it serves.
     "custom_base_url": "",
     "custom_api_key": "",
-    "custom_transcribe_model": "",
+    # Speaches' name for the turbo large-v3: on a GTX 1060 it took 55
+    # seconds for a 13-minute Turkish meeting, with punctuation.
+    "custom_transcribe_model": "deepdml/faster-whisper-large-v3-turbo-ct2",
     "language": "tr",
     "transcribe_prompt": "",
 

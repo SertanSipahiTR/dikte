@@ -29,6 +29,7 @@ import config as cfg
 import theme
 import ggml
 import hotkey
+import i18n
 import meeting
 import overlay as overlay_module
 import settings_api
@@ -81,6 +82,9 @@ CHANGED = {
     "elevenlabs_api_key": "sk_eleven-test-key",
     "elevenlabs_transcribe_model": "scribe_v1",
     "elevenlabs_live": True,
+    "custom_base_url": "https://stt.example/v1",
+    "custom_api_key": "custom-test-key",
+    "custom_transcribe_model": "Systran/faster-whisper-large-v3",
     "cleanup_enabled": False,
     "spoken_punctuation": False,
     "cleanup_provider": "local",
@@ -662,6 +666,31 @@ class Settings(DikteTest):
         settings_api.ApiTab._load_models.assert_called_once()
         settings_api.ApiTab._load_google_models.assert_called_once()
         settings_api.ApiTab._load_zai_models.assert_not_called()
+
+    def test_the_custom_server_is_fetched_at_open_without_a_key(self):
+        """A server of one's own may take no key; its address is what says
+        there is somewhere to ask."""
+        self.window(self.config(transcribe_provider="custom",
+                                custom_base_url="https://stt.example/v1"))
+        settings_api.ApiTab._load_transcribe_models.assert_called_once()
+
+    def test_the_custom_server_without_an_address_is_not_asked(self):
+        self.window(self.config(transcribe_provider="custom", custom_api_key="k"))
+        settings_api.ApiTab._load_transcribe_models.assert_not_called()
+
+    def test_the_custom_address_shows_only_for_the_custom_server(self):
+        window = self.window(self.config(transcribe_provider="custom"))
+        self.assertFalse(window.api.custom_base_url.isHidden())
+        select_data(window.api.transcribe_provider, "openai")
+        self.assertTrue(window.api.custom_base_url.isHidden())
+
+    def test_the_custom_key_row_is_named_in_the_language_shown(self):
+        self.addCleanup(i18n.set_language, i18n.language())
+        conf = self.config(transcribe_provider="custom")
+        i18n.set_language("tr")
+        window = self.window(conf)
+        label = window.api.keys_form.labelForField(window.api._key_rows["custom"])
+        self.assertEqual(label.text(), "Özel sunucu")
 
     def test_no_key_means_no_list_asked_for(self):
         self.window(self.config(transcribe_provider="local"))
