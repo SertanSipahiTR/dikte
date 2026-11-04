@@ -36,12 +36,11 @@ from i18n import t
 UPLOAD_LIMIT = api.MULTIPART_UPLOAD_LIMIT  # what a provider takes lives in api
 MAX_CHUNK_SECONDS = 900     # keep hosted requests within a gateway's lifetime
 # A server of one's own is often reached through a tunnel, and Cloudflare's
-# gives up on an answer after 100 seconds; the slower Whisper models take
-# about a third of the audio's length. Three minutes of speech is about a
-# minute's wait, a cold model's loading included.
-CUSTOM_CHUNK_SECONDS = 180
-# Models quick enough that a long chunk is answered well inside that wait.
-QUICK_MODEL = re.compile(r"turbo|distil", re.IGNORECASE)
+# gives up on an answer after 100 seconds. Four minutes of speech is about a
+# minute's wait for large-v3 on a small GPU, a cold model's loading
+# included, and seconds for turbo; a quarter of an hour of turbo, about a
+# minute alone, is left short by a cold start or a request queued ahead.
+CUSTOM_CHUNK_SECONDS = 240
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
@@ -516,12 +515,11 @@ def longest_chunk(target, ceiling):
     """The most seconds of audio one request to `target` may carry, at most
     `ceiling`.
 
-    Shorter only for a slow model on a server of one's own that is not on
-    this machine, where a tunnel may stand in between: everywhere else the
-    long chunk stays, since every cut is a place a word can be lost.
+    Shorter only for a server of one's own that is not on this machine,
+    where a tunnel may stand in between, whichever its model: everywhere
+    else the long chunk stays, since every cut is a place a word can be lost.
     """
-    if (target.provider == "custom" and not hub.on_this_machine(target.base_url)
-            and not QUICK_MODEL.search(target.model or "")):
+    if target.provider == "custom" and not hub.on_this_machine(target.base_url):
         return min(ceiling, CUSTOM_CHUNK_SECONDS)
     return ceiling
 
