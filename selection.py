@@ -369,6 +369,10 @@ def read_selection():
         return Selection("", HELD)
     target = focus.foreground_pid()
     with paste.effects_lock:
+        # The lock may have been waited for, behind a paste: a key can be
+        # down again by now.
+        if not _modifiers_up():
+            return Selection("", HELD)
         snap = snapshot()
         if snap.kind == "keep":
             return Selection("", LEFT_ALONE)
@@ -495,6 +499,8 @@ def apply(text, original, hwnd, paste_shortcut):
     current = read_selection()
     if current.status == LEFT_ALONE:
         raise _left_alone()
+    if current.status == HELD:
+        raise paste.PasteError(_refusal(t("A key was still held down.")))
     if current.status != READ or _same(current.text) != _same(original):
         raise paste.PasteError(_refusal(t(
             "The selection changed while the answer was on its way.")))
@@ -513,4 +519,9 @@ def apply(text, original, hwnd, paste_shortcut):
         # Let the application read the paste before the old clipboard
         # goes back over it.
         _sleep(paste.RESTORE_DELAY)
-        restore(snap, ours)
+        # The check above emptied the clipboard too, and either putting back
+        # may have failed: the paste went in, and the user's clipboard is
+        # gone, which is worth more than a window closing as if all were well.
+        if not restore(snap, ours) or current.lost:
+            raise paste.PasteError(t(
+                "Pasted, but the clipboard could not be put back as it was."))

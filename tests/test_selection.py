@@ -405,6 +405,16 @@ class Read(WithAFakeClipboard):
         self.assertEqual(clip.pressed, ["ctrl+insert"])
         self.assertEqual(clip.pressed_while_held, [])
 
+    def test_a_key_down_again_by_the_time_the_clipboard_is_free_presses_nothing(self):
+        """A paste may have held the clipboard while the key came down."""
+        clip = self.clipboard(text="old", selected="x")
+        answers = iter([True, False])
+        self.patch_attr(selection, "_modifiers_up", lambda: next(answers))
+        self.assertEqual(selection.read_selection().status, selection.HELD)
+        self.assertEqual(clip.pressed, [])
+        self.assertEqual(clip.writes, 0)
+        self.assertEqual(clip.text, "old")
+
     def test_a_key_still_held_after_a_second_presses_nothing(self):
         """Ctrl+Insert under a held Shift is Ctrl+Shift+Insert, which some
         programs take for something else: past the wait the copy is not
@@ -503,6 +513,31 @@ class Apply(WithAFakeClipboard):
         self.assertEqual(clip.pressed, [])
         self.assertIn("password", str(caught.exception))
         self.assertNotIn("selection changed", str(caught.exception))
+
+    def test_apply_with_a_key_still_held_says_so(self):
+        clip = self.clipboard(text="mine", selected="merhaba", held={0x10})
+        self.forward(True)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.pressed, [])
+        self.assertIn("held down", str(caught.exception))
+        self.assertNotIn("selection changed", str(caught.exception))
+
+    def test_a_paste_whose_clipboard_could_not_go_back_says_so(self):
+        """It was pasted, and the user's clipboard is gone: both are said,
+        rather than the window closing as if all were well."""
+        clip = self.clipboard(text="mine", selected="merhaba")
+        self.forward(True)
+
+        def refuse(_blocks):
+            raise OSError(5, "could not open the clipboard")
+
+        self.patch_attr(paste, "put_blocks", refuse)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.pasted, ["Hello"])
+        self.assertTrue(str(caught.exception).startswith("Pasted"))
+        self.assertIn("could not be put back", str(caught.exception))
 
     def test_a_paste_key_that_fails_leaves_the_text_on_the_clipboard(self):
         clip = self.clipboard(text="mine", selected="merhaba")

@@ -18,6 +18,7 @@ import http.client
 import io
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -147,7 +148,9 @@ class ApiError(Exception):
     def __init__(self, message, status=None, retryable=None):
         super().__init__(message)
         self.status = status
-        self.retryable = (status in {408, 429, 500, 502, 503, 504}
+        # 524 is Cloudflare's own: it stopped waiting, often for a model
+        # still loading, which a second try finds loaded.
+        self.retryable = (status in {408, 429, 500, 502, 503, 504, 524}
                           if retryable is None else bool(retryable))
 
 
@@ -1541,7 +1544,10 @@ def custom_models(api_key, base_url, service):
     if any("task" in m for m in models):
         models = [m for m in models
                   if m.get("task") == "automatic-speech-recognition"]
-    return sorted(m["id"] for m in models)
+    # Without tasks a gateway lists its chat models too: the ones named for
+    # speech come first, where they are found at a glance.
+    return sorted((m["id"] for m in models),
+                  key=lambda i: (not re.search("whisper|transcribe", i, re.I), i))
 
 
 def _custom_key_status(api_key, base_url, service):

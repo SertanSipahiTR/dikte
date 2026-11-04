@@ -464,7 +464,8 @@ class StreamingMeetingChunks(DikteTest):
         workdir.mkdir()
         worker = meeting.MeetingPipeline(self.config(
             skip_silent=False, transcribe_provider="custom",
-            custom_base_url="https://stt.example/v1"))
+            custom_base_url="https://stt.example/v1",
+            custom_transcribe_model="Systran/faster-whisper-large-v3"))
         lengths = []
 
         def transcribe(_target, path, **_kwargs):

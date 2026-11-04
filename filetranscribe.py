@@ -29,6 +29,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 import api
 import cleanup
+import hub
 import spawn
 from i18n import t
 
@@ -39,6 +40,8 @@ MAX_CHUNK_SECONDS = 900     # keep hosted requests within a gateway's lifetime
 # about a third of the audio's length. Three minutes of speech is about a
 # minute's wait, a cold model's loading included.
 CUSTOM_CHUNK_SECONDS = 180
+# Models quick enough that a long chunk is answered well inside that wait.
+QUICK_MODEL = re.compile(r"turbo|distil", re.IGNORECASE)
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
@@ -257,6 +260,9 @@ class FileTranscriber(QObject):
         whole = _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
         duration = wav_seconds(wav_path)
         seconds = chunk_seconds(whole, duration, target.provider)
+        limit = longest_chunk(target, MAX_CHUNK_SECONDS)
+        if limit < (seconds or duration):
+            seconds = limit
         if speakers:
             seconds = min(seconds or duration, DIARIZE_CHUNK_SECONDS)
             if seconds >= duration:
@@ -502,14 +508,22 @@ def chunk_seconds(path, duration, provider=""):
         return 0.0
     size = os.path.getsize(path)
     fits = duration * limit / size * 0.95 if size > limit else duration
-    seconds = max(60.0, min(fits, longest_chunk(provider, MAX_CHUNK_SECONDS)))
+    seconds = max(60.0, min(fits, MAX_CHUNK_SECONDS))
     return 0.0 if seconds >= duration else seconds
 
 
-def longest_chunk(provider, ceiling):
-    """The most seconds of audio one request to `provider` may carry, at
-    most `ceiling`."""
-    return min(ceiling, CUSTOM_CHUNK_SECONDS) if provider == "custom" else ceiling
+def longest_chunk(target, ceiling):
+    """The most seconds of audio one request to `target` may carry, at most
+    `ceiling`.
+
+    Shorter only for a slow model on a server of one's own that is not on
+    this machine, where a tunnel may stand in between: everywhere else the
+    long chunk stays, since every cut is a place a word can be lost.
+    """
+    if (target.provider == "custom" and not hub.on_this_machine(target.base_url)
+            and not QUICK_MODEL.search(target.model or "")):
+        return min(ceiling, CUSTOM_CHUNK_SECONDS)
+    return ceiling
 
 
 # What trim_silence hands back: one entry per piece it kept, saying where the

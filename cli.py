@@ -721,7 +721,7 @@ def cmd_test_key(opts):
         if opts.which == "all" and name == "custom" and not conf[who.url].strip():
             # Nobody has set one up, and a server nobody uses is not a key
             # that failed. Asked for by name, it says what is missing.
-            results[name] = {"ok": None, "message": "no address set, skipped"}
+            results[name] = {"ok": None, "message": t("no address set, skipped")}
             continue
         try:
             # The name in the language the rest of the answer comes in.

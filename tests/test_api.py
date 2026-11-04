@@ -2082,11 +2082,13 @@ class CustomServer(DikteTest):
         """Its models are the ones somebody put there: Whisper in capitals,
         or a model with no Whisper in its name at all, is still one of them."""
         listed = {"data": [{"id": "whisper-1"}, {"id": "Whisper-Large-TR"},
-                           {"id": "parakeet-tdt-0.6b"}]}
+                           {"id": "parakeet-tdt-0.6b"}, {"id": "gpt-4o"}]}
         with fake_urlopen(listed):
             models = api.models_for("custom", "", "https://stt.example/v1",
                                     "Custom server", transcription=True)
-        self.assertEqual(models, sorted(m["id"] for m in listed["data"]))
+        # The ones named for speech first, where they are found at a glance.
+        self.assertEqual(models, ["Whisper-Large-TR", "whisper-1",
+                                  "gpt-4o", "parakeet-tdt-0.6b"])
 
     def test_a_server_with_no_model_list_offers_none_rather_than_failing(self):
         """whisper.cpp's server transcribes and lists nothing: /models is a
@@ -2127,7 +2129,9 @@ class Retryable(unittest.TestCase):
     """Which failures a second try can fix, and which will fail the same way."""
 
     def test_a_gateway_that_gave_up_waiting(self):
-        for status in (408, 429, 500, 502, 503, 504):
+        # 524 is Cloudflare's: it stopped waiting, often for a model that
+        # was still loading, which a second try finds loaded.
+        for status in (408, 429, 500, 502, 503, 504, 524):
             with self.subTest(status=status):
                 self.assertTrue(api.ApiError("x", status).retryable)
 

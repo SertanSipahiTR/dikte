@@ -3427,6 +3427,18 @@ class SelectionAssist(DikteTest):
         self.assertIsNone(app._assist)
         self.assertEqual(app.runs.ask_state, dikte.IDLE)
 
+    def test_a_clipboard_that_did_not_go_back_is_said_in_the_window_too(self):
+        """The strip that said it is gone by the time the answer comes."""
+        app = self.instance(selection_assist=True)
+        self.grab.return_value = StillGrab(
+            dikte.selection.Selection("merhaba", "read", lost=True))
+        self.press(app)
+        app._on_assist_finished("make it polite", dikte.selection.EDIT, "Hello",
+                                "merhaba", "")
+        label = app.answer_window.selection.text()
+        self.assertIn("merhaba", label)
+        self.assertIn("could not be put back", label)
+
     def test_an_answer_comes_without_apply(self):
         app = self.instance(selection_assist=True)
         self.press(app)

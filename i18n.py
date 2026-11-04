@@ -1244,6 +1244,10 @@ TR = {
         "yaz (çoğu adres /v1 ile biter)",
     "The server lists no models. Type the model's name.":
         "Sunucu model listelemiyor. Model adını yaz.",
+    "no address set, skipped": "adres girilmemiş, atlandı",
+    "A key was still held down.": "Bir tuş hâlâ basılıydı.",
+    "Pasted, but the clipboard could not be put back as it was.":
+        "Yapıştırıldı, ama pano eski hâline getirilemedi.",
     "The window the text came from could not be brought back.":
         "Metnin geldiği pencere öne getirilemedi.",
     "The selection changed while the answer was on its way.":

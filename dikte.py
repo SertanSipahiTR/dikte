@@ -1951,8 +1951,16 @@ class Dikte:
         hwnd = run.hwnd if run is not None else 0
         paste_shortcut = worker.paste_key(run.profile if run is not None else None,
                                           self.conf)
-        note = (selection.note(run.grab.result(0))
-                if run is not None and not selected else "")
+        read = run.grab.result(0) if run is not None else None
+        if read is None:
+            note = ""
+        elif not selected:
+            note = selection.note(read)
+        elif read.lost:
+            # Said here as well: the strip that said it is gone by now.
+            note = t("The clipboard could not be put back as it was.")
+        else:
+            note = ""
         window = AnswerWindow(
             instruction, text, selected=selected,
             can_apply=selection.can_apply(kind, selected) and bool(hwnd),

@@ -609,6 +609,14 @@ class EveryProviderIsAsked(DikteTest):
         self.assertIsNone(reply["keys"]["custom"]["ok"])
         self.assertIn("no address", reply["keys"]["custom"]["message"])
 
+        self.write_config({"ui_language": "tr"})
+        self.addCleanup(i18n.set_language, "en")
+        with mock.patch.object(api, "key_status", side_effect=status), \
+                captured() as (out, _err):
+            cli.cmd_test_key(Options(json=True, which="all"))
+        self.assertEqual(json.loads(out.getvalue())["keys"]["custom"]["message"],
+                         "adres girilmemiş, atlandı")
+
     def test_the_custom_server_is_named_in_the_language_of_the_rest(self):
         self.write_config({"ui_language": "tr",
                            "custom_base_url": "https://stt.example/v1"})

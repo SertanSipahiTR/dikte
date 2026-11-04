@@ -78,6 +78,8 @@ class AnswerWindow(QDialog):
         if not selected and note:
             self.selection.setText(note)
             self.selection.setToolTip("")
+        elif note:
+            self.selection.setText(self.selection.text() + "\n" + note)
         self.selection.setVisible(bool(selected or note))
         layout.addWidget(self.selection)
 

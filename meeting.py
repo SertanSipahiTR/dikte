@@ -267,7 +267,7 @@ class MeetingPipeline(QObject):
             chunk_dir = os.path.join(workdir, speaker)
             os.makedirs(chunk_dir, exist_ok=True)
             seconds = filetranscribe.longest_chunk(
-                target.provider, filetranscribe.WAV_CHUNK_SECONDS)
+                target, filetranscribe.WAV_CHUNK_SECONDS)
             count = filetranscribe.wav_chunk_count(path, seconds)
             chunks = filetranscribe.iter_wav_chunks(
                 path, chunk_dir, seconds, aborter=self._abort)

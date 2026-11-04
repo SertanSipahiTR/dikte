@@ -48,6 +48,28 @@ class Matching(unittest.TestCase):
         self.assertEqual(focus.matching(rows, "code.exe"), {"match": "code"})
 
 
+class TheFocusedProcess(unittest.TestCase):
+    @windows_only
+    def test_a_store_app_s_frame_is_not_taken_for_the_app(self):
+        """The frame belongs to ApplicationFrameHost.exe; what the app writes
+        to the clipboard comes from a process of its own, so the frame's
+        process says nothing about who wrote it."""
+        with mock.patch.object(focus, "_foreground_window", return_value=5), \
+                mock.patch.object(focus, "_window_pid", return_value=77), \
+                mock.patch.object(focus, "_window_class",
+                                  return_value="ApplicationFrameWindow"):
+            self.assertEqual(focus.foreground_pid(), 0)
+        with mock.patch.object(focus, "_foreground_window", return_value=5), \
+                mock.patch.object(focus, "_window_pid", return_value=77), \
+                mock.patch.object(focus, "_window_class",
+                                  return_value="Chrome_WidgetWin_1"):
+            self.assertEqual(focus.foreground_pid(), 77)
+
+    @windows_only
+    def test_the_real_foreground_process_is_a_number(self):
+        self.assertIsInstance(focus.foreground_pid(), int)
+
+
 class TheFocusedApplication(unittest.TestCase):
     @windows_only
     def test_the_program_behind_the_focused_window_by_its_file_name(self):
