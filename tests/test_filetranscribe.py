@@ -402,6 +402,40 @@ class Stitch(unittest.TestCase):
         self.assertEqual(ft.stitch(collected, incoming, 210.0), [
             (0.0, 0.0, "all of chunk one"), (210.0, 220.0, "x"), (220.0, 250.0, "y")])
 
+    def test_a_short_cue_whose_new_copy_was_not_kept_stays(self):
+        """The new chunk heard "yes" a moment later, in a cue that ends
+        before the cut one begins and so is not kept."""
+        collected = [(0.0, 4.5, "a"), (5.0, 5.9, "yes"), (6.0, 9.0, "next cut")]
+        incoming = [(5.1, 5.7, "yes"), (5.7, 9.5, "next whole")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 3.0)],
+                         ["a", "yes", "next whole"])
+
+    def test_a_sentence_the_chunks_split_differently_is_kept(self):
+        collected = [(1482.8, 1486.0, "A B C D E"), (1486.1, 1499.8, "F cut")]
+        incoming = [(1482.4, 1483.7, "A B C"), (1483.7, 1488.6, "D E F G"),
+                    (1488.6, 1500.0, "H")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 1470.0)],
+                         ["A B C D E", "D E F G", "H"])
+
+    def test_an_earlier_cue_begun_well_before_stays_when_every_new_cue_is_kept(self):
+        collected = [(0.0, 3.0, "a"), (5.0, 9.0, "two long"), (9.0, 10.0, "cut")]
+        incoming = [(8.0, 11.0, "long, cut whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 4.5), [
+            (0.0, 3.0, "a"), (5.0, 8.0, "two long"), (8.0, 11.0, "long, cut whole")])
+
+    def test_cues_that_meet_at_the_seam_stay_whole(self):
+        """Back to back is how whisper writes them."""
+        collected = [(0.0, 5.0, "a"), (5.0, 9.0, "b"), (9.0, 10.0, "cut")]
+        incoming = [(4.0, 9.0, "b"), (9.0, 12.0, "cut whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 4.0), [
+            (0.0, 5.0, "a"), (5.0, 9.0, "b"), (9.0, 12.0, "cut whole")])
+
+    def test_a_cut_last_cue_that_stays_keeps_its_speaker(self):
+        collected = [(150.0, 180.0, "önce", 0), (200.0, 215.0, "yapalım", 1)]
+        incoming = [(210.2, 215.1, "yapalım", 0)]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0)[1],
+                         (200.0, 210.2, "yapalım", 1))
+
     def test_a_chunk_with_nothing_in_it_takes_nothing_away(self):
         collected = [(0.0, 4.0, "one")]
         self.assertEqual(ft.stitch(collected, [], 3.0), collected)

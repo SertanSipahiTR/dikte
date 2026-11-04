@@ -668,8 +668,9 @@ def stitch(collected, incoming, offset):
 
     A cue of the chunk before that reaches past the seam gives way only
     where this chunk is sure to have it: it began within a second of the
-    seam, which is the same telling put a moment apart, or it is the cut
-    last cue and this chunk kept every cue it had from there on. Any other
+    seam, which is the same telling put a moment apart, and none of this
+    chunk's dropped cues reaches into it; or it is the cut last cue and
+    this chunk kept every cue it had from there on. Any other
     such cue stays, cut off at the seam. Two chunks put the same pause
     tenths of a second apart, a server that answers in thirty-second
     blocks puts the seam in the middle of one, and one side of a meeting
@@ -696,12 +697,15 @@ def stitch(collected, incoming, offset):
     # short cue inside a long one, and it was in neither chunk's share.
     kept = incoming[first:]
     seam = kept[0][0]
+    # How far this chunk's dropped cues reach: a cue of the chunk before
+    # that they reach into may have its only kept telling there.
+    told = max((segment[1] for segment in incoming[:first]), default=None)
 
     def stays(start, end, cut):
         if end <= seam or start < offset:
             return True
         if start >= seam - SEAM_SLACK_SECONDS:
-            return False
+            return told is not None and told > start
         # Begun well ahead of the seam. Of the cut cue, this chunk's telling
         # is whole only when it dropped none of its own cues for it.
         return not cut or first > 0
