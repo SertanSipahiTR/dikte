@@ -1158,6 +1158,12 @@ TR = {
     "A short pattern marks recording start, stop, completion and failure.":
         "Kısa sesler kaydın başlamasını, durmasını, tamamlanmasını ve hataları bildirir.",
     "Audio file model": "Ses dosyası modeli",
+    "Meetings and files": "Toplantılar ve dosyalar",
+    "Meeting model": "Toplantı modeli",
+    "Where meetings and audio files are transcribed. A long meeting can go to a more accurate service while dictation stays on a quick one.":
+        "Toplantıların ve ses dosyalarının yazıya döküldüğü yer. Dikte hızlı bir sunucuda kalırken uzun bir toplantı daha isabetli bir servise gidebilir.",
+    "The model meetings and files are heard by on that provider.":
+        "Toplantıları ve dosyaları o sağlayıcıda dinleyen model.",
     "Copied: {preview}": "Kopyalandı: {preview}",
     "Could not read the model folder: {error}": "Model klasörü okunamadı: {error}",
     "Default audio file model": "Varsayılan ses dosyası modeli",

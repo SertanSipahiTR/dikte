@@ -147,7 +147,7 @@ class FileTranscriber(QObject):
             wav_path = _to_wav(path, workdir, self._abort)
             self._check()
 
-            target = conf.transcribe_target()
+            target = conf.meeting_target()
             speakers = speakers and bool(api.diarize_model(target))
             # The same note the meeting pipeline says over its chunks: a run
             # that takes the times is heard by another model on two of the

@@ -7,6 +7,24 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Meetings and audio files on a provider of their own: Settings → API and
+  models → Speech to text → "Meetings and files". Dictation can stay on a
+  quick server while an hour-long meeting goes to a more accurate service
+  (on Turkish, ElevenLabs Scribe v2 made half the word errors of the best
+  Whisper model in our measurements). "Same as dictation" until you pick
+  one, so nothing changes on its own. The meeting model is that provider's
+  own model setting, shown under the box.
+
+### Fixed
+- Meetings and timestamped files no longer lose a sentence where one piece
+  of a long recording meets the next. When the two pieces put the same pause
+  a few tenths of a second apart, the sentence before it was dropped: on an
+  18-minute test, two of five seams lost one, and a server answering in
+  30-second blocks lost up to 25 seconds a seam. A seam now costs at most a
+  few words said twice. A piece a server answers without times is kept
+  rather than dropped.
+
 ### Changed
 - Custom server: a long recording goes to a server that is not on this
   machine in four-minute pieces, turbo included. A quarter-hour piece of turbo

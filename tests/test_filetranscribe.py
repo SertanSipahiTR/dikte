@@ -570,6 +570,24 @@ class Transcriber(DikteTest):
         self.assertLess(progress.index(said[0]),
                         progress.index("Transcribing…"))
 
+    def test_a_file_goes_to_the_provider_meetings_and_files_are_set_to(self):
+        self.conf["transcribe_provider"] = "groq"
+        self.conf["meeting_transcribe_provider"] = "openrouter"
+        sent = []
+
+        def transcribe(target, *_args, **_kwargs):
+            sent.append(target.provider)
+            return [(0.0, 1.0, "x")]
+
+        worker = ft.FileTranscriber(self.conf)
+        with mock.patch.object(api, "transcribe_segments", side_effect=transcribe), \
+                mock.patch.object(ft, "_to_wav", side_effect=lambda *a, **k: make_wav(
+                    self.path("converted.wav"), tone(1.0))), \
+                mock.patch.object(ft, "_to_mp3", side_effect=lambda path, *a, **k: path), \
+                mock.patch.object(ft.shutil, "which", return_value="/usr/bin/ffmpeg"):
+            worker._work(self.source, True, False)
+        self.assertEqual(sent, ["openrouter"])
+
     def test_a_plain_run_says_nothing_even_where_the_model_would_differ(self):
         """Without the times there is no swap: the chosen model hears it."""
         self.conf["transcribe_provider"] = "openrouter"

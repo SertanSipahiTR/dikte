@@ -479,6 +479,27 @@ class StreamingMeetingChunks(DikteTest):
         self.assertGreater(len(lengths), 2)
         self.assertLessEqual(max(lengths), 2)
 
+    def test_a_meeting_goes_to_the_provider_meetings_are_set_to(self):
+        """Dictation on a server at home, meetings on ElevenLabs."""
+        source = pathlib.Path(make_wav(self.path("meeting.wav"),
+                             stereo(speech(5), speech(5)), channels=2))
+        workdir = self.path("work")
+        workdir.mkdir()
+        worker = meeting.MeetingPipeline(self.config(
+            skip_silent=False, transcribe_provider="custom",
+            custom_base_url="https://stt.example/v1",
+            meeting_transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e"))
+        sent = []
+
+        def transcribe(target, _path, **_kwargs):
+            sent.append(target.provider)
+            return [(0.2, 0.4, "hello")]
+
+        with mock.patch.object(api, "transcribe_segments", side_effect=transcribe):
+            worker._transcribe(str(source), str(workdir))
+        self.assertTrue(sent)
+        self.assertEqual(set(sent), {"elevenlabs"})
+
     def test_only_one_chunk_per_channel_exists_during_transcription(self):
         source = pathlib.Path(make_wav(self.path("meeting.wav"),
                              stereo(speech(5), speech(5)), channels=2))

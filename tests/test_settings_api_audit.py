@@ -30,6 +30,94 @@ def pump_until(predicate, timeout=2):
     return False
 
 
+
+class MeetingProvider(DikteTest):
+    """Meetings and files on a provider of their own, picked under the
+    dictation one: a server at home for dictation, ElevenLabs for an hour."""
+
+    def tab(self, **values):
+        tab = settings_api.ApiTab(self.config(**values))
+        self.addCleanup(tab.deleteLater)
+        self.addCleanup(tab.stop)
+        tab.load()
+        return tab
+
+    def test_they_go_where_dictation_goes_until_told_otherwise(self):
+        tab = self.tab(transcribe_provider="custom")
+        self.assertEqual(tab.meeting_provider.currentData(), "")
+        self.assertTrue(tab.meeting_model.isHidden())
+        self.assertEqual(tab.entered()["meeting_transcribe_provider"], "")
+
+    def test_a_provider_of_their_own_shows_its_own_model(self):
+        tab = self.tab(transcribe_provider="custom", custom_transcribe_model="turbo",
+                       meeting_transcribe_provider="elevenlabs")
+        self.assertEqual(tab.meeting_provider.currentData(), "elevenlabs")
+        self.assertFalse(tab.meeting_model.isHidden())
+        self.assertEqual(tab.meeting_model.currentText(), "scribe_v2")
+        self.assertEqual(tab.transcribe_model.currentText(), "turbo")
+
+    def test_the_meeting_model_is_saved_as_that_provider_s_model(self):
+        tab = self.tab(transcribe_provider="custom", custom_transcribe_model="turbo")
+        select_data(tab.meeting_provider, "elevenlabs")
+        tab.meeting_model.setCurrentText("scribe_v1")
+        entered = tab.entered()
+        self.assertEqual(entered["meeting_transcribe_provider"], "elevenlabs")
+        self.assertEqual(entered["elevenlabs_transcribe_model"], "scribe_v1")
+        self.assertEqual(entered["custom_transcribe_model"], "turbo")
+
+    def test_the_same_provider_as_dictation_has_one_model_box(self):
+        tab = self.tab(transcribe_provider="custom",
+                       meeting_transcribe_provider="custom")
+        self.assertTrue(tab.meeting_model.isHidden())
+
+    def test_dictation_moved_onto_the_meeting_provider_keeps_the_model_typed(self):
+        tab = self.tab(transcribe_provider="custom",
+                       meeting_transcribe_provider="elevenlabs")
+        tab.meeting_model.setCurrentText("scribe_v1")
+        select_data(tab.transcribe_provider, "elevenlabs")
+        self.assertEqual(tab.transcribe_model.currentText(), "scribe_v1")
+        self.assertTrue(tab.meeting_model.isHidden())
+        self.assertEqual(tab.entered()["elevenlabs_transcribe_model"], "scribe_v1")
+
+    def test_dictation_moved_off_it_hands_the_model_box_back(self):
+        tab = self.tab(transcribe_provider="elevenlabs",
+                       meeting_transcribe_provider="elevenlabs")
+        tab.transcribe_model.setCurrentText("scribe_v1")
+        select_data(tab.transcribe_provider, "custom")
+        self.assertFalse(tab.meeting_model.isHidden())
+        self.assertEqual(tab.meeting_model.currentText(), "scribe_v1")
+
+    def test_the_key_row_of_the_meeting_provider_is_shown(self):
+        tab = self.tab(transcribe_provider="custom", cleanup_provider="openrouter",
+                       meeting_transcribe_provider="elevenlabs")
+        self.assertFalse(tab._key_rows["elevenlabs"].isHidden())
+        select_data(tab.meeting_provider, "")
+        self.assertTrue(tab._key_rows["elevenlabs"].isHidden())
+
+    def test_the_server_address_shows_when_meetings_use_the_server(self):
+        tab = self.tab(transcribe_provider="openai",
+                       meeting_transcribe_provider="custom")
+        self.assertFalse(tab.custom_base_url.isHidden())
+
+    def test_meetings_on_this_machine_show_the_local_model(self):
+        tab = self.tab(transcribe_provider="openai",
+                       meeting_transcribe_provider="local")
+        self.assertFalse(tab.local_whisper.isHidden())
+        self.assertTrue(tab.meeting_model.isHidden())
+
+    def test_openrouter_meetings_show_its_audio_file_model(self):
+        tab = self.tab(transcribe_provider="groq",
+                       meeting_transcribe_provider="openrouter")
+        self.assertFalse(tab.openrouter_file_model.isHidden())
+
+    def test_every_provider_can_be_picked(self):
+        tab = self.tab(transcribe_provider="custom")
+        for index in range(tab.meeting_provider.count()):
+            tab.meeting_provider.setCurrentIndex(index)
+            with self.subTest(provider=tab.meeting_provider.currentData()):
+                self.assertEqual(tab.entered()["meeting_transcribe_provider"],
+                                 tab.meeting_provider.currentData())
+
 class ProviderSettings(DikteTest):
     def tab(self, **values):
         tab = settings_api.ApiTab(self.config(**values))

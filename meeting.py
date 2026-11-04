@@ -249,7 +249,7 @@ class MeetingPipeline(QObject):
                              conf["speech_margin_db"], conf["silence_db"])
             if mine.endswith("mine-gated.wav"):
                 os.unlink(os.path.join(workdir, "mine.wav"))
-        target = conf.transcribe_target()
+        target = conf.meeting_target()
         language = conf["meeting_language"] or conf["language"]
         hint = conf.meeting_hint(participants)
         # Said once, not per chunk: the times a meeting needs are kept to one

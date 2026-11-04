@@ -48,6 +48,27 @@ class TheHome(DikteTest):
         self.assertEqual(app.runs.state, dikte.BUSY)
         self.assertTrue(app.recorder.stop.called)
 
+    def test_the_meeting_button_asks_the_provider_meetings_go_to(self):
+        app, window = self.home(self.config(
+            transcribe_provider="groq", groq_api_key="a-key",
+            meeting_transcribe_provider="elevenlabs"))
+        with mock.patch.object(app, "open_settings") as opened, \
+                mock.patch.object(app, "_toggle_meeting") as toggled:
+            window._meeting()
+        opened.assert_called_once_with(tab="api")
+        toggled.assert_not_called()
+
+    def test_the_meeting_button_says_what_meetings_are_missing(self):
+        app, window = self.home(self.config(
+            transcribe_provider="groq", groq_api_key="a-key",
+            meeting_transcribe_provider="elevenlabs"))
+        window.refresh()
+        self.assertEqual(window.meeting_button.text(), t("Set up transcription"))
+        self.assertTrue(app.conf.transcribe_ready())
+        app.conf["elevenlabs_api_key"] = "sk_e"
+        window.refresh()
+        self.assertEqual(window.meeting_button.text(), t("Record a meeting"))
+
     def test_a_home_capture_pastes_nothing(self):
         """The window the click was made in is where the focus is; the text
         lands in the card rather than being pasted into it."""

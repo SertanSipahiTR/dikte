@@ -279,6 +279,12 @@ class FileTabOptions(DikteTest):
         tab.load()
         self.assertTrue(tab.file_speakers.isHidden())
 
+    def test_the_speaker_switch_follows_the_provider_files_go_to(self):
+        tab, _ = self.make_tab(transcribe_provider="elevenlabs",
+                               meeting_transcribe_provider="openrouter",
+                               openrouter_file_model="microsoft/mai-transcribe-2")
+        self.assertFalse(tab.file_speakers.isHidden())
+
     def test_the_run_receives_the_speaker_choice(self):
         tab, _ = self.make_tab(transcribe_provider="openai",
                                transcribe_model="gpt-4o-transcribe-diarize",

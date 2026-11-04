@@ -116,7 +116,7 @@ class FileTab(Tab):
             self.file_timestamps.setChecked(conf["file_timestamps"])
             self.file_cleanup.setChecked(conf["file_cleanup"])
             self.file_speakers.setChecked(conf["file_speakers"])
-        self.file_speakers.setVisible(bool(api.diarize_model(conf.transcribe_target())))
+        self.file_speakers.setVisible(bool(api.diarize_model(conf.meeting_target())))
         self.file_path = ""
 
     def entered(self):

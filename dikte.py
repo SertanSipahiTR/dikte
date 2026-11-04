@@ -1031,7 +1031,7 @@ class Dikte:
                     and conf.api_key("elevenlabs_api_key")
                     and not self.live.busy)
 
-    def _prewarm_for_recording(self):
+    def _prewarm_for_recording(self, meeting=False):
         """Load the local models while the user is still talking.
 
         The user spends the whole dictation window speaking; that is free
@@ -1044,7 +1044,9 @@ class Dikte:
         investigation was looked into and dropped.
         """
         servers = []
-        if self.conf["transcribe_provider"] == "local":
+        heard_by = (self.conf.meeting_provider() if meeting
+                    else self.conf["transcribe_provider"])
+        if heard_by == "local":
             servers.append(ggml.whisper)
         if self.conf["cleanup_enabled"] and cleanup.provider(self.conf) == "local":
             servers.append(ggml.llm)
@@ -1231,13 +1233,13 @@ class Dikte:
         about subtitles. Teams' question is put only once this has passed,
         or "Record" would be answered with an error.
         """
-        target = self.conf.transcribe_target()
-        if not self.conf.transcribe_ready() and target.provider == "custom":
+        target = self.conf.meeting_target()
+        if not self.conf.meeting_ready() and target.provider == "custom":
             return t(
                 "{service} has no address it can be reached at. Set an https:// "
                 "address under Settings → API and models before recording.",
                 service=target.service)
-        if not self.conf.transcribe_ready():
+        if not self.conf.meeting_ready():
             return t(
                 "{service} is not ready to transcribe the meeting. Add its API "
                 "key, or install and download the configured local model, under "
@@ -1321,7 +1323,7 @@ class Dikte:
         if self._meeting_alert is not None:
             self._meeting_alert.close()
         self.runs.meeting_started(base)
-        self._prewarm_for_recording()
+        self._prewarm_for_recording(meeting=True)
 
     def stop_meeting(self):
         self._stop_meeting()
@@ -2160,9 +2162,11 @@ class Dikte:
         if self.conf["transcribe_provider"] == "local":
             if self.conf["local_preload"] and self.conf.local_whisper_ready():
                 wanted.append((ggml.whisper, "whisper"))
-        else:
+        elif self.conf.meeting_provider() != "local":
             # The memory back when it is not in use; without waiting out a
-            # load in flight, since this is the interface's thread.
+            # load in flight, since this is the interface's thread. Meetings
+            # that run on it keep it, so one being transcribed is not cut
+            # off by a Save.
             ggml.whisper.stop(wait=False)
         if self.conf.uses_local_llm():
             if self.conf["local_llm_preload"] and self.conf.local_llm_ready():

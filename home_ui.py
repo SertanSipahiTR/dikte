@@ -587,7 +587,9 @@ class HomeWindow(QWidget):
         self.capture_models.setText(details if self.mode == "dictation" else "")
         self.footer.setText(details)
         self.footer.setVisible(self.mode != "dictation")
-        self._refresh_meeting(ready)
+        # Meetings may go to a provider of their own, which is the one that
+        # has to be ready for them.
+        self._refresh_meeting(conf.meeting_ready())
         self._refresh_ask(ready)
 
     def _refresh_meeting(self, ready):
@@ -731,7 +733,7 @@ class HomeWindow(QWidget):
         self.refresh()
 
     def _meeting(self):
-        if not self.conf.transcribe_ready() \
+        if not self.conf.meeting_ready() \
                 and not self.controller.runs.meeting_recording:
             self.controller.open_settings(tab="api")
         else:
