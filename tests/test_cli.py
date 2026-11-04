@@ -688,13 +688,15 @@ class WithoutAnInstance(DikteTest):
         launch.assert_not_called()
 
     def test_asking_it_to_stop_when_it_is_not_going_is_not_a_failure(self):
-        for verb in ("cancel", "quit", "restart", "ask-reset", "pause", "assist"):
+        for verb in ("cancel", "quit", "restart", "ask-reset", "pause"):
             with self.subTest(verb=verb):
                 code, _, _, _ = self.run_verb([verb])
                 self.assertEqual(code, 0)
 
     def test_anything_else_says_nothing_is_running(self):
-        for argv in (["record"], ["start"]):
+        # assist starts a question as often as it stops one, and a start
+        # that came to nothing is not the state that was asked for.
+        for argv in (["record"], ["start"], ["assist"]):
             with self.subTest(argv=argv):
                 code, _, err, _ = self.run_verb(argv)
                 self.assertEqual(code, cli.NOT_RUNNING)

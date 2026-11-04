@@ -45,7 +45,7 @@ GUI_VERBS = {"", "home", "settings", "toggle", "ask", "meeting"}
 # Asking a process that is not there to stop, cancel or quit is not a failure;
 # it is already in the state that was asked for.
 IDEMPOTENT_VERBS = {"cancel", "stop", "quit", "restart", "ask-cancel",
-                    "ask-reset", "meeting-cancel", "pause", "assist"}
+                    "ask-reset", "meeting-cancel", "pause"}
 
 _app = None
 

@@ -33,8 +33,8 @@ def _tip(text):
 
 class AnswerWindow(QDialog):
     # Where the Apply and Copy threads report, on the window's own thread.
-    # Qt drops the connections when the window is deleted, so a late result
-    # for a window that was replaced reaches nothing.
+    # A thread may finish after the window was closed and deleted; _report
+    # is what lets its result reach nothing then, rather than raise.
     applied = pyqtSignal(str)   # why nothing was pasted, or "" when it was
     copied = pyqtSignal(str)    # why nothing was copied, or ""
 
@@ -144,15 +144,23 @@ class AnswerWindow(QDialog):
                                         args=(self.text(),), daemon=True)
         self._thread.start()
 
+    def _report(self, signal, message):
+        """Emit `message` on the signal named `signal`, unless the window is
+        gone: emitting on a deleted one raises."""
+        try:
+            getattr(self, signal).emit(message)
+        except RuntimeError:
+            pass
+
     def _apply_in_background(self, text):
         try:
             self._apply_fn(text)
         except paste.PasteError as exc:
-            self.applied.emit(str(exc))
+            self._report("applied", str(exc))
         except Exception as exc:  # noqa: BLE001 - the window is hidden; say it somewhere
-            self.applied.emit(t("Unexpected error: {error}", error=exc))
+            self._report("applied", t("Unexpected error: {error}", error=exc))
         else:
-            self.applied.emit("")
+            self._report("applied", "")
 
     def _applied(self, error):
         if not error:
@@ -181,9 +189,9 @@ class AnswerWindow(QDialog):
             with paste.effects_lock:
                 paste.copy(text)
         except Exception as exc:  # noqa: BLE001 - the button must always come back
-            self.copied.emit(str(exc) or t("Copy failed"))
+            self._report("copied", str(exc) or t("Copy failed"))
         else:
-            self.copied.emit("")
+            self._report("copied", "")
 
     def _copied(self, error):
         if error:

@@ -178,6 +178,11 @@ def _win32():
     user32.RegisterClipboardFormatW.restype = wintypes.UINT
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = wintypes.SHORT
+    user32.GetClipboardOwner.argtypes = []
+    user32.GetClipboardOwner.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -307,6 +312,21 @@ def clipboard_sequence():
     """A number that moves on every write to the clipboard, by anybody."""
     user32, _kernel32 = _win32()
     return int(user32.GetClipboardSequenceNumber())
+
+
+def clipboard_owner_pid():
+    """The process whose window last wrote to the clipboard, or 0 when none
+    did or it cannot be told: a program may write with no window at all."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32, _kernel32 = _win32()
+    hwnd = user32.GetClipboardOwner()
+    if not hwnd:
+        return 0
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
 
 
 def clipboard_text():

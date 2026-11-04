@@ -1199,7 +1199,8 @@ class AskWithoutTools(DikteTest):
 
         name = assistant.provider(conf)
         row = assistant.AGENTS[name]._replace(run=run)
-        with only_these_tools("claude", "codex", "agy"),                 mock.patch.dict(assistant.AGENTS, {name: row}):
+        with only_these_tools("claude", "codex", "agy"), \
+                mock.patch.dict(assistant.AGENTS, {name: row}):
             assistant.ask("fix it", conf, **options)
         return calls
 
@@ -1214,13 +1215,15 @@ class AskWithoutTools(DikteTest):
             with self.subTest(name=name):
                 conf = self.config(assistant_provider=name)
                 self.assertFalse(assistant.can_run_tool_free(conf))
-                with only_these_tools("codex", "agy"),                         self.assertRaises(assistant.AssistantError):
+                with only_these_tools("codex", "agy"), \
+                        self.assertRaises(assistant.AssistantError):
                     assistant.ask("fix it", conf, tool_free=True, keep_session=False)
 
     def test_codex_and_antigravity_refuse_a_tool_free_run_themselves_too(self):
         conf = self.config()
         for run in (assistant._ask_codex, assistant._ask_agy):
-            with self.subTest(run=run.__name__),                     self.assertRaises(assistant.AssistantError):
+            with self.subTest(run=run.__name__), \
+                    self.assertRaises(assistant.AssistantError):
                 run("fix it", conf, "", None, None, tool_free=True)
 
     def test_a_run_without_a_session_resumes_nothing_even_when_one_is_fresh(self):

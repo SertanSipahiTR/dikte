@@ -71,6 +71,25 @@ def foreground_window():
     return int(_foreground_window() or 0)
 
 
+def foreground_pid():
+    """The process of the window that has the keyboard, 0 when none does or
+    the platform cannot say."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    hwnd = _foreground_window()
+    if not hwnd:
+        return 0
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
 def bring_forward(hwnd):
     """Give the keyboard back to `hwnd`: True once it is the foreground window.
 

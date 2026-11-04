@@ -3357,6 +3357,27 @@ class SelectionAssist(DikteTest):
         self.assertEqual(app._assist.hwnd, 4242)
         app.ask_overlay.show_recording.assert_called_once_with(asking=True)
 
+    def test_the_key_presses_nothing_while_the_last_audio_is_on_its_way(self):
+        """Right after a dictation's stop the microphone is not free yet, so
+        the start would be turned down: no copy is pressed for it either."""
+        app = self.instance(selection_assist=True)
+        app.runs.recorder_owner = dikte.DICTATION
+        self.press(app)
+        self.grab.assert_not_called()
+        self.no_grab.assert_not_called()
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+
+    def test_the_key_is_left_to_other_programs_while_the_feature_is_off(self):
+        """A registered key is taken from every other program: while the
+        feature is off it would do nothing here and nothing there either."""
+        for on, bound in ((False, ""), (True, "Ctrl+Shift+J")):
+            with self.subTest(on=on):
+                app = self.instance(selection_assist=on, evdev_hotkey=True,
+                                    selection_assist_shortcut="Ctrl+Shift+J")
+                app._apply_settings()
+                self.assertEqual(app.evdev.start.call_args.args[0]["assist"],
+                                 bound)
+
     def test_codex_gets_no_grab_at_all(self):
         app = self.instance(selection_assist=True, assistant_provider="codex")
         self.press(app)

@@ -1228,7 +1228,12 @@ TR = {
     "This agent does not read the selection.": "Bu ajan seçimi okumaz.",
     "{name} cannot be run without tools, so it is not sent the selected text.":
         "{name} araçsız çalıştırılamıyor, bu yüzden seçili metin ona gönderilmez.",
-    "Nothing was pasted. Use Copy instead.": "Hiçbir şey yapıştırılmadı. Kopyala'yı kullan.",
+    "Nothing was pasted. Use Copy instead.":
+        "Hiçbir şey yapıştırılmadı. Bunun yerine Panoya kopyala'yı kullan.",
+    "The clipboard could not be put back as it was.":
+        "Pano eski hâline getirilemedi.",
+    "A key was still held down, so no selection was read.":
+        "Bir tuş hâlâ basılı olduğu için seçim okunmadı.",
     "The window the text came from could not be brought back.":
         "Metnin geldiği pencere öne getirilemedi.",
     "The selection changed while the answer was on its way.":

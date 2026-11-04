@@ -71,7 +71,10 @@ READ = "read"                # some text was selected and read
 NOTHING = "nothing"          # the copy was pressed and nothing came of it
 LEFT_ALONE = "left alone"    # the clipboard could not be put back: not pressed
 NOT_READ = "not read"        # the agent is never sent a selection
-Selection = collections.namedtuple("Selection", "text status")
+HELD = "held"                # a key was still held down: nothing pressed
+# `lost`: the clipboard the read emptied could not be put back afterwards.
+Selection = collections.namedtuple("Selection", "text status lost",
+                                   defaults=(False,))
 
 # In place of the agent instruction from Settings, whose default is written for
 # an answer that is pasted, kept to a line or two, and looked up with tools.
@@ -206,7 +209,15 @@ def can_apply(kind, selected):
 
 
 def note(read):
-    """The line under the indicator saying what goes along with the question."""
+    """The line under the indicator saying what goes along with the question,
+    and that the clipboard is not what it was, when it could not go back."""
+    line = _read_line(read)
+    if read.lost:
+        return line + " " + t("The clipboard could not be put back as it was.")
+    return line
+
+
+def _read_line(read):
     if read.status == READ:
         return t("Selected ({count} characters): {preview}",
                  count=len(read.text), preview=one_line(read.text, 40))
@@ -215,6 +226,8 @@ def note(read):
                  "be put back as it was, so no selection was read.")
     if read.status == NOT_READ:
         return t("This agent does not read the selection.")
+    if read.status == HELD:
+        return t("A key was still held down, so no selection was read.")
     return t("Nothing selected")
 
 
@@ -293,30 +306,52 @@ def snapshot():
 def restore(snap, ours):
     """Put back what snapshot() took, only while the clipboard still holds
     what this module put there (its sequence number is still `ours`): a copy
-    the user made in the meantime is theirs, and is left where it is. Never
-    raises."""
+    the user made in the meantime is theirs, and is left where it is.
+
+    False when the putting back failed, so the clipboard is not what it was;
+    True otherwise, a copy left in place included. Never raises."""
     if snap.kind == "keep":
-        return
+        return True
     try:
         if paste.clipboard_sequence() != ours:
-            return
+            return True
         if snap.kind == "blocks":
             paste.put_blocks(snap.data)
         else:
             paste.empty_clipboard()
     except (OSError, paste.PasteError):
-        pass
+        return False
+    return True
+
+
+def _written_by(target):
+    """Whether the clipboard was last written by the program the copy was
+    pressed in. When either one cannot be told, the copy is taken to be the
+    writer: it is the likelier one, and left in place it would stand where
+    the user's clipboard was."""
+    try:
+        owner = paste.clipboard_owner_pid()
+    except OSError:
+        return True
+    return not (owner and target) or owner == target
 
 
 def wait_for_modifiers(limit=MODIFIER_WAIT):
-    """Until Shift, Alt and the Windows keys are up, or `limit` has passed."""
+    """Until Shift, Alt and the Windows keys are up: True once they are,
+    False when one is still down after `limit`."""
     for _ in range(int(limit / POLL)):
-        try:
-            if not any(paste.key_down(code) for code in HELD_KEYS):
-                return
-        except OSError:
-            return
+        if _modifiers_up():
+            return True
         _sleep(POLL)
+    return _modifiers_up()
+
+
+def _modifiers_up():
+    try:
+        return not any(paste.key_down(code) for code in HELD_KEYS)
+    except OSError:
+        # Nothing to go by; the copy is pressed as it would have been.
+        return True
 
 
 def read_selection():
@@ -325,8 +360,14 @@ def read_selection():
     The clipboard is saved and emptied first, so a copy that finds nothing
     selected reads back as nothing rather than as the old contents, and put
     back afterwards. The text read is never printed anywhere.
+
+    Nothing is pressed while Shift, Alt or a Windows key is still held once
+    the wait is over: the copy would be another combination, and in some
+    programs another command.
     """
-    wait_for_modifiers()
+    if not wait_for_modifiers():
+        return Selection("", HELD)
+    target = focus.foreground_pid()
     with paste.effects_lock:
         snap = snapshot()
         if snap.kind == "keep":
@@ -339,8 +380,7 @@ def read_selection():
         try:
             paste.press("ctrl+insert", delay=0)
         except paste.PasteError:
-            restore(snap, ours)
-            return Selection("", NOTHING)
+            return Selection("", NOTHING, not restore(snap, ours))
         text = ""
         for _ in range(int(SETTLE / POLL)):
             _sleep(POLL)
@@ -356,23 +396,24 @@ def read_selection():
             ours = now
             if text:
                 break
-        restore(snap, ours)
+        lost = not restore(snap, ours)
         if text:
-            return Selection(text, READ)
+            return Selection(text, READ, lost)
         # A copy answered after the wait would otherwise sit on the
-        # clipboard in place of what the user had there.
+        # clipboard in place of what the user had there. Only that copy:
+        # what another program writes meanwhile is that program's.
         try:
             settled = paste.clipboard_sequence()
             for _ in range(int(LATE / POLL)):
                 _sleep(POLL)
                 now = paste.clipboard_sequence()
                 if now != settled:
-                    if paste.clipboard_text() is not None:
-                        restore(snap, now)
+                    if paste.clipboard_text() is not None and _written_by(target):
+                        lost = not restore(snap, now)
                     break
         except OSError:
             pass
-        return Selection("", NOTHING)
+        return Selection("", NOTHING, lost)
 
 
 class Grab:
@@ -428,6 +469,12 @@ def _refusal(reason):
     return t("Nothing was pasted. Use Copy instead.") + "\n" + reason
 
 
+def _left_alone():
+    return paste.PasteError(_refusal(t(
+        "The clipboard holds a password or something that could not "
+        "be put back as it was.")))
+
+
 def _same(text):
     return (text or "").replace("\r\n", "\n").strip()
 
@@ -446,15 +493,15 @@ def apply(text, original, hwnd, paste_shortcut):
         raise paste.PasteError(_refusal(t(
             "The window the text came from could not be brought back.")))
     current = read_selection()
+    if current.status == LEFT_ALONE:
+        raise _left_alone()
     if current.status != READ or _same(current.text) != _same(original):
         raise paste.PasteError(_refusal(t(
             "The selection changed while the answer was on its way.")))
     with paste.effects_lock:
         snap = snapshot()
         if snap.kind == "keep":
-            raise paste.PasteError(_refusal(t(
-                "The clipboard holds a password or something that could not "
-                "be put back as it was.")))
+            raise _left_alone()
         paste.copy(text)
         ours = paste.clipboard_sequence()
         try:
