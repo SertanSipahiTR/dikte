@@ -951,8 +951,13 @@ class Dikte:
 
     def start_assist(self):
         """Read the selection, then record what to do with it."""
+        # What try_start below would turn down, asked first: the copy is a
+        # key press into the user's window, and one pressed for a start that
+        # does not happen is a clipboard round trip for nothing. The last
+        # dictation's audio still on its way holds the microphone too.
         if (not (self.conf["selection_assist"] and selection.supported())
-                or self.runs.ask_state != IDLE or self.runs.recording):
+                or self.runs.ask_state != IDLE or self.runs.recording
+                or self.runs.recorder_owner):
             return
         # Before anything else, while the window holding the selection still
         # has the keyboard: the copy is a key press into it. An agent that is
@@ -1946,8 +1951,16 @@ class Dikte:
         hwnd = run.hwnd if run is not None else 0
         paste_shortcut = worker.paste_key(run.profile if run is not None else None,
                                           self.conf)
-        note = (selection.note(run.grab.result(0))
-                if run is not None and not selected else "")
+        read = run.grab.result(0) if run is not None else None
+        if read is None:
+            note = ""
+        elif not selected:
+            note = selection.note(read)
+        elif read.lost:
+            # Said here as well: the strip that said it is gone by now.
+            note = t("The clipboard could not be put back as it was.")
+        else:
+            note = ""
         window = AnswerWindow(
             instruction, text, selected=selected,
             can_apply=selection.can_apply(kind, selected) and bool(hwnd),
@@ -2187,10 +2200,19 @@ class Dikte:
         self._refresh_tray()
         if not self._listener_retired and (
                 self.conf["evdev_hotkey"] or hotkey.listener_required()):
-            self.evdev.start({name: self.conf[spec.setting]
-                              for name, spec in hotkey.SHORTCUTS.items()})
+            self.evdev.start(self._bindings())
         else:
             self.evdev.stop()
+
+    def _bindings(self):
+        """What each global key is set to. The selection key only while the
+        feature is on: registered, a key is taken from every other program,
+        and while the feature is off it would do nothing here either."""
+        wanted = {name: self.conf[spec.setting]
+                  for name, spec in hotkey.SHORTCUTS.items()}
+        if not (self.conf["selection_assist"] and selection.supported()):
+            wanted["assist"] = ""
+        return wanted
 
     def restart(self):
         """Replace this process with a fresh one, picking up code and settings."""

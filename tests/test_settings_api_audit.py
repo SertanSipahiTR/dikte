@@ -142,7 +142,41 @@ class ProviderSettings(DikteTest):
             release.set()
             _app.processEvents()
         self.assertEqual(tab.transcribe_model.findText("from-old-address"), -1)
-        self.assertIn("Fetch again", tab.transcribe_status.text())
+        self.assertEqual(tab.transcribe_status.text(), "Address changed. Fetch again.")
+
+    def test_a_key_check_at_the_old_address_is_not_shown(self):
+        tab = self.tab(transcribe_provider="custom",
+                       custom_base_url="https://old.example/v1")
+        release = threading.Event()
+        started = threading.Event()
+
+        def status(*_args):
+            started.set()
+            release.wait(2)
+            return "connection works, 3 models visible"
+
+        answer = tab._testers["custom"][1]
+        with mock.patch.object(api, "key_status", side_effect=status):
+            tab.custom_key_test.click()
+            self.assertTrue(started.wait(1))
+            tab.custom_base_url.setText("https://new.example/v1")
+            release.set()
+            pump_until(lambda: "3 models" in answer.text(), timeout=0.5)
+        self.assertEqual(answer.text(), "Address changed. Try again.")
+        self.assertTrue(tab.custom_key_test.isEnabled())
+
+    def test_a_server_that_lists_no_models_keeps_the_model_typed(self):
+        """whisper.cpp's server lists nothing: the model typed in stays, and
+        the line says to type it rather than that none were found."""
+        tab = self.tab(transcribe_provider="custom",
+                       custom_base_url="http://127.0.0.1:8080/v1")
+        tab.transcribe_model.setCurrentText("ggml-large-v3")
+        with mock.patch.object(api, "models_for", return_value=[]):
+            _fetch_transcribe(tab)
+            self.assertTrue(pump_until(
+                lambda: "Fetching" not in tab.transcribe_status.text()))
+        self.assertEqual(tab.transcribe_model.currentText(), "ggml-large-v3")
+        self.assertIn("lists no models", tab.transcribe_status.text())
 
     def test_the_custom_key_is_tested_at_the_typed_address(self):
         tab = self.tab(transcribe_provider="custom")

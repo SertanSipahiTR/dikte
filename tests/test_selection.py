@@ -9,8 +9,10 @@ import re
 import threading
 
 import focus
+import i18n
 import paste
 import selection
+from i18n import t
 from tests.support import DikteTest
 
 
@@ -95,9 +97,26 @@ class Reply(DikteTest):
         self.assertIn("toplantı", selection.note(read))
         lines = {selection.note(selection.Selection("", status))
                  for status in (selection.NOTHING, selection.LEFT_ALONE,
-                                selection.NOT_READ)}
-        self.assertEqual(len(lines), 3)
+                                selection.NOT_READ, selection.HELD)}
+        self.assertEqual(len(lines), 4)
         self.assertNotIn("", lines)
+
+    def test_the_refusal_names_the_copy_button_as_it_reads(self):
+        for language in ("en", "tr"):
+            with self.subTest(language=language):
+                i18n.set_language(language)
+                self.addCleanup(i18n.set_language, "en")
+                self.assertIn(t("Copy"), selection._refusal("why"))
+
+    def test_the_strip_says_when_the_clipboard_could_not_be_put_back(self):
+        """What was copied before is gone, which is worth knowing before
+        pasting it somewhere."""
+        for status in (selection.READ, selection.NOTHING):
+            with self.subTest(status=status):
+                lost = selection.Selection("merhaba", status, lost=True)
+                self.assertIn("could not be put back", selection.note(lost))
+        kept = selection.Selection("merhaba", selection.READ)
+        self.assertNotIn("could not be put back", selection.note(kept))
 
 
 PRIVATE = 0xC0DE
@@ -105,6 +124,7 @@ HTML = 0xC0F1          # what "HTML Format" is registered as here
 DATAOBJECT = 0xC102    # OLE's pointer to the object a copy came from
 NAMES = {"ExcludeClipboardContentFromMonitorProcessing": PRIVATE,
          "Clipboard Viewer Ignore": 0xC101, "DataObject": DATAOBJECT}
+WINDOW_PID = 7         # the program the copy is pressed in
 
 
 class FakeClipboard:
@@ -114,8 +134,11 @@ class FakeClipboard:
     Time passes only when the code under test sleeps."""
 
     def __init__(self, text=None, formats=None, selected=None, private=False,
-                 after_read=None, delay_polls=0, held=(), release_after_polls=0):
+                 after_read=None, delay_polls=0, held=(), release_after_polls=0,
+                 late_writer=WINDOW_PID):
         self.text = text
+        self.owner = 0
+        self.late_writer = late_writer
         self.formats = list(formats) if formats is not None else (
             [13] if text is not None else [])
         self.private = private
@@ -162,6 +185,9 @@ class FakeClipboard:
     def clipboard_sequence(self):
         return self.seq
 
+    def clipboard_owner_pid(self):
+        return self.owner
+
     def clipboard_text(self):
         text = self.text if 13 in self.formats else None
         if self.after_read is not None and text is not None and text == self.selected:
@@ -195,6 +221,7 @@ class FakeClipboard:
                     self.pending = [self.delay_polls, self.selected]
                 else:
                     self.put(self.selected)
+                    self.owner = WINDOW_PID
         else:
             self.pasted.append(self.text)
 
@@ -204,6 +231,7 @@ class FakeClipboard:
             if self.pending[0] <= 0:
                 text, self.pending = self.pending[1], None
                 self.put(text)
+                self.owner = self.late_writer
         if self.held and self.release_after:
             self.release_after -= 1
             if self.release_after <= 0:
@@ -215,9 +243,11 @@ class WithAFakeClipboard(DikteTest):
         clip = FakeClipboard(**kwargs)
         for name in ("clipboard_formats", "clipboard_sequence", "clipboard_text",
                      "empty_clipboard", "copy", "registered_format", "key_down",
-                     "press", "clipboard_blocks", "put_blocks"):
+                     "press", "clipboard_blocks", "put_blocks",
+                     "clipboard_owner_pid"):
             self.patch_attr(paste, name, getattr(clip, name))
         self.patch_attr(selection, "_sleep", clip.sleep)
+        self.patch_attr(focus, "foreground_pid", lambda: WINDOW_PID)
         return clip
 
 
@@ -338,6 +368,36 @@ class Read(WithAFakeClipboard):
         self.assertEqual(selection.read_selection().status, selection.NOTHING)
         self.assertEqual(clip.text, "old")
 
+    def test_a_write_from_another_program_after_the_wait_is_left_alone(self):
+        """A clipboard manager, or a remote desktop handing its clipboard
+        over: not the copy that was pressed for, and not this module's to
+        put back over."""
+        clip = self.clipboard(text="old", selected="theirs", delay_polls=25,
+                              late_writer=99)
+        self.assertEqual(selection.read_selection().status, selection.NOTHING)
+        self.assertEqual(clip.text, "theirs")
+
+    def test_a_late_write_from_a_program_that_cannot_be_told_is_put_back_over(self):
+        """No owner to go by: the copy that was pressed for is the likelier
+        writer, and leaving it would leave the selection in place of the
+        user's clipboard."""
+        clip = self.clipboard(text="old", selected="late", delay_polls=25,
+                              late_writer=0)
+        selection.read_selection()
+        self.assertEqual(clip.text, "old")
+
+    def test_a_clipboard_that_could_not_be_put_back_is_said(self):
+        clip = self.clipboard(text="what I copied", selected="merhaba")
+
+        def refuse(_blocks):
+            raise OSError(5, "could not open the clipboard")
+
+        self.patch_attr(paste, "put_blocks", refuse)
+        read = selection.read_selection()
+        self.assertEqual(read.text, "merhaba")
+        self.assertTrue(read.lost)
+        self.assertFalse(selection.Selection("x", selection.READ).lost)
+
     def test_the_copy_waits_for_shift_and_alt_to_come_up(self):
         clip = self.clipboard(text="old", selected="x", held={0x10},
                               release_after_polls=3)
@@ -345,9 +405,28 @@ class Read(WithAFakeClipboard):
         self.assertEqual(clip.pressed, ["ctrl+insert"])
         self.assertEqual(clip.pressed_while_held, [])
 
-    def test_a_key_still_held_after_a_second_does_not_hold_the_read_up(self):
-        self.clipboard(text="old", selected="x", held={0x12})
-        self.assertEqual(selection.read_selection().text, "x")
+    def test_a_key_down_again_by_the_time_the_clipboard_is_free_presses_nothing(self):
+        """A paste may have held the clipboard while the key came down."""
+        clip = self.clipboard(text="old", selected="x")
+        answers = iter([True, False])
+        self.patch_attr(selection, "_modifiers_up", lambda: next(answers))
+        self.assertEqual(selection.read_selection().status, selection.HELD)
+        self.assertEqual(clip.pressed, [])
+        self.assertEqual(clip.writes, 0)
+        self.assertEqual(clip.text, "old")
+
+    def test_a_key_still_held_after_a_second_presses_nothing(self):
+        """Ctrl+Insert under a held Shift is Ctrl+Shift+Insert, which some
+        programs take for something else: past the wait the copy is not
+        pressed, and the clipboard is not touched."""
+        for code in (0x10, 0x12):
+            with self.subTest(code=code):
+                clip = self.clipboard(text="old", selected="x", held={code})
+                self.assertEqual(selection.read_selection(),
+                                 selection.Selection("", selection.HELD))
+                self.assertEqual(clip.pressed, [])
+                self.assertEqual(clip.writes, 0)
+                self.assertEqual(clip.text, "old")
 
 
 class Apply(WithAFakeClipboard):
@@ -422,6 +501,42 @@ class Apply(WithAFakeClipboard):
         with self.assertRaises(paste.PasteError) as caught:
             selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
         self.assertNotIn("ctrl+v", clip.pressed)
+        self.assertIn("could not be put back", str(caught.exception))
+
+    def test_apply_over_a_clipboard_it_must_leave_alone_says_so(self):
+        """A password copied while the answer was on its way: the check reads
+        nothing, and the refusal says why rather than blaming the selection."""
+        clip = self.clipboard(text="hunter2", private=True, selected="merhaba")
+        self.forward(True)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.pressed, [])
+        self.assertIn("password", str(caught.exception))
+        self.assertNotIn("selection changed", str(caught.exception))
+
+    def test_apply_with_a_key_still_held_says_so(self):
+        clip = self.clipboard(text="mine", selected="merhaba", held={0x10})
+        self.forward(True)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.pressed, [])
+        self.assertIn("held down", str(caught.exception))
+        self.assertNotIn("selection changed", str(caught.exception))
+
+    def test_a_paste_whose_clipboard_could_not_go_back_says_so(self):
+        """It was pasted, and the user's clipboard is gone: both are said,
+        rather than the window closing as if all were well."""
+        clip = self.clipboard(text="mine", selected="merhaba")
+        self.forward(True)
+
+        def refuse(_blocks):
+            raise OSError(5, "could not open the clipboard")
+
+        self.patch_attr(paste, "put_blocks", refuse)
+        with self.assertRaises(paste.PasteError) as caught:
+            selection.apply("Hello", "merhaba", hwnd=42, paste_shortcut="ctrl+v")
+        self.assertEqual(clip.pasted, ["Hello"])
+        self.assertTrue(str(caught.exception).startswith("Pasted"))
         self.assertIn("could not be put back", str(caught.exception))
 
     def test_a_paste_key_that_fails_leaves_the_text_on_the_clipboard(self):

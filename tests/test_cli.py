@@ -13,14 +13,16 @@ import sys
 import unittest
 from unittest import mock
 
+import api
 import assistant
 import cleanup
 import cli
 import config as cfg
 import hotkey
 import hub
+import i18n
 import ipc
-from tests.support import DikteTest, fake_urlopen
+from tests.support import DikteTest, fake_urlopen, http_error
 
 
 class Options:
@@ -465,6 +467,15 @@ class Doctor(DikteTest):
         else:
             self.assertTrue(looked_for & linux)
 
+    def test_a_custom_server_with_no_key_is_not_ticked_for_one(self):
+        """What it needs is an address; a key it may do without, and a tick
+        beside "key" read as one being there."""
+        said = self.run_doctor(as_json=False, transcribe_provider="custom",
+                               custom_base_url="https://stt.example/v1")
+        self.assertNotIn("Custom server key", said)
+        self.assertIn("Custom server address", said)
+        self.assertIn("no key", said)
+
     def test_ffmpeg_is_wanted_everywhere(self):
         self.assertIn("ffmpeg", self.run_doctor()["programs"])
 
@@ -580,6 +591,42 @@ class EveryProviderIsAsked(DikteTest):
                 self.assertTrue(url.startswith(expected),
                                 f"{provider} was checked at {url}")
 
+    def test_all_leaves_out_a_custom_server_nobody_set_up(self):
+        """It has no address until somebody types one, and a server nobody
+        uses is not a key that failed."""
+        self.write_config({})
+
+        def status(name, key, base, service):
+            if name == "custom":
+                api.custom_base(base, service)
+            return "fine"
+
+        with mock.patch.object(api, "key_status", side_effect=status), \
+                captured() as (out, _err):
+            code = cli.cmd_test_key(Options(json=True, which="all"))
+        reply = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertIsNone(reply["keys"]["custom"]["ok"])
+        self.assertIn("no address", reply["keys"]["custom"]["message"])
+
+        self.write_config({"ui_language": "tr"})
+        self.addCleanup(i18n.set_language, "en")
+        with mock.patch.object(api, "key_status", side_effect=status), \
+                captured() as (out, _err):
+            cli.cmd_test_key(Options(json=True, which="all"))
+        self.assertEqual(json.loads(out.getvalue())["keys"]["custom"]["message"],
+                         "adres girilmemiş, atlandı")
+
+    def test_the_custom_server_is_named_in_the_language_of_the_rest(self):
+        self.write_config({"ui_language": "tr",
+                           "custom_base_url": "https://stt.example/v1"})
+        self.addCleanup(i18n.set_language, "en")
+        with fake_urlopen(http_error(403, '{"detail": "Not authenticated"}')), \
+                captured() as (out, _err):
+            cli.cmd_test_key(Options(json=True, which="custom"))
+        message = json.loads(out.getvalue())["keys"]["custom"]["message"]
+        self.assertIn("Özel sunucu", message)
+
     def test_google_is_asked_with_its_own_header(self):
         """Its key goes in a header of its own name; sent as a bearer token
         it is simply not a key, and the answer says the request was bad."""
@@ -688,13 +735,15 @@ class WithoutAnInstance(DikteTest):
         launch.assert_not_called()
 
     def test_asking_it_to_stop_when_it_is_not_going_is_not_a_failure(self):
-        for verb in ("cancel", "quit", "restart", "ask-reset", "pause", "assist"):
+        for verb in ("cancel", "quit", "restart", "ask-reset", "pause"):
             with self.subTest(verb=verb):
                 code, _, _, _ = self.run_verb([verb])
                 self.assertEqual(code, 0)
 
     def test_anything_else_says_nothing_is_running(self):
-        for argv in (["record"], ["start"]):
+        # assist starts a question as often as it stops one, and a start
+        # that came to nothing is not the state that was asked for.
+        for argv in (["record"], ["start"], ["assist"]):
             with self.subTest(argv=argv):
                 code, _, err, _ = self.run_verb(argv)
                 self.assertEqual(code, cli.NOT_RUNNING)

@@ -71,6 +71,45 @@ def foreground_window():
     return int(_foreground_window() or 0)
 
 
+def foreground_pid():
+    """The process of the window that has the keyboard, 0 when none does or
+    the platform cannot say.
+
+    A Store app's window is a frame owned by ApplicationFrameHost.exe, while
+    the app itself runs, and writes to the clipboard, in a process of its
+    own: the frame's process would say nothing about the app, so that is 0.
+    """
+    if sys.platform != "win32":
+        return 0
+    hwnd = _foreground_window()
+    if not hwnd or _window_class(hwnd) == "ApplicationFrameWindow":
+        return 0
+    return _window_pid(hwnd)
+
+
+def _window_pid(hwnd):
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                ctypes.POINTER(wintypes.DWORD)]
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def _window_class(hwnd):
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    name = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, name, len(name))
+    return name.value
+
+
 def bring_forward(hwnd):
     """Give the keyboard back to `hwnd`: True once it is the foreground window.
 

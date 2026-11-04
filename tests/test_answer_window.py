@@ -5,6 +5,7 @@ meant for another window; what it must always do is give the text back, by
 Copy, when Apply could not.
 """
 
+from PyQt6 import sip
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
@@ -26,6 +27,22 @@ class AnswerWindows(DikteTest):
                              can_apply=True, apply_fn=lambda text: None)
         self.assertTrue(window.can_apply)
         self.assertFalse(window.answer.isReadOnly())
+
+    def test_a_result_for_a_window_already_gone_reaches_nothing(self):
+        """Apply and Copy finish on threads of their own, and the window may
+        have been closed and deleted by then: the result has nobody to go
+        to, and must not end in an error either."""
+        self.patch_attr(paste, "copy", lambda text: None)
+
+        def refuse(_text):
+            raise paste.PasteError("refused")
+
+        for apply_fn in (refuse, lambda text: None):
+            window = AnswerWindow("x", "y", can_apply=True, apply_fn=apply_fn)
+            sip.delete(window)
+            for run in ("_apply_in_background", "_copy_in_background"):
+                with self.subTest(run=run, fails=apply_fn is refuse):
+                    getattr(window, run)("y")
 
     def test_an_answer_offers_no_apply_and_is_read_only(self):
         window = self.window("what is this", "A greeting.", selected="merhaba")

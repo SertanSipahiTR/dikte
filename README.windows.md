@@ -84,7 +84,9 @@ can be selected for downloads and new runs; existing models are not moved.
   Speech to text, then fill in the server address (ending in `/v1`), its key
   and the model. The address has to be `https://`; a plain `http://` address
   on the local network is refused, since the key and the audio would cross it
-  unencrypted (only `http://127.0.0.1` and `localhost` are allowed).
+  unencrypted (only `http://127.0.0.1`, `[::1]` and `localhost` are allowed).
+  Through a Cloudflare Tunnel a long recording goes in three-minute pieces,
+  since Cloudflare stops waiting for an answer after 100 seconds.
 - **Asking about the selected text** is Windows-only. Switch it on and pick a
   key under Settings → Agent → Selected text, select some text anywhere, press
   the key and say what to do with it. The selection is read by pressing

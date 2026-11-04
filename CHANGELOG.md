@@ -7,6 +7,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.8.0] — 2026-11-04
+
 ### Added
 - Asking about the selected text, on Windows: select something, press a
   shortcut of its own and say what to do with it ("translate this", "say it
@@ -20,7 +22,23 @@ follows [Semantic Versioning](https://semver.org/).
   `/audio/transcriptions` (faster-whisper/Speaches, whisper.cpp, LiteLLM), a
   key if it wants one, and the model it serves. Dictation, audio files and
   meeting transcripts all run on it, timestamps included. The address has to
-  be https unless the server is on this machine.
+  be https unless the server is on this machine. Behind a Cloudflare Tunnel,
+  a slow model (large-v3) gets its audio in three-minute pieces, since
+  Cloudflare stops waiting for an answer after 100 seconds.
+
+### Fixed
+- Asking about the selection: the key presses nothing while Shift or Alt is
+  still held, or while the last dictation is still being handed over; it is
+  not taken from other programs while the feature is off; a clipboard that
+  could not be put back is said, on the strip and in the answer window; a
+  copy written meanwhile by another program is left where it is; Apply says
+  why it pasted nothing in its own words.
+- `dikte assist` with nothing running says so rather than exiting quietly.
+- Custom server: a server with no model list (whisper.cpp) is not called
+  broken, an address with a user name, a password or a query is refused
+  without being quoted, `dikte doctor` no longer ticks a key that is not
+  there, `dikte test-key all` skips a custom server nobody set up, and a
+  Cloudflare time-out (524) is tried again.
 
 ## [1.7.0] — 2026-10-26
 

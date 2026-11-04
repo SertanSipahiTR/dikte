@@ -1978,6 +1978,26 @@ class CustomServer(DikteTest):
                               str(caught.exception))
                 self.assertEqual(calls, [])
 
+    def test_an_address_with_more_than_a_server_in_it_is_refused(self):
+        """No host to reach, a query or a fragment the paths would land
+        after, or a user name and password in place of the key - the last
+        one never quoted back."""
+        for base in ("https://:8000/v1", "https://stt.example/v1?x=1",
+                     "https://stt.example/v1#top",
+                     "https://user:s3cret@stt.example/v1"):
+            with self.subTest(base=base), fake_urlopen({"text": "hi"}) as calls:
+                with self.assertRaises(api.ApiError) as caught:
+                    api.transcribe(CUSTOM._replace(base_url=base), self.wav)
+                self.assertIn("plain server address", str(caught.exception))
+                self.assertNotIn("s3cret", str(caught.exception))
+                self.assertEqual(calls, [])
+
+    def test_a_port_and_a_path_are_what_an_address_is_made_of(self):
+        for base in ("http://127.0.0.1:8000/v1", "http://[::1]:8000/v1",
+                     "https://stt.example/v1"):
+            with self.subTest(base=base):
+                self.assertEqual(api.custom_base(base, "Custom server"), base)
+
     def test_a_plaintext_address_on_the_network_is_refused(self):
         """The key and the audio would cross the network unencrypted."""
         target = CUSTOM._replace(base_url="http://192.168.1.20:8000/v1")
@@ -2047,6 +2067,40 @@ class CustomServer(DikteTest):
         self.assertEqual(calls[0].full_url, "https://stt.example/v1/models")
         self.assertIsNone(calls[0].get_header("Authorization"))
 
+    def test_a_server_that_says_what_each_model_does_offers_its_speech_ones(self):
+        """Speaches marks every model with its task, its voices among them."""
+        listed = {"data": [
+            {"id": "Systran/faster-whisper-large-v3",
+             "task": "automatic-speech-recognition"},
+            {"id": "speaches-ai/Kokoro-82M-v1.0-ONNX", "task": "text-to-speech"}]}
+        with fake_urlopen(listed):
+            models = api.models_for("custom", "", "https://stt.example/v1",
+                                    "Custom server", transcription=True)
+        self.assertEqual(models, ["Systran/faster-whisper-large-v3"])
+
+    def test_a_server_that_does_not_say_offers_everything_it_lists(self):
+        """Its models are the ones somebody put there: Whisper in capitals,
+        or a model with no Whisper in its name at all, is still one of them."""
+        listed = {"data": [{"id": "whisper-1"}, {"id": "Whisper-Large-TR"},
+                           {"id": "parakeet-tdt-0.6b"}, {"id": "gpt-4o"}]}
+        with fake_urlopen(listed):
+            models = api.models_for("custom", "", "https://stt.example/v1",
+                                    "Custom server", transcription=True)
+        # The ones named for speech first, where they are found at a glance.
+        self.assertEqual(models, ["Whisper-Large-TR", "whisper-1",
+                                  "gpt-4o", "parakeet-tdt-0.6b"])
+
+    def test_a_server_with_no_model_list_offers_none_rather_than_failing(self):
+        """whisper.cpp's server transcribes and lists nothing: /models is a
+        404 there, which says nothing against the server or its key."""
+        with fake_urlopen(http_error(404, "Not Found")):
+            self.assertEqual(api.models_for("custom", "", "http://127.0.0.1:8080/v1",
+                                            "Custom server", transcription=True), [])
+        with fake_urlopen(http_error(404, "Not Found")):
+            line = api.key_status("custom", "", "http://127.0.0.1:8080/v1",
+                                  "Custom server")
+        self.assertIn("does not list its models", line)
+
     def test_the_key_check_counts_what_it_serves(self):
         listed = {"data": [{"id": "a-whisper"}, {"id": "b-whisper"}]}
         with fake_urlopen(listed) as calls:
@@ -2075,7 +2129,9 @@ class Retryable(unittest.TestCase):
     """Which failures a second try can fix, and which will fail the same way."""
 
     def test_a_gateway_that_gave_up_waiting(self):
-        for status in (408, 429, 500, 502, 503, 504):
+        # 524 is Cloudflare's: it stopped waiting, often for a model that
+        # was still loading, which a second try finds loaded.
+        for status in (408, 429, 500, 502, 503, 504, 524):
             with self.subTest(status=status):
                 self.assertTrue(api.ApiError("x", status).retryable)
 

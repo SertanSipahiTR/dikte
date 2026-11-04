@@ -34,7 +34,7 @@ HF_FILES = "https://huggingface.co"
 # else that talks to a website (ggml imports it, api imports ggml), so anybody
 # who wants to say which Dikte this is - a flag, a user agent - can do so
 # without a cycle.
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 USER_AGENT = f"dikte/{VERSION}"
 
 CACHE_DIR = paths.CACHE_DIR
@@ -54,8 +54,13 @@ def plaintext_off_machine(url):
     text = str(url).strip().lower()
     if not text.startswith(("http://", "ws://")):
         return False
-    host = (urllib.parse.urlsplit(text).hostname or "").strip("[]").lower()
-    return host not in ("127.0.0.1", "localhost", "::1")
+    return not on_this_machine(text)
+
+
+def on_this_machine(url):
+    """Whether a URL names this machine: the loopback, by number or name."""
+    host = (urllib.parse.urlsplit(str(url).strip().lower()).hostname or "")
+    return host.strip("[]") in ("127.0.0.1", "localhost", "::1")
 
 
 class PolicedRedirects(urllib.request.HTTPRedirectHandler):
