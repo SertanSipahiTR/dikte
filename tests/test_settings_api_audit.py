@@ -45,21 +45,21 @@ class MeetingProvider(DikteTest):
     def test_they_go_where_dictation_goes_until_told_otherwise(self):
         tab = self.tab(transcribe_provider="custom")
         self.assertEqual(tab.meeting_provider.currentData(), "")
-        self.assertTrue(tab.meeting_model.isHidden())
+        self.assertTrue(tab.meeting_transcribe_model.isHidden())
         self.assertEqual(tab.entered()["meeting_transcribe_provider"], "")
 
     def test_a_provider_of_their_own_shows_its_own_model(self):
         tab = self.tab(transcribe_provider="custom", custom_transcribe_model="turbo",
                        meeting_transcribe_provider="elevenlabs")
         self.assertEqual(tab.meeting_provider.currentData(), "elevenlabs")
-        self.assertFalse(tab.meeting_model.isHidden())
-        self.assertEqual(tab.meeting_model.currentText(), "scribe_v2")
+        self.assertFalse(tab.meeting_transcribe_model.isHidden())
+        self.assertEqual(tab.meeting_transcribe_model.currentText(), "scribe_v2")
         self.assertEqual(tab.transcribe_model.currentText(), "turbo")
 
     def test_the_meeting_model_is_saved_as_that_provider_s_model(self):
         tab = self.tab(transcribe_provider="custom", custom_transcribe_model="turbo")
         select_data(tab.meeting_provider, "elevenlabs")
-        tab.meeting_model.setCurrentText("scribe_v1")
+        tab.meeting_transcribe_model.setCurrentText("scribe_v1")
         entered = tab.entered()
         self.assertEqual(entered["meeting_transcribe_provider"], "elevenlabs")
         self.assertEqual(entered["elevenlabs_transcribe_model"], "scribe_v1")
@@ -68,15 +68,15 @@ class MeetingProvider(DikteTest):
     def test_the_same_provider_as_dictation_has_one_model_box(self):
         tab = self.tab(transcribe_provider="custom",
                        meeting_transcribe_provider="custom")
-        self.assertTrue(tab.meeting_model.isHidden())
+        self.assertTrue(tab.meeting_transcribe_model.isHidden())
 
     def test_dictation_moved_onto_the_meeting_provider_keeps_the_model_typed(self):
         tab = self.tab(transcribe_provider="custom",
                        meeting_transcribe_provider="elevenlabs")
-        tab.meeting_model.setCurrentText("scribe_v1")
+        tab.meeting_transcribe_model.setCurrentText("scribe_v1")
         select_data(tab.transcribe_provider, "elevenlabs")
         self.assertEqual(tab.transcribe_model.currentText(), "scribe_v1")
-        self.assertTrue(tab.meeting_model.isHidden())
+        self.assertTrue(tab.meeting_transcribe_model.isHidden())
         self.assertEqual(tab.entered()["elevenlabs_transcribe_model"], "scribe_v1")
 
     def test_dictation_moved_off_it_hands_the_model_box_back(self):
@@ -84,8 +84,8 @@ class MeetingProvider(DikteTest):
                        meeting_transcribe_provider="elevenlabs")
         tab.transcribe_model.setCurrentText("scribe_v1")
         select_data(tab.transcribe_provider, "custom")
-        self.assertFalse(tab.meeting_model.isHidden())
-        self.assertEqual(tab.meeting_model.currentText(), "scribe_v1")
+        self.assertFalse(tab.meeting_transcribe_model.isHidden())
+        self.assertEqual(tab.meeting_transcribe_model.currentText(), "scribe_v1")
 
     def test_the_key_row_of_the_meeting_provider_is_shown(self):
         tab = self.tab(transcribe_provider="custom", cleanup_provider="openrouter",
@@ -103,12 +103,31 @@ class MeetingProvider(DikteTest):
         tab = self.tab(transcribe_provider="openai",
                        meeting_transcribe_provider="local")
         self.assertFalse(tab.local_whisper.isHidden())
-        self.assertTrue(tab.meeting_model.isHidden())
+        self.assertTrue(tab.meeting_transcribe_model.isHidden())
 
     def test_openrouter_meetings_show_its_audio_file_model(self):
         tab = self.tab(transcribe_provider="groq",
                        meeting_transcribe_provider="openrouter")
         self.assertFalse(tab.openrouter_file_model.isHidden())
+
+    def test_the_audio_file_model_shows_only_where_meetings_use_openrouter(self):
+        """It is the model meetings and files are heard by there; dictation
+        on OpenRouter with meetings elsewhere never reads it."""
+        tab = self.tab(transcribe_provider="openrouter",
+                       meeting_transcribe_provider="groq")
+        self.assertTrue(tab.openrouter_file_model.isHidden())
+        select_data(tab.meeting_provider, "")
+        self.assertFalse(tab.openrouter_file_model.isHidden())
+
+    def test_preloading_is_offered_only_to_dictation_on_this_machine(self):
+        """Nothing loads the model at start for meetings: they wait for it
+        anyway, at the end of the meeting."""
+        tab = self.tab(transcribe_provider="groq", meeting_transcribe_provider="local")
+        tab.show_local_options.setChecked(True)
+        self.assertFalse(tab.local_gpu.isHidden())
+        self.assertTrue(tab.local_preload.isHidden())
+        select_data(tab.transcribe_provider, "local")
+        self.assertFalse(tab.local_preload.isHidden())
 
     def test_every_provider_can_be_picked(self):
         tab = self.tab(transcribe_provider="custom")

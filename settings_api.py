@@ -187,11 +187,11 @@ class ApiTab(Tab):
             "can go to a more accurate service while dictation stays on a "
             "quick one."))
         stt_form.addRow(t("Meetings and files"), self.meeting_provider)
-        self.meeting_model = QComboBox()
-        self.meeting_model.setEditable(True)
-        self.meeting_model.setToolTip(t(
+        self.meeting_transcribe_model = QComboBox()
+        self.meeting_transcribe_model.setEditable(True)
+        self.meeting_transcribe_model.setToolTip(t(
             "The model meetings and files are heard by on that provider."))
-        stt_form.addRow(t("Meeting model"), self.meeting_model)
+        stt_form.addRow(t("Meeting model"), self.meeting_transcribe_model)
 
         self.openrouter_file_model = QLineEdit()
         self.openrouter_file_model.setPlaceholderText(t("Default audio file model"))
@@ -230,7 +230,7 @@ class ApiTab(Tab):
         self.local_threads.setRange(0, 64)
         self.local_threads.setSpecialValueText(t("Automatic"))
         self.local_options = QWidget()
-        options_form = QFormLayout(self.local_options)
+        options_form = self.local_options_form = QFormLayout(self.local_options)
         options_form.setContentsMargins(0, 0, 0, 0)
         options_form.addRow("", self.local_gpu)
         options_form.addRow("", self.local_preload)
@@ -672,6 +672,10 @@ class ApiTab(Tab):
         advanced = self.show_local_options.isChecked()
         self.stt_form.setRowVisible(
             self.local_options, advanced and "local" in self._heard_by())
+        # Only dictation waits on a model at the press of a key; a meeting
+        # is heard at its end, and nothing loads one for it at start.
+        self.local_options_form.setRowVisible(
+            self.local_preload, self.transcribe_provider.currentData() == "local")
         self.cleanup_form.setRowVisible(
             self.local_llm_options,
             advanced and self.cleanup_provider.currentData() == "local")
@@ -683,7 +687,7 @@ class ApiTab(Tab):
         if self._shown_provider in TRANSCRIBE_MODELS:
             self._models[self._shown_provider] = self.transcribe_model.currentText().strip()
         if self._shown_meeting in TRANSCRIBE_MODELS:
-            self._models[self._shown_meeting] = self.meeting_model.currentText().strip()
+            self._models[self._shown_meeting] = self.meeting_transcribe_model.currentText().strip()
 
     def _heard_by(self):
         """Every provider speech is sent to: dictation's, and the meetings'."""
@@ -715,18 +719,19 @@ class ApiTab(Tab):
     def _show_shared_rows(self):
         """The rows either provider may need, and the meeting model box."""
         heard_by = self._heard_by()
-        self.stt_form.setRowVisible(self.openrouter_file_model, "openrouter" in heard_by)
+        dictation = self.transcribe_provider.currentData() or "local"
+        meetings = self.meeting_provider.currentData() or dictation
+        self.stt_form.setRowVisible(self.openrouter_file_model, meetings == "openrouter")
         self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by)
         self.stt_form.setRowVisible(self.local_whisper, "local" in heard_by)
         meeting = self.meeting_provider.currentData() or ""
-        own = (meeting in TRANSCRIBE_MODELS
-               and meeting != (self.transcribe_provider.currentData() or "local"))
-        self.stt_form.setRowVisible(self.meeting_model, own)
+        own = meeting in TRANSCRIBE_MODELS and meeting != dictation
+        self.stt_form.setRowVisible(self.meeting_transcribe_model, own)
         self._shown_meeting = meeting if own else ""
         if own:
-            self.meeting_model.clear()
-            self.meeting_model.addItems(TRANSCRIBE_MODELS[meeting])
-            self.meeting_model.setCurrentText(self._models[meeting])
+            self.meeting_transcribe_model.clear()
+            self.meeting_transcribe_model.addItems(TRANSCRIBE_MODELS[meeting])
+            self.meeting_transcribe_model.setCurrentText(self._models[meeting])
         self._update_key_visibility()
         self._update_local_options()
 

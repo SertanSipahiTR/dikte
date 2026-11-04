@@ -75,6 +75,25 @@ def built(conf, **real):
     return dikte.Dikte(app, conf, fake_parts(**real))
 
 
+class FirstWindow(DikteTest):
+    """What a start that is not a second instance opens first."""
+
+    def test_a_meeting_asked_for_needs_only_meetings_ready(self):
+        conf = self.config(transcribe_provider="local",
+                           meeting_transcribe_provider="elevenlabs",
+                           elevenlabs_api_key="sk_e")
+        self.assertFalse(conf.transcribe_ready())
+        self.assertTrue(dikte.ready_for(conf, "meeting"))
+        self.assertFalse(dikte.ready_for(conf, "toggle"))
+
+    def test_dictation_asked_for_needs_dictation_ready(self):
+        conf = self.config(transcribe_provider="groq", groq_api_key="gsk",
+                           meeting_transcribe_provider="elevenlabs")
+        self.assertTrue(dikte.ready_for(conf, "toggle"))
+        self.assertTrue(dikte.ready_for(conf, ""))
+        self.assertFalse(dikte.ready_for(conf, "meeting"))
+
+
 class ShutdownSignals(unittest.TestCase):
     """Which signals get a handler, so that shutdown() runs before the process
     goes and a whisper.cpp server is not left holding its model."""

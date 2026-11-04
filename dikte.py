@@ -2391,6 +2391,12 @@ def log_when_windowed():
         sys.stdout = handle
 
 
+def ready_for(conf, command):
+    """Whether what the start was asked for could run: a meeting on the
+    provider meetings go to, anything else on dictation's."""
+    return conf.meeting_ready() if command == "meeting" else conf.transcribe_ready()
+
+
 def main():
     log_when_windowed()
     # A build carries its own ffmpeg: in front of PATH before anything looks
@@ -2613,7 +2619,7 @@ def run_app(args):
     # A transcription provider that cannot run yet - a missing API key, a
     # model nobody has downloaded - means nothing can work, so the settings
     # window is the only useful thing to open.
-    if command == "settings" or not dikte.conf.transcribe_ready():
+    if command == "settings" or not ready_for(dikte.conf, command):
         dikte.open_settings()
     elif command == "toggle":
         QTimer.singleShot(0, dikte.toggle)
