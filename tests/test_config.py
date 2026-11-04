@@ -550,6 +550,25 @@ class TranscribeTarget(DikteTest):
         self.assertEqual(target.base_url, api.GROQ_URL)
         self.assertEqual(target.model, "whisper-large-v3")
 
+    def test_the_custom_server_when_it_is_picked(self):
+        conf = self.config(transcribe_provider="custom",
+                           custom_base_url="https://stt.example/v1",
+                           custom_api_key="k", custom_transcribe_model="m")
+        target = conf.transcribe_target()
+        self.assertEqual(target.provider, "custom")
+        self.assertEqual(target.service, "Custom server")
+        self.assertEqual(target.api_key, "k")
+        self.assertEqual(target.base_url, "https://stt.example/v1")
+        self.assertEqual(target.model, "m")
+
+    def test_the_custom_server_is_named_in_the_language_shown(self):
+        """Its name is a phrase rather than a brand, so it is translated."""
+        self.addCleanup(i18n.set_language, i18n.language())
+        conf = self.config(transcribe_provider="custom",
+                           custom_base_url="https://stt.example/v1")
+        i18n.set_language("tr")
+        self.assertEqual(conf.transcribe_target().service, "Özel sunucu")
+
     def test_google_when_it_is_picked(self):
         conf = self.config(transcribe_provider="google",
                            google_api_key="AIza-test",
@@ -1430,6 +1449,28 @@ class ReadyToRun(DikteTest):
     def test_a_hosted_provider_is_ready_when_it_has_a_key(self):
         conf = self.config(transcribe_provider="openai", openai_api_key="sk-test")
         self.assertTrue(conf.transcribe_ready())
+
+    def test_the_custom_server_is_ready_with_an_address_and_no_key(self):
+        """A server of one's own may take no key at all; what it cannot do
+        without is the address."""
+        self.assertTrue(self.config(transcribe_provider="custom",
+                                    custom_base_url="https://stt.example/v1")
+                        .transcribe_ready())
+        self.assertFalse(self.config(transcribe_provider="custom",
+                                     custom_base_url="  ").transcribe_ready())
+
+    def test_the_custom_server_is_not_ready_at_an_address_it_would_refuse(self):
+        """Every request to it would be turned down, so "ready" would only
+        let a whole meeting be recorded first."""
+        for base in ("http://192.168.1.20:8000/v1", "ftp://stt.example/v1",
+                     "stt.example/v1"):
+            with self.subTest(base=base):
+                self.assertFalse(self.config(transcribe_provider="custom",
+                                             custom_base_url=base)
+                                 .transcribe_ready())
+        self.assertTrue(self.config(transcribe_provider="custom",
+                                    custom_base_url="http://127.0.0.1:8000/v1")
+                        .transcribe_ready())
 
     def test_how_long_a_model_may_sit_unused(self):
         """Ten minutes by default; off means kept; a window is a minute at

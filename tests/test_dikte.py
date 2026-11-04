@@ -782,6 +782,16 @@ class TeamsMeetings(DikteTest):
         app.teams_card.ask.assert_called_once_with("call", "Ayşe")
         app.teams.answer.assert_not_called()
 
+    def test_a_custom_server_it_would_refuse_is_said_before_the_meeting(self):
+        """A LAN address over plain http is turned down on the first
+        request; said now, rather than after the hour has been sat through,
+        and in words about the address rather than about a key."""
+        app = self.instance(transcribe_provider="custom",
+                            custom_base_url="http://192.168.1.20:8000/v1")
+        message = app._meeting_readiness()
+        self.assertIn("address", message)
+        self.assertNotIn("API key", message)
+
     def test_in_ask_a_meeting_that_could_not_be_written_up_is_said_once_a_session(self):
         """"Ask" is the default, so it reaches users who never set a
         meeting up: the first question of the session says why in the tray,

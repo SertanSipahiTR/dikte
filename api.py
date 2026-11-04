@@ -648,6 +648,47 @@ def _hosted_transcribe(target, audio_path, language, prompt, response_format,
         raise explain(exc, target.service) from None
 
 
+def custom_base(base_url, service):
+    """A custom server's address, trimmed, refused unless it is HTTP(S).
+
+    It is typed in by hand, so an empty one is a setting not filled in yet,
+    and urllib would otherwise open a file:// or ftp:// address just as
+    readily. Plaintext to another machine is refused further on, by the
+    policy every request passes.
+    """
+    base = (base_url or "").strip()
+    if not base:
+        raise ApiError(t("{service} address is empty. Add it in Settings.",
+                         service=service))
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ApiError(t("{service} address must start with http:// or https://.",
+                         service=service))
+    return base
+
+
+def _custom_transcribe(target, audio_path, language, prompt, response_format,
+                       granularity, timeout, aborter):
+    """The multipart request to a server of one's own.
+
+    Its model has no default to fall back on, and the servers seen so far
+    answer a missing one with a 422 only once the whole recording is up, so
+    an empty one is said before anything is sent. The server is one's own
+    too, so a run that can be stopped - a file, a meeting - waits as long as
+    one on this machine. A dictation cannot be cut off, and those queued
+    behind it wait with it, so it keeps the timeout it was given.
+    """
+    target = target._replace(base_url=custom_base(target.base_url, target.service),
+                             model=target.model.strip())
+    if not target.model:
+        raise ApiError(t("{service} model is empty. Pick one in Settings.",
+                         service=target.service))
+    if aborter is not None:
+        timeout = max(timeout, LOCAL_TIMEOUT)
+    return _hosted_transcribe(target, audio_path, language, prompt,
+                              response_format, granularity, timeout, aborter)
+
+
 def _local_transcribe(target, audio_path, language, prompt, response_format,
                       granularity, timeout, aborter):
     """The same request to the whisper.cpp server on this machine, which
@@ -1466,6 +1507,23 @@ def _openai_key_status(api_key, base_url, service):
     return t("connection works, {count} models visible", count=count)
 
 
+def custom_models(api_key, base_url, service):
+    """What a server of one's own lists, the key sent only when there is one."""
+    base = custom_base(base_url, service).rstrip("/")
+    try:
+        data = _get_json(f"{base}/models", _headers("custom", api_key))
+    except ApiError as exc:
+        raise explain(exc, service) from None
+    ids = [m["id"] for m in _model_catalog(data) if m.get("id")]
+    audio = [i for i in ids if "transcribe" in i or "whisper" in i]
+    return sorted(audio or ids)
+
+
+def _custom_key_status(api_key, base_url, service):
+    count = len(custom_models(api_key, base_url, service))
+    return t("connection works, {count} models visible", count=count)
+
+
 # --- the providers, one row each ---------------------------------------------
 #
 # Everything speech to text branches on per provider, in one place. What used
@@ -1557,4 +1615,15 @@ SPEECH = {
         # window offer the hosted providers alone. Asked anyway, it answers
         # as it always did, with the OpenAI-shaped reader's connection error.
         models=_openai_models, status=_openai_key_status),
+    "custom": Speech(
+        # Whatever answers OpenAI's audio endpoint at an address typed in by
+        # hand. A key it may do without, and the times come from the model
+        # chosen: there is no telling what else it serves.
+        needs_key=False, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        timestamp_model=_as_is,
+        key_header="", extra_headers={},
+        request=_custom_transcribe, text=_as_is, segments=_as_is,
+        models=lambda api_key, base_url, service, transcription:
+            custom_models(api_key, base_url, service),
+        status=_custom_key_status),
 }

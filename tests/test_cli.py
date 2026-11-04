@@ -527,6 +527,12 @@ class EveryProviderIsAsked(DikteTest):
                 pass
         return [(call.full_url, dict(call.headers)) for call in calls]
 
+    @staticmethod
+    def reachable(who):
+        """A key, and an address for the one provider that ships without."""
+        return {who.key: "a-key",
+                who.url: cfg.DEFAULTS[who.url] or "https://stt.example/v1"}
+
     def test_each_provider_answers_with_models_of_its_own(self):
         """What matters is that the command line understands the provider,
         not that it goes to the network for it: one of them publishes two
@@ -534,7 +540,7 @@ class EveryProviderIsAsked(DikteTest):
         Where a request is made, it has to be one that provider answers."""
         for provider, who in cfg.TRANSCRIBERS.items():
             with self.subTest(provider=provider):
-                self.write_config({who.key: "a-key"})
+                self.write_config(self.reachable(who))
                 # One reply carrying every shape asked for, so the loop can
                 # stay one loop: OpenAI's data list and Google's models list
                 # are different words for the same question.
@@ -553,7 +559,7 @@ class EveryProviderIsAsked(DikteTest):
                     continue
                 url = calls[0].full_url
                 headers = {n.lower() for n in calls[0].headers}
-                expected = cfg.DEFAULTS[who.url].rstrip("/")
+                expected = self.reachable(who)[who.url].rstrip("/")
                 self.assertTrue(url.startswith(expected),
                                 f"{provider} was sent to {url}")
                 # Reaching the right host is not the same as speaking to it.
@@ -565,12 +571,12 @@ class EveryProviderIsAsked(DikteTest):
     def test_a_key_is_tested_against_the_service_that_holds_it(self):
         for provider, who in cfg.TRANSCRIBERS.items():
             with self.subTest(provider=provider):
-                self.write_config({who.key: "a-key"})
+                self.write_config(self.reachable(who))
                 asked = self.asked(lambda: cli.cmd_test_key(
                     Options(json=True, which=provider)))
                 self.assertTrue(asked, f"{provider} was never checked")
                 url, _headers = asked[0]
-                expected = cfg.DEFAULTS[who.url].rstrip("/")
+                expected = self.reachable(who)[who.url].rstrip("/")
                 self.assertTrue(url.startswith(expected),
                                 f"{provider} was checked at {url}")
 
