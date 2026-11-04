@@ -7,6 +7,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-11-05
+
 ### Added
 - Meetings and audio files on a provider of their own: Settings → API and
   models → Speech to text → "Meetings and files". Dictation can stay on a
@@ -21,9 +23,9 @@ follows [Semantic Versioning](https://semver.org/).
   of a long recording meets the next. When the two pieces put the same pause
   a few tenths of a second apart, the sentence before it was dropped: on an
   18-minute test, two of five seams lost one, and a server answering in
-  30-second blocks lost up to 25 seconds a seam. A seam now costs at most a
-  few words said twice. A piece a server answers without times is kept
-  rather than dropped.
+  30-second blocks lost up to 25 seconds a seam. Where the two pieces
+  disagree, a seam now repeats words rather than dropping them. A piece a
+  server answers without times is kept rather than dropped.
 
 ### Changed
 - Custom server: a long recording goes to a server that is not on this
