@@ -85,8 +85,14 @@ can be selected for downloads and new runs; existing models are not moved.
   and the model. The address has to be `https://`; a plain `http://` address
   on the local network is refused, since the key and the audio would cross it
   unencrypted (only `http://127.0.0.1`, `[::1]` and `localhost` are allowed).
-  Through a Cloudflare Tunnel a long recording goes in three-minute pieces,
-  since Cloudflare stops waiting for an answer after 100 seconds.
+  A server that is not on this machine gets a long recording in
+  four-minute pieces, whatever the model: through a Cloudflare Tunnel,
+  Cloudflare stops waiting for an answer after 100 seconds.
+- **Meetings and files elsewhere**: "Meetings and files" under Settings →
+  Speech to text sends meetings and audio files to another provider than
+  dictation, for example dictation on your own server and meetings on
+  ElevenLabs. Its key goes in the keys list as usual; the model box under it
+  is that provider's own model.
 - **Asking about the selected text** is Windows-only. Switch it on and pick a
   key under Settings → Agent → Selected text, select some text anywhere, press
   the key and say what to do with it. The selection is read by pressing

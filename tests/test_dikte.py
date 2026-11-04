@@ -75,6 +75,25 @@ def built(conf, **real):
     return dikte.Dikte(app, conf, fake_parts(**real))
 
 
+class FirstWindow(DikteTest):
+    """What a start that is not a second instance opens first."""
+
+    def test_a_meeting_asked_for_needs_only_meetings_ready(self):
+        conf = self.config(transcribe_provider="local",
+                           meeting_transcribe_provider="elevenlabs",
+                           elevenlabs_api_key="sk_e")
+        self.assertFalse(conf.transcribe_ready())
+        self.assertTrue(dikte.ready_for(conf, "meeting"))
+        self.assertFalse(dikte.ready_for(conf, "toggle"))
+
+    def test_dictation_asked_for_needs_dictation_ready(self):
+        conf = self.config(transcribe_provider="groq", groq_api_key="gsk",
+                           meeting_transcribe_provider="elevenlabs")
+        self.assertTrue(dikte.ready_for(conf, "toggle"))
+        self.assertTrue(dikte.ready_for(conf, ""))
+        self.assertFalse(dikte.ready_for(conf, "meeting"))
+
+
 class ShutdownSignals(unittest.TestCase):
     """Which signals get a handler, so that shutdown() runs before the process
     goes and a whisper.cpp server is not left holding its model."""
@@ -791,6 +810,18 @@ class TeamsMeetings(DikteTest):
         message = app._meeting_readiness()
         self.assertIn("address", message)
         self.assertNotIn("API key", message)
+
+    def test_the_provider_meetings_go_to_is_the_one_asked_before_one(self):
+        app = self.instance(meeting_transcribe_provider="custom",
+                            custom_base_url="http://192.168.1.20:8000/v1")
+        self.assertTrue(app.conf.transcribe_ready())
+        self.assertIn("address", app._meeting_readiness())
+
+    def test_a_meeting_may_start_on_its_own_provider_while_dictation_cannot(self):
+        app = self.instance(groq_api_key="", meeting_transcribe_provider="custom",
+                            custom_base_url="https://stt.example/v1")
+        self.assertFalse(app.conf.transcribe_ready())
+        self.assertIsNone(app._meeting_readiness())
 
     def test_in_ask_a_meeting_that_could_not_be_written_up_is_said_once_a_session(self):
         """"Ask" is the default, so it reaches users who never set a
@@ -2068,18 +2099,21 @@ class SpeculativeWarmup(DikteTest):
                           mock.patch.object(dikte.Dikte, "_report"),
                           mock.patch.object(app.conf, "transcribe_ready",
                                             return_value=True),
+                          mock.patch.object(app.conf, "meeting_ready",
+                                            return_value=True),
                           threads_that_run_inline()):
                 stack.enter_context(patch)
             getattr(app, method)()
 
     def instance(self, transcribe_provider="local",
                  cleanup_provider="openrouter", cleanup_enabled=True,
-                 recorder_active=True):
+                 recorder_active=True, meeting_transcribe_provider=""):
         # Built before the servers are faked: the config hands the real
         # ones their settings on the way in, as it does in run_app.
         app = built(self.config(transcribe_provider=transcribe_provider,
                                 cleanup_provider=cleanup_provider,
-                                cleanup_enabled=cleanup_enabled))
+                                cleanup_enabled=cleanup_enabled,
+                                meeting_transcribe_provider=meeting_transcribe_provider))
         app.recorder.active = recorder_active
         app.recorder.start.return_value = recorder_active
         app.meeting_recorder.active = True
@@ -2121,6 +2155,34 @@ class SpeculativeWarmup(DikteTest):
         self.begin("start_meeting", app, whisper, llm)
         self.assertEqual(whisper.served, 1)
         self.assertEqual(llm.served, 1)
+
+    def test_a_meeting_warms_the_provider_meetings_go_to(self):
+        app = self.instance(cleanup_provider="local", transcribe_provider="groq",
+                            meeting_transcribe_provider="local")
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start_meeting", app, whisper, llm)
+        self.assertEqual(whisper.served, 1)
+
+    def test_a_meeting_elsewhere_does_not_warm_the_dictation_model(self):
+        app = self.instance(cleanup_provider="local", transcribe_provider="local",
+                            meeting_transcribe_provider="groq")
+        whisper, llm = self.Server(), self.Server()
+        self.begin("start_meeting", app, whisper, llm)
+        self.assertEqual(whisper.served, 0)
+
+    def test_the_local_server_is_kept_while_meetings_run_on_it(self):
+        app = self.instance(transcribe_provider="groq",
+                            meeting_transcribe_provider="local")
+        with mock.patch.object(dikte.ggml.whisper, "stop") as stop:
+            app._apply_local()
+        stop.assert_not_called()
+
+    def test_the_local_server_is_let_go_when_nothing_runs_on_it(self):
+        app = self.instance(transcribe_provider="groq",
+                            meeting_transcribe_provider="openrouter")
+        with mock.patch.object(dikte.ggml.whisper, "stop") as stop:
+            app._apply_local()
+        stop.assert_called_once_with(wait=False)
 
     def test_a_serve_that_fails_does_not_stop_the_recording(self):
         """The warmup is a guess about the future, so its failure is not

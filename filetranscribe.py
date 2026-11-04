@@ -36,14 +36,14 @@ from i18n import t
 UPLOAD_LIMIT = api.MULTIPART_UPLOAD_LIMIT  # what a provider takes lives in api
 MAX_CHUNK_SECONDS = 900     # keep hosted requests within a gateway's lifetime
 # A server of one's own is often reached through a tunnel, and Cloudflare's
-# gives up on an answer after 100 seconds; the slower Whisper models take
-# about a third of the audio's length. Three minutes of speech is about a
-# minute's wait, a cold model's loading included.
-CUSTOM_CHUNK_SECONDS = 180
-# Models quick enough that a long chunk is answered well inside that wait.
-QUICK_MODEL = re.compile(r"turbo|distil", re.IGNORECASE)
+# gives up on an answer after 100 seconds. Four minutes of speech is about a
+# minute's wait for large-v3 on a small GPU, a cold model's loading
+# included, and seconds for turbo; a quarter of an hour of turbo, about a
+# minute alone, is left short by a cold start or a request queued ahead.
+CUSTOM_CHUNK_SECONDS = 240
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
+SEAM_SLACK_SECONDS = 1.0     # how far apart two chunks put the start of one cue
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
 CLEANUP_CHUNK_CHARS = 12000  # keep each cleanup call comfortably small
 HOSTED_TIMEOUT = 600
@@ -147,7 +147,7 @@ class FileTranscriber(QObject):
             wav_path = _to_wav(path, workdir, self._abort)
             self._check()
 
-            target = conf.transcribe_target()
+            target = conf.meeting_target()
             speakers = speakers and bool(api.diarize_model(target))
             # The same note the meeting pipeline says over its chunks: a run
             # that takes the times is heard by another model on two of the
@@ -189,7 +189,7 @@ class FileTranscriber(QObject):
                         ], voices)
                         heard_before = heard
                         voices = max([voices] + [who + 1 for *_, who in heard])
-                        segments = stitch(segments, heard)
+                        segments = stitch(segments, heard, offset)
                     elif timestamps:
                         heard = self._attempt(lambda: api.transcribe_segments(
                             target, chunk_path, language=conf["language"],
@@ -198,7 +198,7 @@ class FileTranscriber(QObject):
                         segments = stitch(segments, [
                             (start + offset, end + offset, line)
                             for start, end, line in heard
-                        ])
+                        ], offset)
                     else:
                         pieces.append(self._attempt(lambda: api.transcribe(
                             target,
@@ -516,12 +516,11 @@ def longest_chunk(target, ceiling):
     """The most seconds of audio one request to `target` may carry, at most
     `ceiling`.
 
-    Shorter only for a slow model on a server of one's own that is not on
-    this machine, where a tunnel may stand in between: everywhere else the
-    long chunk stays, since every cut is a place a word can be lost.
+    Shorter only for a server of one's own that is not on this machine,
+    where a tunnel may stand in between, whichever its model: everywhere
+    else the long chunk stays, since every cut is a place a word can be lost.
     """
-    if (target.provider == "custom" and not hub.on_this_machine(target.base_url)
-            and not QUICK_MODEL.search(target.model or "")):
+    if target.provider == "custom" and not hub.on_this_machine(target.base_url):
         return min(ceiling, CUSTOM_CHUNK_SECONDS)
     return ceiling
 
@@ -656,23 +655,66 @@ def iter_wav_chunks(wav_path, workdir, seconds=WAV_CHUNK_SECONDS,
             position += step
 
 
-def stitch(collected, incoming):
+def stitch(collected, incoming, offset):
     """Add a chunk's segments to the ones before it, minus what was heard twice.
 
-    The chunks overlap, so the sentence the cut landed in is in both of them:
-    cut short as the last cue of the chunk before, and whole somewhere in this
-    one. This chunk's telling of it is the one that stands, and the chunk before
-    gives way from wherever that telling begins, so that nothing is said twice
-    and the cues still run forwards.
+    `incoming` is moved to the recording's time already, and `offset` is
+    where its chunk starts. The chunks overlap, so the sentence the cut
+    landed in is in both of them: cut short as the last cue of the chunk
+    before, and whole somewhere in this one. This chunk's telling stands
+    from the first of its cues that reaches past where that last cue
+    begins (the seam); its cues before that are dropped, and the cues still
+    run forwards.
+
+    A cue of the chunk before that reaches past the seam gives way only
+    where this chunk is sure to have it: it began within a second of the
+    seam, which is the same telling put a moment apart, and none of this
+    chunk's dropped cues reaches into it; or it is the cut last cue and
+    this chunk kept every cue it had from there on. Any other
+    such cue stays, cut off at the seam. Two chunks put the same pause
+    tenths of a second apart, a server that answers in thirty-second
+    blocks puts the seam in the middle of one, and one side of a meeting
+    may speak and go quiet; giving way by where a cue ends lost whole
+    sentences there. What a seam costs now is words said twice: the part
+    of a cue that stays past the seam is told again by this chunk.
     """
     if not collected:
         return list(incoming)
-    kept = [segment for segment in incoming if segment[1] > collected[-1][0]]
-    if not kept:
+    if len(incoming) == 1 and incoming[0][1] <= incoming[0][0]:
+        # Text without times, which api.transcribe_segments hands back as one
+        # cue of no length: nothing to line it up by, and dropping it lost the
+        # whole chunk. It goes after what came before, the times kept from
+        # running backwards.
+        after = collected[-1][1]
+        start, end, *rest = incoming[0]
+        return collected + [(max(start, after), max(end, after), *rest)]
+    *earlier, last = collected
+    first = next((index for index, segment in enumerate(incoming)
+                  if segment[1] > last[0]), None)
+    if first is None:
         return collected
+    # From the first on, whatever its neighbours: two voices at once put a
+    # short cue inside a long one, and it was in neither chunk's share.
+    kept = incoming[first:]
     seam = kept[0][0]
-    head = [segment for segment in collected if segment[1] <= seam]
-    return (head or collected[:-1]) + kept
+    # How far this chunk's dropped cues reach: a cue of the chunk before
+    # that they reach into may have its only kept telling there.
+    told = max((segment[1] for segment in incoming[:first]), default=None)
+
+    def stays(start, end, cut):
+        if end <= seam or start < offset:
+            return True
+        if start >= seam - SEAM_SLACK_SECONDS:
+            return told is not None and told > start
+        # Begun well ahead of the seam. Of the cut cue, this chunk's telling
+        # is whole only when it dropped none of its own cues for it.
+        return not cut or first > 0
+
+    head = [(start, min(end, seam), *rest) for start, end, *rest in earlier
+            if stays(start, end, cut=False)]
+    if stays(last[0], last[1], cut=True):
+        head.append((last[0], min(last[1], seam), *last[2:]))
+    return head + kept
 
 
 def split_text(text, timestamps):

@@ -453,6 +453,10 @@ DEFAULTS = {
     "google_api_key": "",
     "google_base_url": api.GOOGLE_URL,
     "transcribe_provider": "local",  # "local", or a key of TRANSCRIBERS
+    # Meetings and audio files: "" goes where dictation goes, or "local" or a
+    # key of TRANSCRIBERS of their own. Each provider keeps its one model
+    # setting, which is the model they are heard by there.
+    "meeting_transcribe_provider": "",
     "transcribe_model": "gpt-4o-transcribe",           # used when provider is openai
     "groq_transcribe_model": "whisper-large-v3-turbo",
     "openrouter_transcribe_model": "openai/gpt-4o-transcribe",
@@ -745,6 +749,10 @@ class Config:
         # licence to record without asking.
         if self.data["teams_meetings"] not in TEAMS_MODES:
             self.data["teams_meetings"] = "ask"
+        # A provider a fork or a later version wrote is not sent the
+        # meetings: they go where dictation goes, and the box says so.
+        if self.data["meeting_transcribe_provider"] not in ("", "local", *TRANSCRIBERS):
+            self.data["meeting_transcribe_provider"] = ""
         for key in ("start_in_tray", "audio_cues", "file_speakers"):
             if not isinstance(self.data[key], bool):
                 self.data[key] = DEFAULTS[key]
@@ -893,7 +901,20 @@ class Config:
         return self.api_key("zai_api_key")
 
     def transcribe_target(self):
-        """Key, endpoint and model for whichever provider does speech to text.
+        """Key, endpoint and model for whichever provider does dictation."""
+        return self._target(self["transcribe_provider"])
+
+    def meeting_provider(self):
+        """Who meetings and audio files go to: their own pick, or dictation's."""
+        name = self["meeting_transcribe_provider"]
+        return name if name == "local" or name in TRANSCRIBERS else self["transcribe_provider"]
+
+    def meeting_target(self):
+        """transcribe_target() for meetings and audio files."""
+        return self._target(self.meeting_provider())
+
+    def _target(self, name):
+        """Key, endpoint and model for one provider of speech to text.
 
         The local one is not in the table and leaves its base URL empty on
         purpose: the server picks a port when it starts, and reading a setting
@@ -901,7 +922,6 @@ class Config:
         is about to send the request, which is the moment the server is needed
         anyway.
         """
-        name = self["transcribe_provider"]
         if name == "local":
             return api.Target("local", t("Local whisper"), "", "",
                               self["local_model"], self.local_whisper_settings())
@@ -920,10 +940,17 @@ class Config:
                           if name == "openrouter" else "")
 
     def transcribe_ready(self):
-        """Whether speech to text could run right now, without opening Settings."""
-        if self["transcribe_provider"] == "local":
+        """Whether dictation could run right now, without opening Settings."""
+        return self._ready(self["transcribe_provider"])
+
+    def meeting_ready(self):
+        """transcribe_ready() for meetings and audio files."""
+        return self._ready(self.meeting_provider())
+
+    def _ready(self, name):
+        if name == "local":
             return self.local_whisper_ready()
-        if self["transcribe_provider"] == "custom":
+        if name == "custom":
             # A key it may do without; an address it cannot, nor one every
             # request would be refused at, which would only let a meeting be
             # sat through before saying so.
@@ -932,7 +959,7 @@ class Config:
             except api.ApiError:
                 return False
             return not hub.plaintext_off_machine(base)
-        return bool(self.transcribe_target().api_key)
+        return bool(self._target(name).api_key)
 
     def local_whisper_ready(self):
         return bool(ggml.program_path(ggml.WHISPER, self["local_binary"])

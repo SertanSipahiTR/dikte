@@ -1419,6 +1419,78 @@ class LocalCleanup(DikteTest):
         self.assertTrue(self.config(cleanup_provider="local").uses_local_llm())
 
 
+class MeetingTarget(DikteTest):
+    """Meetings and files may go to a provider of their own: dictation on a
+    server at home, an hour-long meeting on ElevenLabs."""
+
+    def test_the_same_as_dictation_until_one_is_picked(self):
+        self.assertEqual(cfg.DEFAULTS["meeting_transcribe_provider"], "")
+        conf = self.config(transcribe_provider="custom",
+                           custom_base_url="https://stt.example/v1",
+                           custom_transcribe_model="turbo")
+        self.assertEqual(conf.meeting_target(), conf.transcribe_target())
+
+    def test_a_provider_of_their_own_with_its_own_model(self):
+        conf = self.config(transcribe_provider="custom",
+                           custom_base_url="https://stt.example/v1",
+                           custom_transcribe_model="turbo",
+                           meeting_transcribe_provider="elevenlabs",
+                           elevenlabs_api_key="sk_e")
+        target = conf.meeting_target()
+        self.assertEqual((target.provider, target.service, target.api_key, target.model),
+                         ("elevenlabs", "ElevenLabs", "sk_e", "scribe_v2"))
+        self.assertEqual(conf.transcribe_target().model, "turbo")
+
+    def test_meetings_on_this_machine_while_dictation_is_hosted(self):
+        conf = self.config(transcribe_provider="openai", openai_api_key="sk",
+                           meeting_transcribe_provider="local",
+                           local_model="ggml-base.bin")
+        target = conf.meeting_target()
+        self.assertEqual((target.provider, target.base_url, target.model),
+                         ("local", "", "ggml-base.bin"))
+        self.assertEqual(conf.transcribe_target().provider, "openai")
+
+    def test_openrouter_meetings_keep_its_audio_file_model(self):
+        conf = self.config(meeting_transcribe_provider="openrouter",
+                           openrouter_file_model="google/chirp-3")
+        self.assertEqual(conf.meeting_target().file_model, "google/chirp-3")
+
+    def test_a_provider_this_version_has_never_heard_of_is_dictation_s(self):
+        """Not the hosted fallback dictation lands on: a meeting is not sent
+        somewhere nobody chose."""
+        conf = self.config(transcribe_provider="groq", groq_api_key="gsk",
+                           meeting_transcribe_provider="deepgram")
+        self.assertEqual(conf.meeting_target(), conf.transcribe_target())
+
+    def test_one_read_off_disk_is_shown_as_dictation_s(self):
+        self.write_config({"meeting_transcribe_provider": "deepgram"})
+        self.assertEqual(cfg.Config()["meeting_transcribe_provider"], "")
+        self.write_config({"meeting_transcribe_provider": "elevenlabs"})
+        self.assertEqual(cfg.Config()["meeting_transcribe_provider"], "elevenlabs")
+
+    def test_ready_is_asked_of_the_provider_meetings_go_to(self):
+        conf = self.config(transcribe_provider="openai", openai_api_key="sk",
+                           meeting_transcribe_provider="elevenlabs")
+        self.assertTrue(conf.transcribe_ready())
+        self.assertFalse(conf.meeting_ready())
+        conf["elevenlabs_api_key"] = "sk_e"
+        self.assertTrue(conf.meeting_ready())
+
+    def test_a_meeting_server_needs_an_address_it_would_be_let_through_at(self):
+        conf = self.config(transcribe_provider="openai", openai_api_key="sk",
+                           meeting_transcribe_provider="custom",
+                           custom_base_url="http://192.168.1.20:8000/v1")
+        self.assertFalse(conf.meeting_ready())
+        conf["custom_base_url"] = "https://stt.example/v1"
+        self.assertTrue(conf.meeting_ready())
+
+    def test_ready_follows_dictation_when_they_share_it(self):
+        conf = self.config(transcribe_provider="openai")
+        self.assertFalse(conf.meeting_ready())
+        conf["openai_api_key"] = "sk"
+        self.assertTrue(conf.meeting_ready())
+
+
 class ReadyToRun(DikteTest):
     def setUp(self):
         super().setUp()

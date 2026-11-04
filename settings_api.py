@@ -175,6 +175,24 @@ class ApiTab(Tab):
         self.transcribe_status.setWordWrap(True)
         stt_form.addRow(self.transcribe_status)
 
+        # Meetings and audio files may be heard elsewhere: dictation on a
+        # quick server, an hour of meeting on a more accurate service. Each
+        # provider keeps one model, so the box below edits that one.
+        self.meeting_provider = QComboBox()
+        self.meeting_provider.addItem(t("Same as dictation"), "")
+        for label, value in TRANSCRIBE_PROVIDERS:
+            self.meeting_provider.addItem(t(label), value)
+        self.meeting_provider.setToolTip(t(
+            "Where meetings and audio files are transcribed. A long meeting "
+            "can go to a more accurate service while dictation stays on a "
+            "quick one."))
+        stt_form.addRow(t("Meetings and files"), self.meeting_provider)
+        self.meeting_transcribe_model = QComboBox()
+        self.meeting_transcribe_model.setEditable(True)
+        self.meeting_transcribe_model.setToolTip(t(
+            "The model meetings and files are heard by on that provider."))
+        stt_form.addRow(t("Meeting model"), self.meeting_transcribe_model)
+
         self.openrouter_file_model = QLineEdit()
         self.openrouter_file_model.setPlaceholderText(t("Default audio file model"))
         self.openrouter_file_model.setToolTip(t(
@@ -212,7 +230,7 @@ class ApiTab(Tab):
         self.local_threads.setRange(0, 64)
         self.local_threads.setSpecialValueText(t("Automatic"))
         self.local_options = QWidget()
-        options_form = QFormLayout(self.local_options)
+        options_form = self.local_options_form = QFormLayout(self.local_options)
         options_form.setContentsMargins(0, 0, 0, 0)
         options_form.addRow("", self.local_gpu)
         options_form.addRow("", self.local_preload)
@@ -220,6 +238,7 @@ class ApiTab(Tab):
         stt_form.addRow(self.local_options)
 
         self.transcribe_provider.currentIndexChanged.connect(self._provider_changed)
+        self.meeting_provider.currentIndexChanged.connect(self._meeting_provider_changed)
         outer.addWidget(stt)
 
         orr = QGroupBox(t("Transcript cleanup"))
@@ -430,7 +449,9 @@ class ApiTab(Tab):
         self.custom_base_url.setText(conf["custom_base_url"])
         self.openrouter_file_model.setText(conf["openrouter_file_model"])
         self._shown_provider = ""
+        self._shown_meeting = ""
         self.elevenlabs_live.setChecked(bool(conf["elevenlabs_live"]))
+        select_data(self.meeting_provider, conf["meeting_transcribe_provider"])
         select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
         self._fetch_lists()
@@ -465,9 +486,9 @@ class ApiTab(Tab):
     def entered(self):
         entered = {}
         provider = self.transcribe_provider.currentData() or "local"
-        if provider in self._models:
-            self._models[provider] = self.transcribe_model.currentText().strip()
+        self._keep_models()
         entered["transcribe_provider"] = provider
+        entered["meeting_transcribe_provider"] = self.meeting_provider.currentData() or ""
         entered["openrouter_file_model"] = self.openrouter_file_model.text().strip()
         entered["elevenlabs_live"] = self.elevenlabs_live.isChecked()
         for name, who in cfg.TRANSCRIBERS.items():
@@ -639,6 +660,7 @@ class ApiTab(Tab):
 
     def _update_key_visibility(self):
         selected = {self.transcribe_provider.currentData(),
+                    self.meeting_provider.currentData(),
                     self.cleanup_provider.currentData()}
         for provider, holder in self._key_rows.items():
             visible = self.show_all_keys.isChecked() or provider in selected
@@ -649,35 +671,69 @@ class ApiTab(Tab):
     def _update_local_options(self):
         advanced = self.show_local_options.isChecked()
         self.stt_form.setRowVisible(
-            self.local_options,
-            advanced and self.transcribe_provider.currentData() == "local")
+            self.local_options, advanced and "local" in self._heard_by())
+        # Only dictation waits on a model at the press of a key; a meeting
+        # is heard at its end, and nothing loads one for it at start.
+        self.local_options_form.setRowVisible(
+            self.local_preload, self.transcribe_provider.currentData() == "local")
         self.cleanup_form.setRowVisible(
             self.local_llm_options,
             advanced and self.cleanup_provider.currentData() == "local")
         self.local_idle_box.setVisible(advanced)
 
+    def _keep_models(self):
+        """What each model box holds, back into its provider's model, before
+        either box is filled with another one's."""
+        if self._shown_provider in TRANSCRIBE_MODELS:
+            self._models[self._shown_provider] = self.transcribe_model.currentText().strip()
+        if self._shown_meeting in TRANSCRIBE_MODELS:
+            self._models[self._shown_meeting] = self.meeting_transcribe_model.currentText().strip()
+
+    def _heard_by(self):
+        """Every provider speech is sent to: dictation's, and the meetings'."""
+        return {self.transcribe_provider.currentData() or "local",
+                self.meeting_provider.currentData() or ""} - {""}
+
     def _provider_changed(self):
         """Swap the model box over to the newly chosen provider's own model."""
         self._cancel_operation("transcribe")
-        if self._shown_provider in TRANSCRIBE_MODELS:
-            self._models[self._shown_provider] = self.transcribe_model.currentText().strip()
+        self._keep_models()
         provider = self.transcribe_provider.currentData() or "local"
         self._shown_provider = provider
         local = provider == "local"
         self.stt_form.setRowVisible(self.transcribe_model_row, not local)
         self.stt_form.setRowVisible(self.transcribe_status, not local)
-        self.stt_form.setRowVisible(self.openrouter_file_model, provider == "openrouter")
         self.stt_form.setRowVisible(self.elevenlabs_live, provider == "elevenlabs")
-        self.stt_form.setRowVisible(self.custom_base_url, provider == "custom")
-        self.stt_form.setRowVisible(self.local_whisper, local)
-        self._update_key_visibility()
-        self._update_local_options()
+        self._show_shared_rows()
         if local:
             return
         self.transcribe_model.clear()
         self.transcribe_model.addItems(TRANSCRIBE_MODELS[provider])
         self.transcribe_model.setCurrentText(self._models[provider])
         self.transcribe_status.setText("")
+
+    def _meeting_provider_changed(self):
+        self._keep_models()
+        self._show_shared_rows()
+
+    def _show_shared_rows(self):
+        """The rows either provider may need, and the meeting model box."""
+        heard_by = self._heard_by()
+        dictation = self.transcribe_provider.currentData() or "local"
+        meetings = self.meeting_provider.currentData() or dictation
+        self.stt_form.setRowVisible(self.openrouter_file_model, meetings == "openrouter")
+        self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by)
+        self.stt_form.setRowVisible(self.local_whisper, "local" in heard_by)
+        meeting = self.meeting_provider.currentData() or ""
+        own = meeting in TRANSCRIBE_MODELS and meeting != dictation
+        self.stt_form.setRowVisible(self.meeting_transcribe_model, own)
+        self._shown_meeting = meeting if own else ""
+        if own:
+            self.meeting_transcribe_model.clear()
+            self.meeting_transcribe_model.addItems(TRANSCRIBE_MODELS[meeting])
+            self.meeting_transcribe_model.setCurrentText(self._models[meeting])
+        self._update_key_visibility()
+        self._update_local_options()
 
     def _fetch_lists(self):
         """Every model list whose key is here, fetched without being asked.
