@@ -297,7 +297,7 @@ class MeetingPipeline(QObject):
                     heard = filetranscribe.stitch(heard, [
                         (start + offset, end + offset, text)
                         for start, end, text in heard_here
-                    ])
+                    ], offset)
                 finally:
                     if sent != chunk_path:
                         os.unlink(sent)

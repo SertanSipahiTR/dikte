@@ -243,24 +243,27 @@ class SplitWav(DikteTest):
 
 
 class Stitch(unittest.TestCase):
+    """Each call is one chunk's cues, already moved to the recording's time,
+    and the time that chunk starts at."""
+
     def test_the_first_chunk_is_taken_as_it_is(self):
         segments = [(0.0, 1.0, "one"), (1.0, 2.0, "two")]
-        self.assertEqual(ft.stitch([], segments), segments)
+        self.assertEqual(ft.stitch([], segments, 0.0), segments)
 
     def test_the_cue_the_cut_ran_through_is_replaced(self):
         collected = [(0.0, 4.0, "a whole sentence"), (4.0, 5.0, "cut in ha")]
         incoming = [(3.0, 4.0, "sentence"), (4.0, 6.0, "cut in half")]
-        self.assertEqual(ft.stitch(collected, incoming),
+        self.assertEqual(ft.stitch(collected, incoming, 3.0),
                          [(0.0, 4.0, "a whole sentence"), (4.0, 6.0, "cut in half")])
 
     def test_the_chunk_before_gives_way_where_the_new_telling_starts(self):
         """The two chunks put the sentence in different cues. A cue of the
-        chunk before that lies mostly ahead of the new telling stays, cut off
-        where that telling begins: a word said twice is a smaller loss than a
+        chunk before that began ahead of the new telling stays, cut off where
+        that telling begins: a word said twice is a smaller loss than a
         sentence said never, and the cues still run forwards."""
         collected = [(0.0, 3.0, "one"), (3.0, 5.0, "two"), (5.0, 6.0, "three cut")]
         incoming = [(2.0, 4.5, "one and two"), (4.5, 7.0, "two and three whole")]
-        stitched = ft.stitch(collected, incoming)
+        stitched = ft.stitch(collected, incoming, 2.0)
         self.assertEqual(stitched, [(0.0, 3.0, "one"), (3.0, 4.5, "two"),
                                     (4.5, 7.0, "two and three whole")])
         for before, after in zip(stitched, stitched[1:]):
@@ -275,9 +278,26 @@ class Stitch(unittest.TestCase):
         incoming = [(630.0, 636.1, "hemen hemen"), (640.0, 648.6, "geçen hafta"),
                     (648.6, 653.3, "duyurdu"), (653.3, 663.6, "bu teoriler, yapmak"),
                     (663.6, 670.9, "ve çevreleri")]
-        self.assertEqual(ft.stitch(collected, incoming), [
+        self.assertEqual(ft.stitch(collected, incoming, 630.0), [
             (624.7, 636.1, "rapor"), (640.0, 653.3, "geçen hafta, duyurdu"),
             (653.3, 663.6, "bu teoriler, yapmak"), (663.6, 670.9, "ve çevreleri")])
+
+    def test_a_cue_whose_opening_only_the_chunk_before_kept_stays(self):
+        """The new telling begins past the middle of a cue; what it does not
+        say is in a cue of its own that was not kept."""
+        collected = [(640.0, 653.4, "geçen hafta, duyurdu"), (653.4, 687.8, "bu...")]
+        incoming = [(640.0, 646.6, "geçen hafta"), (646.6, 653.5, "duyurdu bu"),
+                    (653.5, 663.6, "teoriler")]
+        self.assertEqual(ft.stitch(collected, incoming, 630.0), [
+            (640.0, 646.6, "geçen hafta, duyurdu"), (646.6, 653.5, "duyurdu bu"),
+            (653.5, 663.6, "teoriler")])
+
+    def test_a_cue_told_again_a_moment_later_is_said_once(self):
+        """Two chunks put the start of the same sentence a few tenths apart."""
+        collected = [(0.0, 3.0, "one"), (5.0, 9.0, "two"), (9.0, 10.0, "three cut")]
+        incoming = [(5.4, 9.2, "two"), (9.2, 11.0, "three whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 4.0), [
+            (0.0, 3.0, "one"), (5.4, 9.2, "two"), (9.2, 11.0, "three whole")])
 
     def test_coarse_cues_lose_nothing_ahead_of_the_new_chunk(self):
         """A server that answers in 30-second blocks: the block the new
@@ -285,37 +305,62 @@ class Stitch(unittest.TestCase):
         before that start were in no chunk at all."""
         collected = [(155.0, 185.0, "a"), (185.0, 215.0, "b"), (215.0, 240.0, "c cut")]
         incoming = [(210.0, 239.0, "c whole"), (239.0, 268.0, "d")]
-        self.assertEqual(ft.stitch(collected, incoming), [
+        self.assertEqual(ft.stitch(collected, incoming, 210.0), [
             (155.0, 185.0, "a"), (185.0, 210.0, "b"),
             (210.0, 239.0, "c whole"), (239.0, 268.0, "d")])
 
     def test_the_cue_the_cut_ran_through_gives_way_however_little_overlaps(self):
-        """Its words stop where the chunk did; the new telling has them all."""
+        """The new chunk heard all of it; its words stop where the chunk did."""
         collected = [(0.0, 3.0, "whole"), (3.0, 10.0, "cut fragm")]
         incoming = [(9.0, 14.0, "cut fragment whole")]
-        self.assertEqual(ft.stitch(collected, incoming),
+        self.assertEqual(ft.stitch(collected, incoming, 3.0),
                          [(0.0, 3.0, "whole"), (9.0, 14.0, "cut fragment whole")])
+
+    def test_a_last_cue_the_new_chunk_heard_only_the_end_of_stays(self):
+        """One side of a meeting says a sentence and goes quiet; the next
+        chunk starts in the middle of it."""
+        collected = [(150.0, 180.0, "önce"),
+                     (200.0, 215.0, "Toplantıyı yarın saat üçte yapalım")]
+        incoming = [(210.2, 215.1, "üçte yapalım")]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0), [
+            (150.0, 180.0, "önce"),
+            (200.0, 210.2, "Toplantıyı yarın saat üçte yapalım"),
+            (210.2, 215.1, "üçte yapalım")])
 
     def test_a_last_cue_that_ends_before_the_new_telling_stays(self):
         collected = [(0.0, 3.0, "a"), (3.0, 5.0, "b")]
         incoming = [(6.0, 8.0, "c")]
-        self.assertEqual(ft.stitch(collected, incoming),
+        self.assertEqual(ft.stitch(collected, incoming, 2.0),
                          [(0.0, 3.0, "a"), (3.0, 5.0, "b"), (6.0, 8.0, "c")])
+
+    def test_a_chunk_before_that_spoke_only_in_the_overlap_is_not_said_twice(self):
+        collected = [(212.0, 220.0, "A"), (220.0, 240.0, "B cut")]
+        incoming = [(211.0, 221.0, "A"), (221.0, 245.0, "B whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0),
+                         [(211.0, 221.0, "A"), (221.0, 245.0, "B whole")])
 
     def test_a_cue_cut_off_keeps_its_speaker(self):
         collected = [(0.0, 4.0, "x", 1), (4.0, 6.0, "cut", 1)]
         incoming = [(3.8, 6.0, "whole", 0)]
-        self.assertEqual(ft.stitch(collected, incoming),
+        self.assertEqual(ft.stitch(collected, incoming, 3.5),
                          [(0.0, 3.8, "x", 1), (3.8, 6.0, "whole", 0)])
+
+    def test_a_chunk_that_came_back_without_times_is_kept_whole(self):
+        """A server that answers with the text alone: there is nothing to
+        line it up by, and dropping it lost the whole chunk."""
+        collected = [(0.0, 214.0, "long"), (215.0, 240.0, "cut")]
+        stitched = ft.stitch(collected, [(210.0, 210.0, "all of chunk two")], 210.0)
+        self.assertEqual([cue[2] for cue in stitched], ["long", "cut", "all of chunk two"])
+        for before, after in zip(stitched, stitched[1:]):
+            self.assertLessEqual(before[0], after[0])
 
     def test_a_chunk_with_nothing_in_it_takes_nothing_away(self):
         collected = [(0.0, 4.0, "one")]
-        self.assertEqual(ft.stitch(collected, []), collected)
+        self.assertEqual(ft.stitch(collected, [], 3.0), collected)
 
     def test_a_chunk_that_heard_only_what_was_already_heard_adds_nothing(self):
         collected = [(0.0, 4.0, "one"), (4.0, 5.0, "two")]
-        self.assertEqual(ft.stitch(collected, [(1.0, 2.0, "one")]), collected)
-
+        self.assertEqual(ft.stitch(collected, [(1.0, 2.0, "one")], 1.0), collected)
 
 class ChunkSeconds(DikteTest):
     def file(self, size):

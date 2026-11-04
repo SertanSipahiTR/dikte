@@ -43,6 +43,7 @@ MAX_CHUNK_SECONDS = 900     # keep hosted requests within a gateway's lifetime
 CUSTOM_CHUNK_SECONDS = 240
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
+SEAM_SLACK_SECONDS = 1.0     # how far apart two chunks put the start of one cue
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
 CLEANUP_CHUNK_CHARS = 12000  # keep each cleanup call comfortably small
 HOSTED_TIMEOUT = 600
@@ -188,7 +189,7 @@ class FileTranscriber(QObject):
                         ], voices)
                         heard_before = heard
                         voices = max([voices] + [who + 1 for *_, who in heard])
-                        segments = stitch(segments, heard)
+                        segments = stitch(segments, heard, offset)
                     elif timestamps:
                         heard = self._attempt(lambda: api.transcribe_segments(
                             target, chunk_path, language=conf["language"],
@@ -197,7 +198,7 @@ class FileTranscriber(QObject):
                         segments = stitch(segments, [
                             (start + offset, end + offset, line)
                             for start, end, line in heard
-                        ])
+                        ], offset)
                     else:
                         pieces.append(self._attempt(lambda: api.transcribe(
                             target,
@@ -654,37 +655,45 @@ def iter_wav_chunks(wav_path, workdir, seconds=WAV_CHUNK_SECONDS,
             position += step
 
 
-def stitch(collected, incoming):
+def stitch(collected, incoming, offset):
     """Add a chunk's segments to the ones before it, minus what was heard twice.
 
-    The chunks overlap, so the sentence the cut landed in is in both of them:
-    cut short as the last cue of the chunk before, and whole somewhere in this
-    one. This chunk's telling of it is the one that stands, and the chunk before
-    gives way from wherever that telling begins, so that the cues still run
-    forwards.
+    `incoming` is moved to the recording's time already, and `offset` is
+    where its chunk starts. The chunks overlap, so the sentence the cut
+    landed in is in both of them: cut short as the last cue of the chunk
+    before, and whole somewhere in this one. This chunk's telling of it is
+    the one that stands, from wherever it begins (the seam), and the cues
+    still run forwards.
 
-    The last cue, the one the cut ran through, gives way wherever it reaches
-    past that start. The cues before it are whole, and give way by where they
-    mostly lie, not by where they end. Two chunks put the same pause a few
-    tenths of a second apart, and a server that answers in thirty-second
-    blocks puts the new chunk's start in the middle of one: a cue dropped for
-    ending past the seam took a sentence with it that this chunk had in a cue
-    it did not keep, or had not heard at all. A cue that stays is cut off at
-    the seam; the most that is lost now is a few words said twice.
+    The last cue gives way when this chunk heard all of it - it began after
+    this chunk did - and reaches past the seam. The cues before it are
+    whole, and this chunk's own cues ahead of the seam are not kept, so one
+    of them gives way only when it starts within a second of the seam,
+    which is the same telling put a moment apart. Any other cue stays, cut
+    off at the seam. Two chunks put the same pause tenths of a second apart,
+    and a server that answers in thirty-second blocks puts the seam in the
+    middle of one; giving way by where a cue ends lost whole sentences
+    there. What a seam can cost now is a few words said twice.
     """
     if not collected:
         return list(incoming)
+    after = collected[-1][1]
+    if incoming and all(end <= start for start, end, *_ in incoming):
+        # Text without times, from a server that gave none: nothing to line
+        # it up by, and dropping it lost the whole chunk. It goes after what
+        # came before, the times kept from running backwards.
+        return collected + [(max(start, after), max(end, after), *rest)
+                            for start, end, *rest in incoming]
     *earlier, last = collected
     kept = [segment for segment in incoming if segment[1] > last[0]]
     if not kept:
         return collected
     seam = kept[0][0]
     head = [(start, min(end, seam), *rest) for start, end, *rest in earlier
-            if (start + end) / 2 < seam]
-    if last[1] <= seam:
-        head.append(last)
-    return (head or earlier) + kept
-
+            if end <= seam or start < seam - SEAM_SLACK_SECONDS]
+    if last[1] <= seam or last[0] < offset:
+        head.append((last[0], min(last[1], seam), *last[2:]))
+    return head + kept
 
 def split_text(text, timestamps):
     """Break long text into cleanup-sized blocks, never mid-line."""
