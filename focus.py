@@ -14,6 +14,7 @@ general settings, until a KWin or X11 reader is written for it.
 import fnmatch
 import os
 import sys
+import time
 
 # Dikte's own windows: the settings window has focus while somebody reads
 # the Profiles tab, and is not what they came there to name.
@@ -52,6 +53,72 @@ def matching(profiles, application):
 
 
 # --- Windows -----------------------------------------------------------------
+
+# How long a window brought back gets to become the foreground one, looked at
+# every BACK_POLL seconds.
+BACK_WAIT = 0.4
+BACK_POLL = 0.05
+SW_RESTORE = 9
+
+_sleep = time.sleep
+
+
+def foreground_window():
+    """The handle of the window that has the keyboard, 0 when none does or
+    the platform cannot say."""
+    if sys.platform != "win32":
+        return 0
+    return int(_foreground_window() or 0)
+
+
+def bring_forward(hwnd):
+    """Give the keyboard back to `hwnd`: True once it is the foreground window.
+
+    Called right after a click in one of Dikte's own windows, which is what
+    lets Windows hand the foreground on. A window that is gone, or one
+    Windows will not raise, is False, and nothing is pressed into whatever
+    has the keyboard instead.
+    """
+    if sys.platform != "win32" or not hwnd or not _is_window(hwnd):
+        return False
+    _restore_if_minimised(hwnd)
+    _set_foreground(hwnd)
+    for _ in range(int(BACK_WAIT / BACK_POLL)):
+        if _foreground_window() == hwnd:
+            return True
+        _sleep(BACK_POLL)
+    return _foreground_window() == hwnd
+
+
+def _user32():
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    return user32
+
+
+def _is_window(hwnd):
+    return bool(_user32().IsWindow(hwnd))
+
+
+def _restore_if_minimised(hwnd):
+    user32 = _user32()
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+
+
+def _set_foreground(hwnd):
+    _user32().SetForegroundWindow(hwnd)
+
 
 def _foreground_window():
     import ctypes

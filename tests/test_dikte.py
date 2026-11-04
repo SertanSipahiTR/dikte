@@ -3301,5 +3301,160 @@ class ARequestThatDoesNothing(DikteTest):
         self.assertIs(wants_paste, False)
 
 
+class SelectionAssist(DikteTest):
+    """The key that asks about the selected text: read the selection, record
+    the instruction, and show what comes back in a window that pastes
+    nothing on its own."""
+
+    def instance(self, **settings):
+        app = built(self.config(**settings))
+        self.enterContext(mock.patch.object(dikte.Dikte, "_prewarm_for_recording"))
+        self.enterContext(mock.patch.object(dikte.selection, "supported",
+                                            return_value=True))
+        self.enterContext(mock.patch.object(dikte.focus, "foreground_window",
+                                            return_value=4242))
+        self.grab = self.enterContext(mock.patch.object(
+            dikte.selection, "Grab",
+            return_value=StillGrab(dikte.selection.Selection("merhaba", "read"))))
+        self.no_grab = self.enterContext(mock.patch.object(
+            dikte.selection, "NoGrab",
+            return_value=StillGrab(dikte.selection.Selection("", "not read"))))
+        self.addCleanup(lambda: app.answer_window and app.answer_window.close())
+        return app
+
+    def press(self, app):
+        app.last_toggle.invalidate()
+        app._on_evdev("assist")
+
+    def test_the_key_does_nothing_while_the_feature_is_off(self):
+        app = self.instance(selection_assist=False)
+        self.press(app)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        self.grab.assert_not_called()
+
+    def test_the_key_does_nothing_where_the_selection_cannot_be_read(self):
+        app = self.instance(selection_assist=True)
+        with mock.patch.object(dikte.selection, "supported", return_value=False):
+            self.press(app)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+        self.grab.assert_not_called()
+
+    def test_the_key_reads_the_selection_then_records_the_instruction(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        self.grab.assert_called_once_with()
+        self.assertEqual(app.runs.ask_state, dikte.RECORDING)
+        self.assertEqual(app._assist.hwnd, 4242)
+        app.ask_overlay.show_recording.assert_called_once_with(asking=True)
+
+    def test_codex_gets_no_grab_at_all(self):
+        app = self.instance(selection_assist=True, assistant_provider="codex")
+        self.press(app)
+        self.grab.assert_not_called()
+        self.no_grab.assert_called_once_with()
+
+    def test_the_strip_says_what_was_read(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        app._show_grab_note()
+        app.ask_overlay.set_note.assert_called_with("Selected (7 characters): merhaba")
+
+    def test_a_second_press_stops_the_recording(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        self.press(app)
+        self.assertEqual(app.runs.ask_state, dikte.BUSY)
+
+    def test_the_grab_rides_along_with_the_recording_to_the_pipeline(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        grab = app._assist.grab
+        self.press(app)
+        app._on_recorded("said.wav", 2.0, [])
+        self.assertIs(app.ask_pipeline.run.call_args.kwargs["assist"], grab)
+
+    def test_an_ordinary_command_after_a_selection_one_carries_no_grab(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        app._cancel()
+        app.last_toggle.invalidate()
+        app._toggle_ask()
+        app.last_toggle.invalidate()
+        app._toggle_ask()
+        app._on_recorded("said.wav", 2.0, [])
+        self.assertIsNone(app.ask_pipeline.run.call_args.kwargs.get("assist"))
+
+    def test_the_answer_opens_the_window_and_answers_the_waiter(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        replies = []
+        app.runs.waiters[dikte.ASK] = [replies.append]
+        app._on_assist_finished("make it polite", dikte.selection.EDIT, "Hello",
+                                "merhaba", "")
+        self.assertTrue(app.answer_window.can_apply)
+        self.assertEqual(app.answer_window.text(), "Hello")
+        self.assertIsNone(app._assist)
+        self.assertEqual(app.runs.ask_state, dikte.IDLE)
+
+    def test_an_answer_comes_without_apply(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        app._on_assist_finished("what is it", dikte.selection.ANSWER, "A greeting.",
+                                "merhaba", "")
+        self.assertFalse(app.answer_window.can_apply)
+
+    def test_apply_pastes_over_the_selection_in_the_window_it_came_from(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        app._on_assist_finished("make it polite", dikte.selection.EDIT, "Hello",
+                                "merhaba", "")
+        with mock.patch.object(dikte.selection, "apply") as apply:
+            app.answer_window._apply_fn("Hello there")
+        apply.assert_called_once_with("Hello there", "merhaba", 4242,
+                                      app.conf["paste_shortcut"])
+
+    def test_a_new_answer_replaces_the_window_of_the_last_one(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        app._on_assist_finished("x", dikte.selection.ANSWER, "first", "merhaba", "")
+        first = app.answer_window
+        self.press(app)
+        app._on_assist_finished("y", dikte.selection.ANSWER, "second", "merhaba", "")
+        self.assertIsNot(app.answer_window, first)
+        self.assertFalse(first.isVisible())
+
+    def test_a_cancelled_selection_question_leaves_nothing_behind(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        app._on_ask_cancelled()
+        self.assertIsNone(app._assist)
+
+    def test_a_failed_selection_question_leaves_nothing_behind(self):
+        app = self.instance(selection_assist=True)
+        self.press(app)
+        with mock.patch.object(dikte.Dikte, "_report"):
+            app._on_ask_error("Claude exited with code 1.")
+        self.assertIsNone(app._assist)
+
+    def test_the_socket_can_press_the_key_too(self):
+        app = self.instance(selection_assist=True)
+        replies = []
+        app.handle({"cmd": "assist"}, replies.append)
+        self.assertEqual(app.runs.ask_state, dikte.RECORDING)
+
+
+class StillGrab:
+    """A read of the selection that is already over."""
+
+    reads = True
+    done = True
+
+    def __init__(self, read):
+        self.read = read
+
+    def result(self, timeout=None):
+        return self.read
+
+
 if __name__ == "__main__":
     unittest.main()

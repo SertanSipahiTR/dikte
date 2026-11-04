@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
 
 import assistant
 import config as cfg
+import selection
 from i18n import t
 from settings_widgets import (
     AGY_MODELS, CODEX_MODELS, REASONING_LEVELS, Tab, refill, row, select_data,
@@ -229,6 +230,30 @@ class AgentTab(Tab):
         answer_form.addRow("", self.assistant_cleanup)
         layout.addWidget(answer)
 
+        # Built everywhere, so that its two settings are read and written the
+        # same way on every platform; it can only be switched on where the
+        # selection can be read.
+        chosen = QGroupBox(t("Selected text"))
+        chosen_form = QFormLayout(chosen)
+        about = QLabel(t(
+            "Select some text, press this shortcut and say what you want done "
+            "with it. The answer opens in a window of its own, and nothing is "
+            "pasted until you press Apply. Claude Code and OpenRouter read the "
+            "selection with no tools; Codex and Antigravity never read it, and "
+            "the question goes without it."))
+        about.setWordWrap(True)
+        chosen_form.addRow(about)
+        self.selection_assist = QCheckBox(t("Ask about the selected text with its own shortcut"))
+        chosen_form.addRow("", self.selection_assist)
+        self.shortcuts.add(
+            chosen_form, "assist", t("Shortcut"),
+            t("No global shortcut installed."),
+        )
+        if not selection.supported():
+            about.setText(t("Only on Windows for now."))
+            chosen.setEnabled(False)
+        layout.addWidget(chosen)
+
         prompt_label = QLabel(t(
             "Told to the agent alongside every command, on top of whatever your "
             "own configuration already says."
@@ -271,6 +296,7 @@ class AgentTab(Tab):
         self.assistant_session_minutes.setValue(int(conf["assistant_session_minutes"]))
         self.assistant_paste.setChecked(conf["assistant_paste"])
         self.assistant_cleanup.setChecked(conf["assistant_cleanup"])
+        self.selection_assist.setChecked(conf["selection_assist"])
         self.assistant_prompt.setPlainText(
             conf["assistant_prompt"] or cfg.default_assistant_prompt()
         )
@@ -307,6 +333,7 @@ class AgentTab(Tab):
         entered["assistant_session_minutes"] = self.assistant_session_minutes.value()
         entered["assistant_paste"] = self.assistant_paste.isChecked()
         entered["assistant_cleanup"] = self.assistant_cleanup.isChecked()
+        entered["selection_assist"] = self.selection_assist.isChecked()
         assistant_prompt = self.assistant_prompt.toPlainText().strip()
         entered["assistant_prompt"] = ("" if assistant_prompt == cfg.default_assistant_prompt()
                                        else assistant_prompt)

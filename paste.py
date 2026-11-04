@@ -12,10 +12,18 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import spawn
 from i18n import t
+
+# A dictation, a command to the agent and a question about the selection can
+# reach for the clipboard at the same moment. Each use is several steps that
+# must not interleave (read what is there, put ours there, press a key, put
+# the old back), so they all take this one lock. Not re-entrant: none of them
+# takes it twice.
+effects_lock = threading.Lock()
 
 # Linux input event codes (linux/input-event-codes.h), which is what ydotool
 # takes. They are also the list of keys a paste shortcut may be built from, so
@@ -162,6 +170,14 @@ def _win32():
     user32.GetClipboardData.restype = wintypes.HANDLE
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
     user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+    user32.EnumClipboardFormats.restype = wintypes.UINT
+    user32.GetClipboardSequenceNumber.argtypes = []
+    user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+    user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+    user32.RegisterClipboardFormatW.restype = wintypes.UINT
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = wintypes.SHORT
 
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
@@ -171,6 +187,8 @@ def _win32():
     kernel32.GlobalUnlock.restype = wintypes.BOOL
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
     _WIN32 = (user32, kernel32)
     return _WIN32
 
@@ -184,7 +202,9 @@ def _clipboard_get_windows():
     """
     import ctypes
     user32, kernel32 = _win32()
-    if not user32.OpenClipboard(None):
+    # Waited for like every other opening: clipboard history and the
+    # application that has just copied each hold it for a moment.
+    if not _open_clipboard_windows(user32):
         raise OSError(ctypes.get_last_error(), "could not open the clipboard")
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -263,6 +283,173 @@ def _clipboard_set_windows(text):
     finally:
         if not taken:
             kernel32.GlobalFree(block)
+
+
+def clipboard_formats():
+    """The formats on the clipboard, in the order offered; [] when it is
+    empty. OSError when it could not be opened. Windows only."""
+    import ctypes
+    user32, _kernel32 = _win32()
+    if not _open_clipboard_windows(user32):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        formats = []
+        current = user32.EnumClipboardFormats(0)
+        while current:
+            formats.append(current)
+            current = user32.EnumClipboardFormats(current)
+        return formats
+    finally:
+        user32.CloseClipboard()
+
+
+def clipboard_sequence():
+    """A number that moves on every write to the clipboard, by anybody."""
+    user32, _kernel32 = _win32()
+    return int(user32.GetClipboardSequenceNumber())
+
+
+def clipboard_text():
+    """The clipboard's text, or None when it holds none. OSError when it could
+    not be opened."""
+    return _clipboard_get_windows()
+
+
+def empty_clipboard():
+    import ctypes
+    user32, _kernel32 = _win32()
+    if not _open_clipboard_windows(user32):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        if not user32.EmptyClipboard():
+            raise OSError(ctypes.get_last_error(), "could not empty the clipboard")
+    finally:
+        user32.CloseClipboard()
+
+
+CF_ENHMETAFILE = 14
+_GDI32 = None
+
+
+def _gdi32():
+    """gdi32, for the one GDI handle on a clipboard that can be copied out
+    as bytes and made again from them: the enhanced metafile."""
+    global _GDI32
+    if _GDI32 is not None:
+        return _GDI32
+
+    import ctypes
+    from ctypes import wintypes
+
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    gdi32.GetEnhMetaFileBits.argtypes = [wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p]
+    gdi32.GetEnhMetaFileBits.restype = wintypes.UINT
+    gdi32.SetEnhMetaFileBits.argtypes = [wintypes.UINT, ctypes.c_void_p]
+    gdi32.SetEnhMetaFileBits.restype = wintypes.HANDLE
+    gdi32.DeleteEnhMetaFile.argtypes = [wintypes.HANDLE]
+    gdi32.DeleteEnhMetaFile.restype = wintypes.BOOL
+    _GDI32 = gdi32
+    return _GDI32
+
+
+def clipboard_blocks(formats):
+    """Each of `formats` as (format, bytes), in one opening of the clipboard.
+
+    A block of memory is copied out whole, the enhanced metafile as its bits.
+    OSError when the clipboard could not be opened or one of them could not
+    be read - its owner declined to render it, say: put back without it, the
+    clipboard would not be what it was. Windows only.
+    """
+    import ctypes
+    user32, kernel32 = _win32()
+    if not _open_clipboard_windows(user32):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        blocks = []
+        for fmt in formats:
+            handle = user32.GetClipboardData(fmt)
+            if not handle:
+                raise OSError(ctypes.get_last_error(),
+                              f"clipboard format {fmt} could not be read")
+            if fmt == CF_ENHMETAFILE:
+                gdi32 = _gdi32()
+                size = gdi32.GetEnhMetaFileBits(handle, 0, None)
+                buffer = ctypes.create_string_buffer(size)
+                if not size or gdi32.GetEnhMetaFileBits(handle, size, buffer) != size:
+                    raise OSError(ctypes.get_last_error(),
+                                  "the metafile could not be read")
+                blocks.append((fmt, buffer.raw))
+                continue
+            size = kernel32.GlobalSize(handle)
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                raise OSError(ctypes.get_last_error(),
+                              f"clipboard format {fmt} could not be locked")
+            try:
+                blocks.append((fmt, ctypes.string_at(pointer, size)))
+            finally:
+                kernel32.GlobalUnlock(handle)
+        return blocks
+    finally:
+        user32.CloseClipboard()
+
+
+def put_blocks(blocks):
+    """Empty the clipboard and put `blocks` on it, in the order given.
+
+    The clipboard owns every block it takes; one it refuses is given back
+    here. OSError when it could not be opened or refused one, in which case
+    whatever went on before stays on. Windows only.
+    """
+    import ctypes
+    user32, kernel32 = _win32()
+    if not _open_clipboard_windows(user32):
+        raise OSError(ctypes.get_last_error(), "could not open the clipboard")
+    try:
+        if not user32.EmptyClipboard():
+            raise OSError(ctypes.get_last_error(), "could not empty the clipboard")
+        for fmt, data in blocks:
+            if fmt == CF_ENHMETAFILE:
+                gdi32 = _gdi32()
+                bits = ctypes.create_string_buffer(data, len(data))
+                handle = gdi32.SetEnhMetaFileBits(len(data), bits)
+                if not handle:
+                    raise OSError(ctypes.get_last_error(),
+                                  "the metafile could not be made again")
+                if not user32.SetClipboardData(fmt, handle):
+                    gdi32.DeleteEnhMetaFile(handle)
+                    raise OSError(ctypes.get_last_error(),
+                                  "could not set the clipboard")
+                continue
+            # A block of nothing is not one GlobalAlloc hands out usably.
+            block = kernel32.GlobalAlloc(GMEM_MOVEABLE, max(len(data), 1))
+            if not block:
+                raise OSError(ctypes.get_last_error(),
+                              "out of memory for the clipboard")
+            pointer = kernel32.GlobalLock(block)
+            if not pointer:
+                kernel32.GlobalFree(block)
+                raise OSError(ctypes.get_last_error(),
+                              "could not lock the clipboard block")
+            ctypes.memmove(pointer, data, len(data))
+            kernel32.GlobalUnlock(block)
+            if not user32.SetClipboardData(fmt, block):
+                kernel32.GlobalFree(block)
+                raise OSError(ctypes.get_last_error(), "could not set the clipboard")
+    finally:
+        user32.CloseClipboard()
+
+
+def registered_format(name):
+    """The number Windows gave a named clipboard format, 0 when it would not."""
+    user32, _kernel32 = _win32()
+    return int(user32.RegisterClipboardFormatW(name))
+
+
+def key_down(code):
+    """Whether the key with this virtual-key code is held down right now."""
+    user32, _kernel32 = _win32()
+    return bool(user32.GetAsyncKeyState(code) & 0x8000)
 
 
 def _send_key_events_windows(events):

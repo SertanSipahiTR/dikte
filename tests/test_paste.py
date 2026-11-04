@@ -452,6 +452,21 @@ class WindowsClipboard(DikteTest):
         paste._clipboard_set_windows("hello")
         self.assertGreaterEqual(len(attempts), 3)
 
+    def test_reading_waits_for_a_clipboard_somebody_else_is_holding(self):
+        """Clipboard history, a clipboard manager and the application that
+        just copied each hold it for a moment; one refusal lost the read."""
+        user32, _kernel32 = self.fake_win32()
+        paste.copy("hello")
+        attempts = []
+
+        def open_clipboard(_handle):
+            attempts.append(True)
+            return 1 if len(attempts) >= 3 else 0
+
+        user32.OpenClipboard.side_effect = open_clipboard
+        self.assertEqual(paste.clipboard_text(), "hello")
+        self.assertGreaterEqual(len(attempts), 3)
+
     def test_the_libraries_are_loaded_once(self):
         self.assertIs(paste._win32()[0], paste._win32()[0])
 
@@ -491,6 +506,141 @@ class WindowsClipboard(DikteTest):
                 mock.patch.object(paste.time, "sleep", lambda seconds: None), \
                 self.assertRaises(paste.PasteError):
             paste.press("ctrl+v")
+
+
+class ClipboardBlocks(DikteTest):
+    """Every format on the clipboard copied out as bytes and put back, over a
+    clipboard and a heap faked well enough that the bytes are real: what is
+    locked is a ctypes buffer, and what is read out of it is what went in."""
+
+    def setUp(self):
+        super().setUp()
+        import ctypes
+        import itertools
+
+        self.user32, self.kernel32, self.gdi32 = mock.Mock(), mock.Mock(), mock.Mock()
+        self.memory, self.board, self.metafiles = {}, {}, {}
+        handles = itertools.count(0x1000)
+
+        def alloc(_flags, size):
+            handle = next(handles)
+            self.memory[handle] = ctypes.create_string_buffer(size)
+            return handle
+
+        k, u, g = self.kernel32, self.user32, self.gdi32
+        k.GlobalAlloc.side_effect = alloc
+        k.GlobalLock.side_effect = lambda h: (ctypes.addressof(self.memory[h])
+                                              if h in self.memory else 0)
+        k.GlobalSize.side_effect = lambda h: (ctypes.sizeof(self.memory[h])
+                                              if h in self.memory else 0)
+        k.GlobalUnlock.return_value = 1
+        k.GlobalFree.side_effect = lambda h: self.memory.pop(h, None) and 0
+        u.OpenClipboard.return_value = 1
+        u.CloseClipboard.return_value = 1
+        u.EmptyClipboard.side_effect = lambda: self.board.clear() or 1
+        u.SetClipboardData.side_effect = lambda f, h: self.board.__setitem__(f, h) or h
+        u.GetClipboardData.side_effect = lambda f: self.board.get(f, 0)
+
+        def emf_bits(handle, size, buffer):
+            bits = self.metafiles[handle]
+            if buffer:
+                ctypes.memmove(buffer, bits, len(bits))
+            return len(bits)
+
+        def emf_from_bits(size, data):
+            handle = next(handles)
+            self.metafiles[handle] = bytes(ctypes.string_at(data, size))
+            return handle
+
+        g.GetEnhMetaFileBits.side_effect = emf_bits
+        g.SetEnhMetaFileBits.side_effect = emf_from_bits
+        g.DeleteEnhMetaFile.side_effect = lambda h: self.metafiles.pop(h, None) and 1
+        self.patch_attr(paste, "_win32", lambda: (u, k))
+        self.patch_attr(paste, "_gdi32", lambda: g)
+
+    def hold(self, fmt, data):
+        import ctypes
+        handle = self.kernel32.GlobalAlloc(paste.GMEM_MOVEABLE, len(data))
+        ctypes.memmove(self.memory[handle], data, len(data))
+        self.board[fmt] = handle
+
+    def test_every_block_comes_out_as_its_bytes(self):
+        self.hold(13, "a\tb".encode("utf-16-le") + b"\0\0")
+        self.hold(0xC0F1, b"<table>...</table>")
+        self.assertEqual(paste.clipboard_blocks([13, 0xC0F1]),
+                         [(13, "a\tb".encode("utf-16-le") + b"\0\0"),
+                          (0xC0F1, b"<table>...</table>")])
+
+    def test_the_blocks_go_back_in_the_order_they_were_offered(self):
+        blocks = [(0xC0F1, b"<b>x</b>"), (13, "x".encode("utf-16-le") + b"\0\0")]
+        self.hold(1, b"something else")
+        paste.put_blocks(blocks)
+        self.assertEqual(list(self.board), [0xC0F1, 13])
+        self.assertEqual(paste.clipboard_blocks([0xC0F1, 13]), blocks)
+
+    def test_an_enhanced_metafile_goes_back_as_its_bits(self):
+        self.metafiles[0x77] = b"EMF-bits"
+        self.board[14] = 0x77
+        blocks = paste.clipboard_blocks([14])
+        self.assertEqual(blocks, [(14, b"EMF-bits")])
+        self.board.clear()
+        paste.put_blocks(blocks)
+        self.assertEqual(self.metafiles[self.board[14]], b"EMF-bits")
+
+    def test_a_format_the_owner_will_not_render_is_an_error(self):
+        """Put back without it, the clipboard would not be what it was."""
+        self.hold(13, b"x\0\0")
+        with self.assertRaises(OSError):
+            paste.clipboard_blocks([13, 0xC0F1])
+
+    def test_a_clipboard_that_will_not_open_is_an_error_both_ways(self):
+        self.user32.OpenClipboard.return_value = 0
+        self.patch_attr(paste.time, "sleep", lambda _s: None)
+        with self.assertRaises(OSError):
+            paste.clipboard_blocks([13])
+        with self.assertRaises(OSError):
+            paste.put_blocks([(13, b"x\0\0")])
+
+    def test_a_block_the_clipboard_refuses_is_given_back(self):
+        self.user32.SetClipboardData.side_effect = lambda f, h: 0
+        with self.assertRaises(OSError):
+            paste.put_blocks([(13, b"x\0\0")])
+        self.assertEqual(self.memory, {})
+
+    def test_a_metafile_the_clipboard_refuses_is_deleted(self):
+        self.user32.SetClipboardData.side_effect = lambda f, h: 0
+        with self.assertRaises(OSError):
+            paste.put_blocks([(14, b"EMF-bits")])
+        self.assertEqual(self.metafiles, {})
+
+
+@windows_only
+class TheRealClipboard(DikteTest):
+    """The primitives the selection assistant reads the clipboard through,
+    against this machine's own clipboard - read only: whoever runs the suite
+    keeps what they copied."""
+
+    def test_the_readers_answer_without_changing_anything(self):
+        start = paste.clipboard_sequence()
+        formats = paste.clipboard_formats()
+        self.assertIsInstance(formats, list)
+        self.assertTrue(all(isinstance(code, int) and code for code in formats))
+        if paste.CF_UNICODETEXT in formats:
+            self.assertIsInstance(paste.clipboard_text(), str)
+        self.assertEqual(paste.clipboard_sequence(), start)
+        self.assertFalse(paste.key_down(0x87))   # F24: on no keyboard
+
+    def test_what_is_on_it_can_be_held_for_putting_back(self):
+        """Read only: every format it offers is copied out, nothing is
+        written. The selection assistant's snapshot, against the real thing."""
+        import selection
+        snap = selection.snapshot()
+        self.assertIn(snap.kind, ("empty", "blocks", "keep"))
+        if snap.kind == "blocks":
+            self.assertTrue(all(isinstance(data, bytes) for _fmt, data in snap.data))
+
+    def test_a_named_format_gets_a_number(self):
+        self.assertGreater(paste.registered_format("Clipboard Viewer Ignore"), 0)
 
 
 if __name__ == "__main__":

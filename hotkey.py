@@ -26,6 +26,7 @@ CANCEL_DESKTOP_ID = f"{OWNER}-cancel.desktop"
 MEETING_DESKTOP_ID = f"{OWNER}-meeting.desktop"
 ASK_DESKTOP_ID = f"{OWNER}-ask.desktop"
 PAUSE_DESKTOP_ID = f"{OWNER}-pause.desktop"
+ASSIST_DESKTOP_ID = f"{OWNER}-assist.desktop"
 APPLICATIONS_DIR = pathlib.Path.home() / ".local/share/applications"
 DESKTOP_FILE = APPLICATIONS_DIR / DESKTOP_ID
 SHORTCUTS_FILE = pathlib.Path.home() / ".config/kglobalshortcutsrc"
@@ -53,7 +54,7 @@ DEFAULT_TOGGLE = "Ctrl+J" if sys.platform == "win32" else "Ctrl+Space"
 # about a shortcut nobody chose.
 DEFAULT_CANCEL = "Ctrl+Alt+J" if sys.platform == "win32" else "Ctrl+Alt+Space"
 
-# Every global shortcut in one place, because there are five of them and the
+# Every global shortcut in one place, because there are six of them and the
 # command line, the settings window and the installer each used to carry their
 # own copy of the list. `fallback` is what to register when the setting is
 # empty: only the toggle has one, since it is the key the application is
@@ -70,6 +71,9 @@ SHORTCUTS = {
                         "meeting_shortcut", ""),
     "pause": Shortcut("pause", PAUSE_DESKTOP_ID,
                       "Dikte (sertansipahitr): pause/resume the recording", "pause_shortcut", ""),
+    "assist": Shortcut("assist", ASSIST_DESKTOP_ID,
+                       "Dikte (sertansipahitr): ask about the selected text",
+                       "selection_assist_shortcut", ""),
 }
 
 # --- evdev key codes (linux/input-event-codes.h) --------------------------

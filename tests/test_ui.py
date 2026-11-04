@@ -122,6 +122,8 @@ CHANGED = {
     "assistant_cleanup": True,
     "assistant_prompt": "Answer in one sentence.",
     "assistant_shortcut": "Meta+A",
+    "selection_assist": True,
+    "selection_assist_shortcut": "Ctrl+Shift+J",
     "meeting_self_name": "Yusuf",
     "meeting_other_name": "Ayşe",
     "meeting_participants": "Mehmet",

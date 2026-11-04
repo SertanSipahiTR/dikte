@@ -1218,4 +1218,51 @@ TR = {
         "Zaten bir toplantı kaydediliyor, bu yüzden {title} kaydedilmiyor.",
     "A meeting is already being recorded, so this one is not.":
         "Zaten bir toplantı kaydediliyor, bu yüzden bu toplantı kaydedilmiyor.",
+
+    # --- asking about the selected text --------------------------------------
+    "Selected ({count} characters): {preview}": "Seçili ({count} karakter): {preview}",
+    "Nothing selected": "Seçim yok",
+    "The clipboard holds a password or something that cannot be put back as "
+    "it was, so no selection was read.":
+        "Panoda bir parola ya da olduğu gibi geri konamayacak bir şey var, seçim okunmadı.",
+    "This agent does not read the selection.": "Bu ajan seçimi okumaz.",
+    "{name} cannot be run without tools, so it is not sent the selected text.":
+        "{name} araçsız çalıştırılamıyor, bu yüzden seçili metin ona gönderilmez.",
+    "Nothing was pasted. Use Copy instead.": "Hiçbir şey yapıştırılmadı. Kopyala'yı kullan.",
+    "The window the text came from could not be brought back.":
+        "Metnin geldiği pencere öne getirilemedi.",
+    "The selection changed while the answer was on its way.":
+        "Cevap gelirken seçim değişti.",
+    "The clipboard holds a password or something that could not be put back "
+    "as it was.":
+        "Panoda bir parola ya da olduğu gibi geri konamayacak bir şey var.",
+    "Copied, but pasting failed: {error}": "Panoya kopyalandı ama yapıştırılamadı: {error}",
+    "Dikte: {name}": "Dikte: {name}",
+    "You said: {text}": "Söylediğin: {text}",
+    "About the selection ({count} characters): {preview}":
+        "Seçim ({count} karakter): {preview}",
+    "Apply": "Uygula",
+    "Replaces the selected text in the window it came from. Nothing is pasted "
+    "until you press this.":
+        "Seçili metni geldiği pencerede değiştirir. Buna basmadan hiçbir şey "
+        "yapıştırılmaz.",
+    "Cancel": "İptal",
+    "Closes this and leaves the original text alone.": "Kapatır, asıl metne dokunmaz.",
+    "Copy failed": "Kopyalanamadı",
+    "Selected text": "Seçili metin",
+    "Select some text, press this shortcut and say what you want done with it. "
+    "The answer opens in a window of its own, and nothing is pasted until you "
+    "press Apply. Claude Code and OpenRouter read the selection with no tools; "
+    "Codex and Antigravity never read it, and the question goes without it.":
+        "Bir metni seçip bu kısayola bas, ne istediğini söyle. Cevap kendi "
+        "penceresinde açılır, Uygula'ya basmadan hiçbir şey yapıştırılmaz. "
+        "Claude Code ve OpenRouter seçimi araçsız okur; Codex ve Antigravity "
+        "seçimi hiç okumaz, soru seçimsiz gider.",
+    "Ask about the selected text with its own shortcut":
+        "Seçili metin hakkında ayrı bir kısayolla sor",
+    "Only on Windows for now.": "Şimdilik yalnız Windows'ta.",
+    "Claude was given tools in a run that was to have none, so it was "
+    "stopped and its answer thrown away.":
+        "Claude'a araçsız olması gereken bir çalışmada araç verildi; çalışma "
+        "durduruldu, cevabı atıldı.",
 }

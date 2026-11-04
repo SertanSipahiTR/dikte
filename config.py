@@ -610,6 +610,10 @@ DEFAULTS = {
 
     # --- speaking a command to an agent -------------------------------------
     "assistant_shortcut": "",       # empty -> tray only
+    # Asking about the selected text (selection.py, Windows only): off until
+    # it is switched on, and no key of its own until one is picked.
+    "selection_assist": False,
+    "selection_assist_shortcut": "",
     "assistant_provider": "claude",  # a name in assistant.PROVIDERS
     "assistant_model": "sonnet",    # Claude Code: an alias, or a full model id
     "assistant_permission_mode": "auto",

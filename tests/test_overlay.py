@@ -66,6 +66,18 @@ class TheWordsSoFar(unittest.TestCase):
         self.assertEqual(ribbon.width(), overlay_module.MAX_WIDTH)
         ribbon.dismiss()
 
+    def test_a_note_shows_under_the_waveform(self):
+        ribbon = Overlay()
+        ribbon.show_recording(asking=True)
+        ribbon.set_note("Selected (7 characters): merhaba")
+        self.assertEqual(ribbon.note, "Selected (7 characters): merhaba")
+        self.assertGreater(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.grab()   # paints it, note and all
+        ribbon.show_recording(asking=True)
+        self.assertEqual(ribbon.note, "")
+        self.assertEqual(ribbon.height(), overlay_module.HEIGHT)
+        ribbon.dismiss()
+
     def test_a_new_recording_starts_with_nothing_heard(self):
         ribbon = Overlay()
         ribbon.show_recording()

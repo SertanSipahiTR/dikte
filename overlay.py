@@ -91,6 +91,9 @@ class Overlay(QWidget):
         # recording, held where the pause found it.
         self.paused = False
         self.partial = ""   # what the live transcriber has heard so far
+        # A line of its own under the waveform, shown while nothing has been
+        # heard yet: what a question about the selection is sending along.
+        self.note = ""
         self._phase = 0.0
         self._concealed = True
 
@@ -148,6 +151,7 @@ class Overlay(QWidget):
         self.seconds = 0.0
         self.paused = False
         self.partial = ""
+        self.note = ""
         self.levels = [0.0] * BARS
         self.muted = False   # a new run starts visible, whatever the last one did
         self._hide_timer.stop()
@@ -162,6 +166,7 @@ class Overlay(QWidget):
         # before it; a meeting starts with neither.
         self.paused = False
         self.partial = ""
+        self.note = ""
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS
         self._hide_timer.stop()
@@ -238,6 +243,18 @@ class Overlay(QWidget):
             self._reposition()
             self.update()
 
+    def set_note(self, text):
+        """A line under the waveform for the recording in progress, until
+        the live transcriber has words to put there instead."""
+        text = " ".join(str(text or "").split())
+        if text == self.note:
+            return
+        self.note = text
+        if self.state in LIVE:
+            self._resize_to_content()
+            self._reposition()
+            self.update()
+
     def set_paused(self, paused):
         """Held, or taken up again. The ribbon and the clock stop of their
         own accord, since nothing feeds them while it is held; the pulse
@@ -279,7 +296,7 @@ class Overlay(QWidget):
         if self.state in LIVE:
             # A meeting runs long enough to need an hours field.
             width = MIN_WIDTH + (24 if self.state == "meeting" else 0)
-            if self.partial:
+            if self.partial or self.note:
                 width, height = MAX_WIDTH, HEIGHT + PARTIAL_HEIGHT
         else:
             metrics = QFontMetrics(self._label_font())
@@ -364,7 +381,7 @@ class Overlay(QWidget):
         if self.state in LIVE:
             self._draw_waveform(painter, accent)
             self._draw_time(painter)
-            if self.partial:
+            if self.partial or self.note:
                 self._draw_partial(painter)
         else:
             self._draw_message(painter)
@@ -483,9 +500,12 @@ class Overlay(QWidget):
         box = QRectF(14, self.height() - PARTIAL_HEIGHT - 2, self.width() - 28,
                      PARTIAL_HEIGHT)
         metrics = QFontMetrics(font)
-        # The end rather than the start: the words being said are there.
-        text = metrics.elidedText(self.partial, Qt.TextElideMode.ElideLeft,
-                                  int(box.width()))
+        # The end rather than the start: the words being said are there. A
+        # note is read from its start.
+        text = (metrics.elidedText(self.partial, Qt.TextElideMode.ElideLeft,
+                                   int(box.width())) if self.partial
+                else metrics.elidedText(self.note, Qt.TextElideMode.ElideRight,
+                                        int(box.width())))
         painter.drawText(
             box, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), text
         )

@@ -485,7 +485,7 @@ class Conclude(DikteTest):
 
 class AskClaude(DikteTest):
     def run_ask(self, conf=None, events=None, code=0, stderr="", noise=(),
-                session="", prompt="book it"):
+                session="", prompt="book it", read_settings=None, **options):
         conf = conf or self.config()
         proc = FakeCli(events or [
             {"type": "system", "subtype": "init", "session_id": "abc"},
@@ -501,13 +501,16 @@ class AskClaude(DikteTest):
                 path = cmd[cmd.index("--append-system-prompt-file") + 1]
                 with open(path, encoding="utf-8") as fh:
                     instruction.append(fh.read())
+            if "--settings" in cmd and read_settings is not None:
+                with open(cmd[cmd.index("--settings") + 1], encoding="utf-8") as fh:
+                    read_settings.append(fh.read())
             return proc
 
         with only_these_tools("claude", "codex"), \
                 not_restricting(), \
                 mock.patch.object(subprocess, "Popen", side_effect=popen) as popen:
             result = assistant._ask_claude(
-                prompt, conf, session, stages.append, None)
+                prompt, conf, session, stages.append, None, **options)
         self.fed = proc.stdin.text
         self.instruction = instruction[0] if instruction else None
         return result, popen.call_args.args[0], stages
@@ -582,6 +585,84 @@ class AskClaude(DikteTest):
     def test_a_fresh_conversation_resumes_nothing(self):
         _, cmd, _ = self.run_ask()
         self.assertNotIn("--resume", cmd)
+
+    def test_a_tool_free_run_has_no_tools_no_mcp_no_session_and_no_hooks(self):
+        settings = []
+        _, cmd, _ = self.run_ask(session="abc-123", tool_free=True,
+                                 keep_session=False, read_settings=settings)
+        at = cmd.index("--tools")
+        self.assertEqual(cmd[at + 1], "")
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertIn("--no-session-persistence", cmd)
+        self.assertNotIn("--resume", cmd)
+        self.assertEqual(json.loads(settings[0]), {"disableAllHooks": True})
+
+    def test_the_hooks_file_does_not_stay_behind(self):
+        _, cmd, _ = self.run_ask(tool_free=True, keep_session=False)
+        self.assertFalse(os.path.exists(cmd[cmd.index("--settings") + 1]))
+
+    def test_a_tool_free_run_that_is_offered_tools_is_stopped(self):
+        """The flags are what take the tools away, and a later Claude may
+        read them differently: what the run says it has is checked too."""
+        offered = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": ["Bash"], "mcp_servers": []},
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": [], "mcp_servers": [{"name": "gmail", "status": "connected"}]},
+        ]
+        for init in offered:
+            with self.subTest(init=init), self.assertRaises(assistant.AssistantError):
+                self.run_ask(events=[init, {"type": "result", "session_id": "abc",
+                                            "result": "done"}],
+                             tool_free=True, keep_session=False)
+
+    def test_a_tool_free_run_that_reaches_for_a_tool_is_stopped(self):
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": [], "mcp_servers": []},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "input": {"command": "dir"}}]}},
+            {"type": "result", "session_id": "abc", "result": "done"},
+        ]
+        with self.assertRaises(assistant.AssistantError):
+            self.run_ask(events=events, tool_free=True, keep_session=False)
+
+    def test_a_tool_free_run_with_nothing_offered_answers(self):
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": [], "mcp_servers": []},
+            {"type": "result", "session_id": "abc", "result": "  done  "},
+        ]
+        result, _, _ = self.run_ask(events=events, tool_free=True, keep_session=False)
+        self.assertEqual(result[0], "done")
+
+    def test_an_ordinary_run_may_be_offered_tools(self):
+        events = [
+            {"type": "system", "subtype": "init", "session_id": "abc",
+             "tools": ["Bash"], "mcp_servers": [{"name": "gmail"}]},
+            {"type": "result", "session_id": "abc", "result": "done"},
+        ]
+        result, _, _ = self.run_ask(events=events)
+        self.assertEqual(result[0], "done")
+
+    def test_a_tool_free_run_ignores_the_deny_list(self):
+        _, cmd, _ = self.run_ask(self.config(assistant_disallowed_tools="Bash"),
+                                 tool_free=True, keep_session=False)
+        self.assertNotIn("--disallowedTools", cmd)
+
+    def test_an_ordinary_run_keeps_its_tools(self):
+        _, cmd, _ = self.run_ask()
+        self.assertNotIn("--tools", cmd)
+        self.assertNotIn("--settings", cmd)
+
+    def test_a_run_that_keeps_no_session_writes_none_back(self):
+        assistant.write_session("claude", "the-real-one")
+        self.run_ask(keep_session=False)
+        self.assertEqual(assistant.read_session("claude", 3600), "the-real-one")
+
+    def test_an_instruction_of_its_own_replaces_the_settings_one(self):
+        self.run_ask(system="Reply in plain prose.")
+        self.assertEqual(self.instruction, "Reply in plain prose.")
 
     def test_the_tools_it_may_not_touch_are_passed_on_in_the_order_given(self):
         _, cmd, _ = self.run_ask(self.config(
@@ -1103,6 +1184,72 @@ class Ask(DikteTest):
         self.assertEqual(answer, "done")
         self.assertEqual(attempts, ["stale-id", ""])
         self.assertEqual(assistant.stored_provider(), "")
+
+
+class AskWithoutTools(DikteTest):
+    """A question about selected text: no tools where that can be had, never
+    sent where it cannot, and the conversation left as it was."""
+
+    def run_with(self, conf, **options):
+        calls = []
+
+        def run(prompt, conf, session, on_stage, should_stop, **kwargs):
+            calls.append((session, kwargs))
+            return "done", ""
+
+        name = assistant.provider(conf)
+        row = assistant.AGENTS[name]._replace(run=run)
+        with only_these_tools("claude", "codex", "agy"),                 mock.patch.dict(assistant.AGENTS, {name: row}):
+            assistant.ask("fix it", conf, **options)
+        return calls
+
+    def test_claude_and_openrouter_can_run_without_tools(self):
+        for name in ("claude", "openrouter"):
+            with self.subTest(name=name):
+                self.assertTrue(assistant.can_run_tool_free(
+                    self.config(assistant_provider=name)))
+
+    def test_codex_and_antigravity_are_never_run_tool_free(self):
+        for name in ("codex", "agy"):
+            with self.subTest(name=name):
+                conf = self.config(assistant_provider=name)
+                self.assertFalse(assistant.can_run_tool_free(conf))
+                with only_these_tools("codex", "agy"),                         self.assertRaises(assistant.AssistantError):
+                    assistant.ask("fix it", conf, tool_free=True, keep_session=False)
+
+    def test_codex_and_antigravity_refuse_a_tool_free_run_themselves_too(self):
+        conf = self.config()
+        for run in (assistant._ask_codex, assistant._ask_agy):
+            with self.subTest(run=run.__name__),                     self.assertRaises(assistant.AssistantError):
+                run("fix it", conf, "", None, None, tool_free=True)
+
+    def test_a_run_without_a_session_resumes_nothing_even_when_one_is_fresh(self):
+        assistant.write_session("claude", "abc")
+        calls = self.run_with(self.config(), keep_session=False)
+        self.assertEqual(calls, [("", {"keep_session": False})])
+        self.assertEqual(assistant.read_session("claude", 3600), "abc")
+
+    def test_the_options_reach_the_agent_only_when_they_are_asked_for(self):
+        calls = self.run_with(self.config())
+        self.assertEqual(calls[0][1], {})
+        calls = self.run_with(self.config(), keep_session=False, tool_free=True,
+                              system="plain")
+        self.assertEqual(calls[0][1], {"keep_session": False, "tool_free": True,
+                                       "system": "plain"})
+
+    def test_openrouter_without_a_session_neither_reads_nor_keeps_one(self):
+        conf = self.config(assistant_provider="openrouter",
+                           openrouter_api_key="sk-or-test")
+        before = [{"role": "user", "content": "when is it"},
+                  {"role": "assistant", "content": "on Thursday"}]
+        assistant.write_session("openrouter", messages=before)
+        with fake_urlopen({"choices": [{"message": {"content": "Hello"}}]}) as calls:
+            assistant.ask("translate it", conf, keep_session=False, tool_free=True,
+                          system="Reply in plain prose.")
+        sent = json.loads(calls[0].data.decode("utf-8"))["messages"]
+        self.assertEqual([row["role"] for row in sent], ["system", "user"])
+        self.assertEqual(sent[0]["content"], "Reply in plain prose.")
+        self.assertEqual(assistant.read_messages("openrouter", 1800), before)
 
 
 class SpokenFence(DikteTest):

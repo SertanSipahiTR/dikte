@@ -191,7 +191,7 @@ class Parser(unittest.TestCase):
 
     def test_every_verb_is_wired_to_something(self):
         for verb in ("record", "toggle", "start", "stop", "cancel", "ask",
-                     "session", "transcribe", "meeting", "meetings", "history",
+                     "assist", "session", "transcribe", "meeting", "meetings", "history",
                      "config", "prompt", "devices", "models", "test-key",
                      "doctor", "shortcut", "status", "subscribe", "settings",
                      "restart", "quit", "help"):
@@ -682,7 +682,7 @@ class WithoutAnInstance(DikteTest):
         launch.assert_not_called()
 
     def test_asking_it_to_stop_when_it_is_not_going_is_not_a_failure(self):
-        for verb in ("cancel", "quit", "restart", "ask-reset", "pause"):
+        for verb in ("cancel", "quit", "restart", "ask-reset", "pause", "assist"):
             with self.subTest(verb=verb):
                 code, _, _, _ = self.run_verb([verb])
                 self.assertEqual(code, 0)
