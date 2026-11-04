@@ -34,6 +34,7 @@ import hub
 import ipc
 import meeting
 import paste
+from i18n import t
 
 NOT_RUNNING = 3
 
@@ -717,14 +718,21 @@ def cmd_test_key(opts):
     for name, who in cfg.TRANSCRIBERS.items():
         if opts.which not in (name, "all"):
             continue
+        if opts.which == "all" and name == "custom" and not conf[who.url].strip():
+            # Nobody has set one up, and a server nobody uses is not a key
+            # that failed. Asked for by name, it says what is missing.
+            results[name] = {"ok": None, "message": "no address set, skipped"}
+            continue
         try:
+            # The name in the language the rest of the answer comes in.
             message = api.key_status(name, conf.api_key(who.key),
-                                     conf[who.url], who.service)
+                                     conf[who.url], t(who.service))
             results[name] = {"ok": True, "message": message}
         except api.ApiError as exc:
             results[name] = {"ok": False, "message": str(exc)}
-    everything_ok = all(item["ok"] for item in results.values())
-    lines = [f"{'✓' if item['ok'] else '✗'} {name}: {item['message']}"
+    everything_ok = all(item["ok"] is not False for item in results.values())
+    marks = {True: "✓", False: "✗", None: "·"}
+    lines = [f"{marks[item['ok']]} {name}: {item['message']}"
              for name, item in results.items()]
     out(opts, {"ok": everything_ok, "keys": results}, "\n".join(lines))
     return 0 if everything_ok else 1
@@ -873,12 +881,18 @@ def cmd_doctor(opts):
 
     lines = [f"{'✓' if path else '✗'} {name:14} {path or 'not on your PATH'}"
              for name, path in programs.items()]
+    tick = "✓" if transcription_ready else "✗"
+    if target.provider == "local":
+        transcribing = f"{tick} {target.service} ready"
+    elif target.provider == "custom":
+        # What it needs is an address; a key it may do without, and a tick
+        # beside the word "key" read as one being there.
+        transcribing = (f"{tick} {target.service} address"
+                        + ("" if target.api_key else " (no key)"))
+    else:
+        transcribing = f"{tick} {target.service} key"
     lines += [
-        ((f"{'✓' if transcription_ready else '✗'} {target.service} ready, "
-          f"transcribing on {target.model}")
-         if target.provider == "local" else
-         (f"{'✓' if transcription_ready else '✗'} {target.service} key, "
-          f"transcribing on {target.model}")),
+        f"{transcribing}, transcribing on {target.model}",
         cleaning_up,
         f"{'✓' if checks['running'] else '·'} application "
         + ("running" if checks["running"] else "not running"),

@@ -1234,6 +1234,16 @@ TR = {
         "Pano eski hâline getirilemedi.",
     "A key was still held down, so no selection was read.":
         "Bir tuş hâlâ basılı olduğu için seçim okunmadı.",
+    "{service} address must be a plain server address, like "
+    "https://example.com/v1, with no user name, password or query.":
+        "{service} adresi yalnızca sunucu adresi olmalı, örneğin "
+        "https://example.com/v1; kullanıcı adı, parola ya da sorgu içermemeli.",
+    "the server answered but does not list its models here; type the model "
+    "name (most addresses end in /v1)":
+        "sunucu yanıt verdi ama burada modellerini listelemiyor; model adını "
+        "yaz (çoğu adres /v1 ile biter)",
+    "The server lists no models. Type the model's name.":
+        "Sunucu model listelemiyor. Model adını yaz.",
     "The window the text came from could not be brought back.":
         "Metnin geldiği pencere öne getirilemedi.",
     "The selection changed while the answer was on its way.":

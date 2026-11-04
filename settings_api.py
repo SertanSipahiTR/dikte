@@ -692,7 +692,8 @@ class ApiTab(Tab):
             key, base = self._typed_key(provider)
             # A server of one's own may take no key; its address is what
             # says there is somewhere to ask.
-            if base if provider == "custom" else key:
+            somewhere = base if provider == "custom" else key
+            if somewhere:
                 self._load_transcribe_models()
         chosen = self.cleanup_provider.currentData() or "openrouter"
         for name, key, load in (("openrouter", self.conf.openrouter_key(), self._load_models),
@@ -782,6 +783,12 @@ class ApiTab(Tab):
             self.refresh_transcribe_models.setEnabled(True)
         if error:
             self.transcribe_status.setText(t("Could not fetch the list: {error}", error=error))
+            return
+        if not models:
+            # A server with no list - whisper.cpp's - takes the model typed
+            # in, and that, with the list it had, stays as it was.
+            self.transcribe_status.setText(
+                t("The server lists no models. Type the model's name."))
             return
         current = self.transcribe_model.currentText()
         self.transcribe_model.clear()

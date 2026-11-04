@@ -455,6 +455,29 @@ class StreamingMeetingChunks(DikteTest):
         self.assertIsNot(frozen, conf)
         self.assertNotEqual(frozen["language"], conf["language"])
 
+    def test_a_meeting_on_a_server_of_one_s_own_goes_in_shorter_chunks(self):
+        """Ten minutes a chunk is more than a tunnel in front of a slow model
+        waits for; a meeting on a custom server is cut to its shorter length."""
+        source = pathlib.Path(make_wav(self.path("meeting.wav"),
+                             stereo(speech(5), speech(5)), channels=2))
+        workdir = self.path("work")
+        workdir.mkdir()
+        worker = meeting.MeetingPipeline(self.config(
+            skip_silent=False, transcribe_provider="custom",
+            custom_base_url="https://stt.example/v1"))
+        lengths = []
+
+        def transcribe(_target, path, **_kwargs):
+            with contextlib.closing(wave.open(path, "rb")) as wav:
+                lengths.append(wav.getnframes() / wav.getframerate())
+            return [(0.2, 0.4, "hello")]
+
+        with mock.patch.object(ft, "CUSTOM_CHUNK_SECONDS", 2), \
+                mock.patch.object(api, "transcribe_segments", side_effect=transcribe):
+            worker._transcribe(str(source), str(workdir))
+        self.assertGreater(len(lengths), 2)
+        self.assertLessEqual(max(lengths), 2)
+
     def test_only_one_chunk_per_channel_exists_during_transcription(self):
         source = pathlib.Path(make_wav(self.path("meeting.wav"),
                              stereo(speech(5), speech(5)), channels=2))

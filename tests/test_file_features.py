@@ -208,6 +208,15 @@ class ChunkAndSubtitleLimits(DikteTest):
         path.write_bytes(b"small")
         self.assertEqual(ft.chunk_seconds(path, 3600, "openrouter"), 900)
 
+    def test_a_server_of_one_s_own_gets_chunks_a_tunnel_can_wait_for(self):
+        """Cloudflare gives up on an answer after 100 seconds, and the slower
+        Whisper models take about a third of the audio's length."""
+        path = self.path("small.mp3")
+        path.write_bytes(b"small")
+        self.assertEqual(ft.chunk_seconds(path, 3600, "custom"),
+                         ft.CUSTOM_CHUNK_SECONDS)
+        self.assertLessEqual(ft.CUSTOM_CHUNK_SECONDS, 180)
+
     def test_speaker_chunks_are_five_minutes_with_one_minute_overlap(self):
         path = make_wav(self.path("input.wav"), silence(1))
         worker = ft.FileTranscriber(self.config())

@@ -34,6 +34,11 @@ from i18n import t
 
 UPLOAD_LIMIT = api.MULTIPART_UPLOAD_LIMIT  # what a provider takes lives in api
 MAX_CHUNK_SECONDS = 900     # keep hosted requests within a gateway's lifetime
+# A server of one's own is often reached through a tunnel, and Cloudflare's
+# gives up on an answer after 100 seconds; the slower Whisper models take
+# about a third of the audio's length. Three minutes of speech is about a
+# minute's wait, a cold model's loading included.
+CUSTOM_CHUNK_SECONDS = 180
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
@@ -497,8 +502,14 @@ def chunk_seconds(path, duration, provider=""):
         return 0.0
     size = os.path.getsize(path)
     fits = duration * limit / size * 0.95 if size > limit else duration
-    seconds = max(60.0, min(fits, MAX_CHUNK_SECONDS))
+    seconds = max(60.0, min(fits, longest_chunk(provider, MAX_CHUNK_SECONDS)))
     return 0.0 if seconds >= duration else seconds
+
+
+def longest_chunk(provider, ceiling):
+    """The most seconds of audio one request to `provider` may carry, at
+    most `ceiling`."""
+    return min(ceiling, CUSTOM_CHUNK_SECONDS) if provider == "custom" else ceiling
 
 
 # What trim_silence hands back: one entry per piece it kept, saying where the

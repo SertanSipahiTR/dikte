@@ -655,6 +655,11 @@ def custom_base(base_url, service):
     and urllib would otherwise open a file:// or ftp:// address just as
     readily. Plaintext to another machine is refused further on, by the
     policy every request passes.
+
+    Nothing but a server goes in it: no host means nowhere to send to, the
+    paths are added after a query or a fragment where they would not be
+    read as paths, and a user name and password are what the key is for -
+    and are never quoted back in the refusal.
     """
     base = (base_url or "").strip()
     if not base:
@@ -664,6 +669,15 @@ def custom_base(base_url, service):
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ApiError(t("{service} address must start with http:// or https://.",
                          service=service))
+    try:
+        host = parsed.hostname
+        parsed.port
+    except ValueError:
+        host = None
+    if not host or "@" in parsed.netloc or "?" in base or "#" in base:
+        raise ApiError(t("{service} address must be a plain server address, "
+                         "like https://example.com/v1, with no user name, "
+                         "password or query.", service=service))
     return base
 
 
@@ -1508,19 +1522,33 @@ def _openai_key_status(api_key, base_url, service):
 
 
 def custom_models(api_key, base_url, service):
-    """What a server of one's own lists, the key sent only when there is one."""
+    """What a server of one's own lists, the key sent only when there is one.
+
+    A server that marks each model with its task - Speaches does - is taken
+    at its word, and its voices are left out. One that does not lists what
+    somebody put there by hand, so all of it is offered. One with no list at
+    all - whisper.cpp's server answers /models with a 404 - offers none,
+    which says nothing against the server: the model is typed in.
+    """
     base = custom_base(base_url, service).rstrip("/")
     try:
         data = _get_json(f"{base}/models", _headers("custom", api_key))
     except ApiError as exc:
+        if exc.status == 404:
+            return []
         raise explain(exc, service) from None
-    ids = [m["id"] for m in _model_catalog(data) if m.get("id")]
-    audio = [i for i in ids if "transcribe" in i or "whisper" in i]
-    return sorted(audio or ids)
+    models = [m for m in _model_catalog(data) if m.get("id")]
+    if any("task" in m for m in models):
+        models = [m for m in models
+                  if m.get("task") == "automatic-speech-recognition"]
+    return sorted(m["id"] for m in models)
 
 
 def _custom_key_status(api_key, base_url, service):
     count = len(custom_models(api_key, base_url, service))
+    if not count:
+        return t("the server answered but does not list its models here; "
+                 "type the model name (most addresses end in /v1)")
     return t("connection works, {count} models visible", count=count)
 
 

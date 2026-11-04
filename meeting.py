@@ -266,11 +266,11 @@ class MeetingPipeline(QObject):
             # the second channel would otherwise write over the first one's.
             chunk_dir = os.path.join(workdir, speaker)
             os.makedirs(chunk_dir, exist_ok=True)
-            count = filetranscribe.wav_chunk_count(
-                path, filetranscribe.WAV_CHUNK_SECONDS)
+            seconds = filetranscribe.longest_chunk(
+                target.provider, filetranscribe.WAV_CHUNK_SECONDS)
+            count = filetranscribe.wav_chunk_count(path, seconds)
             chunks = filetranscribe.iter_wav_chunks(
-                path, chunk_dir, filetranscribe.WAV_CHUNK_SECONDS,
-                aborter=self._abort)
+                path, chunk_dir, seconds, aborter=self._abort)
             heard = []
             for index, (chunk_path, offset) in enumerate(chunks, start=1):
                 self._check()
