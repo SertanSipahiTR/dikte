@@ -214,22 +214,27 @@ class ChunkAndSubtitleLimits(DikteTest):
                            custom_transcribe_model=model,
                            openrouter_api_key="k").transcribe_target()
 
-    def test_a_slow_model_behind_a_tunnel_gets_chunks_it_can_answer_in_time(self):
-        """Cloudflare gives up on an answer after 100 seconds, and large-v3
-        takes about a third of the audio's length."""
-        self.assertEqual(ft.longest_chunk(self.target(), 900),
-                         ft.CUSTOM_CHUNK_SECONDS)
-        self.assertLessEqual(ft.CUSTOM_CHUNK_SECONDS, 180)
+    def test_every_model_behind_a_tunnel_gets_chunks_it_can_answer_in_time(self):
+        """Cloudflare gives up on an answer after 100 seconds. Four minutes
+        is answered in about a minute by large-v3 and in seconds by turbo,
+        which a quarter of an hour would leave a cold start or a request
+        queued ahead of it short of."""
+        for model in ("Systran/faster-whisper-large-v3",
+                      "deepdml/faster-whisper-large-v3-turbo-ct2",
+                      "distil-whisper/distil-large-v3"):
+            with self.subTest(model=model):
+                self.assertEqual(ft.longest_chunk(self.target(model=model), 900), 240)
+                self.assertEqual(ft.longest_chunk(self.target(model=model), 120), 120)
 
-    def test_the_full_length_where_no_tunnel_or_no_slow_model_is_in_the_way(self):
-        """Every cut is a place a word can be lost: a server on this machine,
-        a turbo model, and the hosted providers keep the long chunks."""
+    def test_the_full_length_where_no_tunnel_is_in_the_way(self):
+        """Every cut is a place a word can be lost: a server on this machine
+        and the hosted providers keep the long chunks."""
         for target in (self.target(base="http://127.0.0.1:8000/v1"),
                        self.target(base="http://[::1]:8000/v1"),
-                       self.target(model="deepdml/faster-whisper-large-v3-turbo-ct2"),
-                       self.target(model="distil-whisper/distil-large-v3"),
+                       self.target(base="http://localhost:8000/v1",
+                                   model="deepdml/faster-whisper-large-v3-turbo-ct2"),
                        self.target(provider="openrouter")):
-            with self.subTest(target=target.provider + " " + target.model):
+            with self.subTest(target=target.provider + " " + target.base_url):
                 self.assertEqual(ft.longest_chunk(target, 900), 900)
 
     def test_speaker_chunks_are_five_minutes_with_one_minute_overlap(self):

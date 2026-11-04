@@ -7,6 +7,13 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Custom server: a long recording goes to a server that is not on this
+  machine in four-minute pieces, turbo included. A quarter-hour piece of turbo
+  took about a minute, which a cold start or a request queued ahead of it could
+  push past the 100 seconds Cloudflare waits. Slow models get four minutes
+  rather than three.
+
 ## [1.8.0] — 2026-11-04
 
 ### Added
