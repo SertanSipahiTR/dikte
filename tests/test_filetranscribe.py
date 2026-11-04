@@ -354,6 +354,54 @@ class Stitch(unittest.TestCase):
         for before, after in zip(stitched, stitched[1:]):
             self.assertLessEqual(before[0], after[0])
 
+    def test_a_cut_cue_the_new_chunk_began_in_a_cue_it_did_not_keep_stays(self):
+        """The new chunk put the cut cue's opening words in a cue ending a
+        tenth before it, which is not kept: the cut cue is their only telling."""
+        collected = [(200.0, 215.0, "a"), (225.0, 238.0, "b c d")]
+        incoming = [(210.0, 224.9, "x b c"), (230.0, 245.0, "d e")]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0), [
+            (200.0, 215.0, "a"), (225.0, 230.0, "b c d"), (230.0, 245.0, "d e")])
+
+    def test_a_cue_said_over_another_is_kept_from_one_chunk(self):
+        """Two voices at once: a cue that ends before the last one starts
+        but after the new telling begins was in neither chunk's share."""
+        collected = [(230.0, 245.0, "long", 0), (241.0, 242.0, "yes", 1),
+                     (243.0, 299.0, "more", 0)]
+        incoming = [(240.5, 244.8, "long tail", 0), (241.0, 242.0, "yes", 1),
+                    (244.8, 299.5, "more", 0)]
+        stitched = ft.stitch(collected, incoming, 240.0)
+        self.assertEqual([cue[2] for cue in stitched].count("yes"), 1)
+
+    def test_a_cue_begun_before_the_new_chunk_stays_however_near_the_seam(self):
+        """Its opening is in no other chunk, however close the seam is."""
+        collected = [(200.0, 209.5, "p"), (209.5, 222.0, "WORDS q"), (222.0, 239.0, "r")]
+        incoming = [(210.3, 230.0, "q r"), (230.0, 250.0, "s")]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0), [
+            (200.0, 209.5, "p"), (209.5, 210.3, "WORDS q"),
+            (210.3, 230.0, "q r"), (230.0, 250.0, "s")])
+
+    def test_a_cue_begun_a_second_and_a_half_before_the_new_telling_stays(self):
+        collected = [(0.0, 3.0, "a"), (8.5, 12.0, "x"), (12.0, 13.0, "cut")]
+        incoming = [(6.0, 8.4, "before"), (10.0, 13.5, "x tail, cut whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 5.0), [
+            (0.0, 3.0, "a"), (8.5, 10.0, "x"), (10.0, 13.5, "x tail, cut whole")])
+
+    def test_cues_with_start_times_only_are_lined_up_like_any_other(self):
+        """A server that sends a start and no end: every cue is a moment
+        long, and the chunk is still timed."""
+        collected = [(200.0, 200.0, "a"), (220.0, 220.0, "b"), (235.0, 235.0, "c")]
+        incoming = [(210.0, 210.0, "a2"), (220.0, 220.0, "b"), (235.0, 235.0, "c"),
+                    (245.0, 245.0, "d")]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0), [
+            (200.0, 200.0, "a"), (220.0, 220.0, "b"), (235.0, 235.0, "c"),
+            (245.0, 245.0, "d")])
+
+    def test_an_untimed_chunk_is_followed_by_a_timed_one(self):
+        collected = [(0.0, 0.0, "all of chunk one")]
+        incoming = [(210.0, 220.0, "x"), (220.0, 250.0, "y")]
+        self.assertEqual(ft.stitch(collected, incoming, 210.0), [
+            (0.0, 0.0, "all of chunk one"), (210.0, 220.0, "x"), (220.0, 250.0, "y")])
+
     def test_a_chunk_with_nothing_in_it_takes_nothing_away(self):
         collected = [(0.0, 4.0, "one")]
         self.assertEqual(ft.stitch(collected, [], 3.0), collected)

@@ -661,39 +661,57 @@ def stitch(collected, incoming, offset):
     `incoming` is moved to the recording's time already, and `offset` is
     where its chunk starts. The chunks overlap, so the sentence the cut
     landed in is in both of them: cut short as the last cue of the chunk
-    before, and whole somewhere in this one. This chunk's telling of it is
-    the one that stands, from wherever it begins (the seam), and the cues
-    still run forwards.
+    before, and whole somewhere in this one. This chunk's telling stands
+    from the first of its cues that reaches past where that last cue
+    begins (the seam); its cues before that are dropped, and the cues still
+    run forwards.
 
-    The last cue gives way when this chunk heard all of it - it began after
-    this chunk did - and reaches past the seam. The cues before it are
-    whole, and this chunk's own cues ahead of the seam are not kept, so one
-    of them gives way only when it starts within a second of the seam,
-    which is the same telling put a moment apart. Any other cue stays, cut
-    off at the seam. Two chunks put the same pause tenths of a second apart,
-    and a server that answers in thirty-second blocks puts the seam in the
-    middle of one; giving way by where a cue ends lost whole sentences
-    there. What a seam can cost now is a few words said twice.
+    A cue of the chunk before that reaches past the seam gives way only
+    where this chunk is sure to have it: it began within a second of the
+    seam, which is the same telling put a moment apart, or it is the cut
+    last cue and this chunk kept every cue it had from there on. Any other
+    such cue stays, cut off at the seam. Two chunks put the same pause
+    tenths of a second apart, a server that answers in thirty-second
+    blocks puts the seam in the middle of one, and one side of a meeting
+    may speak and go quiet; giving way by where a cue ends lost whole
+    sentences there. What a seam costs now is words said twice: the part
+    of a cue that stays past the seam is told again by this chunk.
     """
     if not collected:
         return list(incoming)
-    after = collected[-1][1]
-    if incoming and all(end <= start for start, end, *_ in incoming):
-        # Text without times, from a server that gave none: nothing to line
-        # it up by, and dropping it lost the whole chunk. It goes after what
-        # came before, the times kept from running backwards.
-        return collected + [(max(start, after), max(end, after), *rest)
-                            for start, end, *rest in incoming]
+    if len(incoming) == 1 and incoming[0][1] <= incoming[0][0]:
+        # Text without times, which api.transcribe_segments hands back as one
+        # cue of no length: nothing to line it up by, and dropping it lost the
+        # whole chunk. It goes after what came before, the times kept from
+        # running backwards.
+        after = collected[-1][1]
+        start, end, *rest = incoming[0]
+        return collected + [(max(start, after), max(end, after), *rest)]
     *earlier, last = collected
-    kept = [segment for segment in incoming if segment[1] > last[0]]
-    if not kept:
+    first = next((index for index, segment in enumerate(incoming)
+                  if segment[1] > last[0]), None)
+    if first is None:
         return collected
+    # From the first on, whatever its neighbours: two voices at once put a
+    # short cue inside a long one, and it was in neither chunk's share.
+    kept = incoming[first:]
     seam = kept[0][0]
+
+    def stays(start, end, cut):
+        if end <= seam or start < offset:
+            return True
+        if start >= seam - SEAM_SLACK_SECONDS:
+            return False
+        # Begun well ahead of the seam. Of the cut cue, this chunk's telling
+        # is whole only when it dropped none of its own cues for it.
+        return not cut or first > 0
+
     head = [(start, min(end, seam), *rest) for start, end, *rest in earlier
-            if end <= seam or start < seam - SEAM_SLACK_SECONDS]
-    if last[1] <= seam or last[0] < offset:
+            if stays(start, end, cut=False)]
+    if stays(last[0], last[1], cut=True):
         head.append((last[0], min(last[1], seam), *last[2:]))
     return head + kept
+
 
 def split_text(text, timestamps):
     """Break long text into cleanup-sized blocks, never mid-line."""
