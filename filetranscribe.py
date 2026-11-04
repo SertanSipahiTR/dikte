@@ -660,17 +660,30 @@ def stitch(collected, incoming):
     The chunks overlap, so the sentence the cut landed in is in both of them:
     cut short as the last cue of the chunk before, and whole somewhere in this
     one. This chunk's telling of it is the one that stands, and the chunk before
-    gives way from wherever that telling begins, so that nothing is said twice
-    and the cues still run forwards.
+    gives way from wherever that telling begins, so that the cues still run
+    forwards.
+
+    The last cue, the one the cut ran through, gives way wherever it reaches
+    past that start. The cues before it are whole, and give way by where they
+    mostly lie, not by where they end. Two chunks put the same pause a few
+    tenths of a second apart, and a server that answers in thirty-second
+    blocks puts the new chunk's start in the middle of one: a cue dropped for
+    ending past the seam took a sentence with it that this chunk had in a cue
+    it did not keep, or had not heard at all. A cue that stays is cut off at
+    the seam; the most that is lost now is a few words said twice.
     """
     if not collected:
         return list(incoming)
-    kept = [segment for segment in incoming if segment[1] > collected[-1][0]]
+    *earlier, last = collected
+    kept = [segment for segment in incoming if segment[1] > last[0]]
     if not kept:
         return collected
     seam = kept[0][0]
-    head = [segment for segment in collected if segment[1] <= seam]
-    return (head or collected[:-1]) + kept
+    head = [(start, min(end, seam), *rest) for start, end, *rest in earlier
+            if (start + end) / 2 < seam]
+    if last[1] <= seam:
+        head.append(last)
+    return (head or earlier) + kept
 
 
 def split_text(text, timestamps):
