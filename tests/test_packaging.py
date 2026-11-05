@@ -169,7 +169,7 @@ class Version(unittest.TestCase):
         self.assertRegex(hub.VERSION, r"^\d+\.\d+\.\d+$")
 
     def test_this_release_is_1_9_1(self):
-        self.assertEqual(hub.VERSION, "1.9.1")
+        self.assertEqual(hub.VERSION, "2.0.0")
 
     def test_the_user_agents_name_the_version(self):
         """Two user agents written down twice would drift apart on a bump."""

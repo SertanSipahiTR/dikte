@@ -5,7 +5,7 @@ rather than the person who made them. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the numbering
 follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0] — 2026-11-05
 
 ### Added
 - A cleanup that changes a figure is not used. When the cleaned text has an
@@ -24,27 +24,27 @@ follows [Semantic Versioning](https://semver.org/).
   name.
 - ElevenLabs listens for your names and terms. The glossary under Cleanup
   rules, and a meeting's invitees, go to it as words to listen for (up to a
-  hundred, the names kept first), so they come out spelled right, live dictation
-  included. A request that carries them costs 20% more; a switch beside the
-  ElevenLabs settings turns it off.
+  hundred; with more, the last ones, which are the invitees), so they come
+  out spelled right, live dictation included. A request that carries them
+  costs 20% more; a switch beside the ElevenLabs settings turns it off.
 - An audio file on ElevenLabs can be told apart by speaker too, and then
   goes up in one piece instead of five-minute pieces, so a voice keeps its
   number from start to end. If the one piece fails, it is sent in pieces
   instead of again in one.
-
 - The minutes go to the people who were there as an Outlook draft. "Draft a
   mail" on the Minutes tab, or `dikte meetings mail`, opens a new mail in the
   classic Outlook that is running: the invitees in the To line (a name the
   address book does not know stays as it is written, and you are left out),
-  the calendar's subject, and the summary, the decisions and the actions
-  above your signature. It is only opened, never sent; an Outlook that is
-  not running says so.
+  the calendar's subject, and the minutes above your signature, without the
+  open questions and the timestamped moments, which stay in Dikte. It is
+  only opened, never sent; an Outlook that is not running says so.
 - The home window shows how much audio ElevenLabs has had this month, as
   counted on this machine (dictation, live dictation, meetings and files;
   a request it answered, not one that failed). An optional monthly cap
   beside the ElevenLabs settings sends meetings and audio files to your
-  custom server once it is reached, and says so when it does; dictation is
-  never held to it. The count starts again on the first of the month.
+  custom server once it is reached, when one is set up, and says so when it
+  does; dictation is never held to it. The count starts again on the first
+  of the month.
 
 ### Changed
 - A meeting on ElevenLabs sends each side in one piece instead of ten-minute
@@ -52,9 +52,9 @@ follows [Semantic Versioning](https://semver.org/).
   as accurate as the pieces (word error rate 3.0% against 2.7%, with no word
   lost or doubled in either) and came back in 17 seconds instead of 23. If
   the one piece fails, times out, comes back unreadable, empty for a side
-  that spoke, or with words for only part of it, that side is sent in
-  pieces as before; a refused key or an empty account still stops the
-  meeting with its message. Other providers send their pieces as before.
+  that spoke, or (with its quiet cut out) with words for only part of it,
+  that side is sent in pieces as before; a refused key or an empty account
+  still stops the meeting with its message. Other providers send their pieces as before.
 - The Turkish cleanup writes figures the Turkish way (12,5; 1.250.000 TL;
   %12; 14.30) and is told never to change, round or work out a figure.
 
