@@ -262,6 +262,9 @@ class MeetingPipeline(QObject):
         standing_in = api.timestamp_model_note(target)
         if standing_in:
             self._say(standing_in)
+        if conf.meeting_capped():
+            self._say(t("This month's ElevenLabs cap is reached, so this goes "
+                        "to the custom server instead."))
 
         segments = []
         for path, speaker in ((mine, "mine"), (theirs, "theirs")):
@@ -331,10 +334,13 @@ class MeetingPipeline(QObject):
                     answer = api.transcribe_segments(
                         target, encoded, language=language, prompt=hint,
                         timeout=wait, aborter=self._abort)
+                # Answered is billed, whether or not the answer is used.
+                cfg.add_usage(target.provider, length)
                 heard_until = max((cue[1] for cue in answer), default=0.0)
                 if length > PART_SECONDS and heard_until < length / 2:
                     raise api.ApiError(t("words came back for only part of it"))
             except api.EmptyTranscript as exc:
+                cfg.add_usage(target.provider, length)
                 if not self._conf["skip_silent"]:
                     return []
                 self._say(t("Transcribing {side} in one piece did not work "
@@ -387,7 +393,9 @@ class MeetingPipeline(QObject):
                         target, sent, language=language, prompt=hint,
                         aborter=self._abort)
                 except api.EmptyTranscript:
+                    cfg.add_usage(target.provider, filetranscribe.wav_seconds(sent))
                     continue
+                cfg.add_usage(target.provider, filetranscribe.wav_seconds(sent))
                 # No chunk after the last to hear what it put late again.
                 length = (filetranscribe.wav_seconds(chunk_path) if index < count
                           else float("inf"))

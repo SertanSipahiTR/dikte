@@ -39,6 +39,12 @@ follows [Semantic Versioning](https://semver.org/).
   the calendar's subject, and the summary, the decisions and the actions
   above your signature. It is only opened, never sent; an Outlook that is
   not running says so.
+- The home window shows how much audio ElevenLabs has had this month, as
+  counted on this machine (dictation, live dictation, meetings and files;
+  a request it answered, not one that failed). An optional monthly cap
+  beside the ElevenLabs settings sends meetings and audio files to your
+  custom server once it is reached, and says so when it does; dictation is
+  never held to it. The count starts again on the first of the month.
 
 ### Changed
 - A meeting on ElevenLabs sends each side in one piece instead of ten-minute

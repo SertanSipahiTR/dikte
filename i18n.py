@@ -122,6 +122,21 @@ TR = {
     "Pasted raw, cleanup failed: {error}": "Ham metin yapıştırıldı, temizleme başarısız: {error}",
     "Dikte: cleanup failed": "Dikte: temizleme başarısız",
     "Dikte: kept as it was heard": "Dikte: duyulduğu gibi bırakıldı",
+    "ElevenLabs this month: {used}": "ElevenLabs bu ay: {used}",
+    "ElevenLabs this month: {used} of {cap}": "ElevenLabs bu ay: {used} / {cap}",
+    " min a month": " dk / ay",
+    "No cap": "Sınır yok",
+    "ElevenLabs cap": "ElevenLabs sınırı",
+    "Past this many minutes of ElevenLabs audio in a calendar month, as counted "
+    "on this machine, meetings and audio files go to the custom server, when one "
+    "is set up. Dictation is never held to it. The count starts again on the "
+    "first of the month.":
+        "Bir takvim ayında, bu makinede sayılan ElevenLabs sesi bu dakikayı "
+        "geçince toplantılar ve ses dosyaları, kuruluysa kendi sunucuna gider. "
+        "Dikte hiçbir zaman buna tabi değildir. Sayım ayın birinde baştan başlar.",
+    "This month's ElevenLabs cap is reached, so this goes to the custom server "
+    "instead.":
+        "Bu ayın ElevenLabs sınırına ulaşıldı; bu, onun yerine kendi sunucuna gidiyor.",
     "Draft a mail": "Mail taslağı",
     "The summary, the decisions and the actions as a new mail in Outlook, to "
     "the people invited. It is only opened, never sent.":

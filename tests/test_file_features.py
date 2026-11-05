@@ -97,6 +97,13 @@ class AWholeFileThatFails(DikteTest):
                 self.assertGreater(len(sent), 1)
                 self.assertIn("parça", done[0][0])
 
+    def test_only_the_pieces_answered_are_counted(self):
+        import config as cfg
+        done, _, sent = self.run_file(api.ApiError("timed out", retryable=True))
+        self.assertTrue(done)
+        self.assertGreater(cfg.usage_seconds(), 20.0)   # the pieces overlap
+        self.assertLess(cfg.usage_seconds(), 40.0)
+
     def test_a_refused_key_still_stops_it(self):
         done, failed, sent = self.run_file(api.ApiError("HTTP 401: bad key", 401))
         self.assertEqual(sent, ["audio.mp3"])

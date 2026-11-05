@@ -31,6 +31,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 import api
 import cleanup
+import config as cfg
 import spawn
 from i18n import t
 
@@ -159,6 +160,9 @@ class FileTranscriber(QObject):
             self._check()
 
             target = conf.meeting_target()
+            if conf.meeting_capped():
+                self.progress.emit(t("This month's ElevenLabs cap is reached, so "
+                                     "this goes to the custom server instead."))
             speakers = speakers and bool(api.diarize_model(target))
             # The same note the meeting pipeline says over its chunks: a run
             # that takes the times is heard by another model on two of the
@@ -198,15 +202,18 @@ class FileTranscriber(QObject):
                          if count > 1 else t("Transcribing…"))
                 self.progress.emit(stage)
                 wait = whole_timeout(length)
+                sent_seconds = length
                 # No chunk after the last to hear what it put late again.
                 length = length if index < count else float("inf")
                 try:
                     if speakers:
-                        heard = heard_whole if heard_whole is not None else \
-                            self._attempt(lambda: api.transcribe_speakers(
+                        heard = heard_whole
+                        if heard is None:
+                            heard = self._attempt(lambda: api.transcribe_speakers(
                                 target, chunk_path, language=conf["language"],
                                 prompt=conf["transcribe_prompt"], timeout=wait,
                                 aborter=self._abort), stage)
+                            cfg.add_usage(target.provider, sent_seconds)
                         plain = untimed(heard)
                         heard = link_speakers(heard_before, [
                             (start + offset, end + offset, line, who)
@@ -221,6 +228,7 @@ class FileTranscriber(QObject):
                             target, chunk_path, language=conf["language"],
                             prompt=conf["transcribe_prompt"], timeout=HOSTED_TIMEOUT,
                             aborter=self._abort), stage)
+                        cfg.add_usage(target.provider, sent_seconds)
                         segments = stitch(segments, [
                             (start + offset, end + offset, line)
                             for start, end, line in within(heard, length)
@@ -234,6 +242,7 @@ class FileTranscriber(QObject):
                             timeout=HOSTED_TIMEOUT,
                             aborter=self._abort,
                         ), stage))
+                        cfg.add_usage(target.provider, sent_seconds)
                 finally:
                     if target.provider == "local" and chunk_path != wav_path:
                         os.unlink(chunk_path)
@@ -287,10 +296,12 @@ class FileTranscriber(QObject):
         self._check()
         self.progress.emit(t("Transcribing…"))
         try:
-            return api.transcribe_speakers(
+            heard = api.transcribe_speakers(
                 target, path, language=conf["language"],
                 prompt=conf["transcribe_prompt"], timeout=whole_timeout(length),
                 aborter=self._abort)
+            cfg.add_usage(target.provider, length)
+            return heard
         except (api.ApiError, ValueError, TypeError, KeyError) as exc:
             if isinstance(exc, api.ApiError) and exc.status in (401, 402, 403):
                 raise

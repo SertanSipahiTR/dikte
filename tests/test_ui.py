@@ -1500,6 +1500,16 @@ class LocalModels(DikteTest):
         self.assertIn("20%", row.text())
         self.assertTrue(row.isChecked())
 
+    def test_the_monthly_cap_is_beside_the_meetings_on_elevenlabs(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        row = window.api.elevenlabs_cap
+        self.assertFalse(window.api.stt_form.isRowVisible(row))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(row))
+        self.assertEqual(row.value(), 0)
+        row.setValue(600)
+        self.assertEqual(window.api.entered()["elevenlabs_monthly_cap_minutes"], 600)
+
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())
         self.assertTrue(window.api.cleanup_form.isRowVisible(window.api.cleanup_model_row))

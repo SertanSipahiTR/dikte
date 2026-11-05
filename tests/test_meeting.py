@@ -787,6 +787,25 @@ class WholeChannels(DikteTest):
         self.assertNotIn("Me:", text)
         self.assertIn("Other side 2: we should ship it on Friday", text)
 
+    def test_what_each_side_sent_is_counted(self):
+        self.run_meeting()
+        self.assertEqual(cfg.usage_seconds(), 10.0)
+
+    def test_the_pieces_a_side_fell_back_to_are_counted_once(self):
+        """The whole request that failed was not answered, so not billed."""
+        self.run_meeting(theirs=api.ApiError("HTTP 500: boom", 500))
+        self.assertEqual(cfg.usage_seconds(), 10.0)
+
+    def test_a_reached_cap_says_where_the_meeting_goes(self):
+        worker = self.worker(custom_base_url="https://stt.example/v1",
+                             elevenlabs_monthly_cap_minutes=1)
+        cfg.add_usage("elevenlabs", 60)
+        with mock.patch.object(worker, "_whole", return_value=[]) as whole, \
+                mock.patch.object(worker, "_chunked", return_value=[(0.0, 1.0, "x")]):
+            self.run_meeting(worker)
+        whole.assert_not_called()
+        self.assertTrue(any("custom server" in line for line in self.progress))
+
     def test_the_invite_s_head_count_does_not_cap_the_voices(self):
         """An invite to a team's list or a room is one name for many
         people; a cap of three would fold six voices into three."""

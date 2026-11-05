@@ -5,7 +5,9 @@ import contextlib
 import getpass
 import hashlib
 import copy
+import datetime
 import json
+import math
 import os
 import pathlib
 import subprocess
@@ -87,6 +89,8 @@ HISTORY_FILE = DATA_DIR / "history.jsonl"
 RECORDINGS_DIR = DATA_DIR / "recordings"
 MEETINGS_DIR = DATA_DIR / "meetings"
 MEETINGS_FILE = DATA_DIR / "meetings.jsonl"
+# The seconds of audio sent to ElevenLabs this month, counted here.
+USAGE_FILE = DATA_DIR / "usage.json"
 # The paths a user was told their recording is at. The startup sweep of the
 # temp directory spares exactly these, however the file is named and however
 # old: what was advertised is not the sweep's to take.
@@ -487,6 +491,10 @@ DEFAULTS = {
     # listens for. On, since the glossary did nothing for Scribe until it
     # was; a request that carries them costs a fifth more.
     "scribe_keyterms": True,
+    # Minutes of audio a month ElevenLabs may have for meetings and files,
+    # counted here; past them they go to the custom server, when there is
+    # one. 0 is no cap. Dictation is never held to it.
+    "elevenlabs_monthly_cap_minutes": 0,
     # Z.ai's GLM models, asked over the OpenAI-compatible endpoint a
     # coding plan key opens: a cleanup provider with no speech side of its
     # own, so it is not in TRANSCRIBERS with the rest of these.
@@ -925,8 +933,20 @@ class Config:
         return name if name == "local" or name in TRANSCRIBERS else self["transcribe_provider"]
 
     def meeting_target(self):
-        """transcribe_target() for meetings and audio files."""
-        return self._target(self.meeting_provider())
+        """transcribe_target() for meetings and audio files: the custom
+        server instead of ElevenLabs once this month's cap is reached."""
+        name = self.meeting_provider()
+        if name == "elevenlabs" and self.meeting_capped():
+            name = "custom"
+        return self._target(name)
+
+    def meeting_capped(self):
+        """ElevenLabs' monthly cap reached, with a custom server set up to
+        take the meetings instead."""
+        cap = self["elevenlabs_monthly_cap_minutes"]
+        return (isinstance(cap, (int, float)) and cap > 0
+                and bool(str(self["custom_base_url"]).strip())
+                and usage_seconds() >= cap * 60)
 
     def _target(self, name):
         """Key, endpoint and model for one provider of speech to text.
@@ -1508,6 +1528,58 @@ def _wav_duration(path):
             return recording.getnframes() / rate
     except (OSError, EOFError, wave.Error):
         return None
+
+
+def _month(now=None):
+    return (now or datetime.datetime.now()).strftime("%Y-%m")
+
+
+def _read_usage():
+    try:
+        data = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def usage_seconds(now=None):
+    """The seconds of audio sent to ElevenLabs this calendar month, as
+    counted here: a request it answered, not what its own meter says."""
+    data = _read_usage()
+    if data.get("month") != _month(now):
+        return 0.0
+    seconds = data.get("elevenlabs_seconds")
+    return float(seconds) if isinstance(seconds, (int, float)) else 0.0
+
+
+@_locked
+def add_usage(provider, seconds, now=None):
+    """Count `seconds` of audio ElevenLabs answered for. Another provider, or
+    nothing, counts for nothing; a month that has turned starts again from
+    zero. A count that cannot be written is said on stderr and stops no
+    dictation, meeting or file."""
+    if provider != "elevenlabs" or not isinstance(seconds, (int, float)) \
+            or not math.isfinite(seconds) or seconds <= 0:
+        return
+    month = _month(now)
+    data = _read_usage()
+    total = usage_seconds(now) if data.get("month") == month else 0.0
+    try:
+        make_private_dir(DATA_DIR)
+        fd, name = tempfile.mkstemp(prefix="usage-", suffix=".tmp", dir=DATA_DIR)
+        tmp = pathlib.Path(name)
+        try:
+            os.close(fd)
+            restrict_to_owner(tmp)
+            tmp.write_text(json.dumps({"month": month,
+                                       "elevenlabs_seconds": round(total + seconds, 1)}),
+                           encoding="utf-8")
+            os.replace(tmp, USAGE_FILE)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"dikte: could not count {seconds:.0f} s of ElevenLabs: {exc}",
+              file=sys.stderr)
 
 
 def _write_meetings(rows):

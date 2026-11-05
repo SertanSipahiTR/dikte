@@ -448,6 +448,8 @@ class Pipeline(QObject):
                 raise api.ApiError(t("Stopped."))
             if live:
                 raw, model = live, stream.MODEL
+                # Heard over ElevenLabs' socket, and billed as audio.
+                cfg.add_usage("elevenlabs", duration)
             else:
                 transcribing = t("Transcribing…")
                 stage(transcribing)
@@ -458,6 +460,7 @@ class Pipeline(QObject):
                     transcribing, stage,
                 )
                 model = target.model
+                cfg.add_usage(target.provider, duration)
 
             if not ask and self._stop.is_set():
                 if retry is not None:

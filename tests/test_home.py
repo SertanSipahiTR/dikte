@@ -252,6 +252,28 @@ class TheHome(DikteTest):
         self.assertIn(t("Dictation: {sound} / Cleanup: {text}",
                         sound="x", text="y").split(":")[0], text)
 
+    def test_the_month_s_elevenlabs_minutes_are_on_the_model_line(self):
+        cfg.add_usage("elevenlabs", 5400)
+        app, window = self.home(self.config(
+            transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e"))
+        window.refresh()
+        self.assertIn("ElevenLabs this month: 1 h 30 min", window.capture_models.text())
+
+    def test_the_cap_is_shown_beside_them(self):
+        cfg.add_usage("elevenlabs", 600)
+        app, window = self.home(self.config(
+            meeting_transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e",
+            elevenlabs_monthly_cap_minutes=600))
+        window.refresh()
+        self.assertIn("ElevenLabs this month: 10 min of 10 h 0 min",
+                      window.capture_models.text())
+
+    def test_no_elevenlabs_no_line(self):
+        app, window = self.home(self.config(
+            transcribe_provider="groq", groq_api_key="a-key"))
+        window.refresh()
+        self.assertNotIn("ElevenLabs", window.capture_models.text())
+
     def test_the_gear_opens_the_settings_window(self):
         """The regression that shipped once: Qt's signals hand their
         checked bool to the slot, and the settings never opened from this

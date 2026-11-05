@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 import assistant
 import cleanup
 import config as cfg
+import meeting
 import theme
 from i18n import t
 from runstate import (ASK, BUSY, DICTATION, IDLE, M_RECORDING, M_WORKING,
@@ -134,6 +135,21 @@ def processing_locations(conf):
         text = _location(cleanup.model(conf), provider,
                          "local" if provider == "local" else provider)
     return t("Dictation: {sound} / Cleanup: {text}", sound=sound, text=text)
+
+
+def credit_line(conf):
+    """This month's ElevenLabs audio as counted here, with the cap beside
+    it when there is one; "" while ElevenLabs hears nothing and has heard
+    nothing this month."""
+    seconds = cfg.usage_seconds()
+    heard_by = {conf.transcribe_target().provider, conf.meeting_provider()}
+    if "elevenlabs" not in heard_by and not seconds:
+        return ""
+    cap = conf["elevenlabs_monthly_cap_minutes"]
+    if isinstance(cap, (int, float)) and cap > 0:
+        return t("ElevenLabs this month: {used} of {cap}",
+                 used=meeting.length_label(seconds), cap=meeting.length_label(cap * 60))
+    return t("ElevenLabs this month: {used}", used=meeting.length_label(seconds))
 
 
 class HomeWindow(QWidget):
@@ -579,6 +595,9 @@ class HomeWindow(QWidget):
         self.capture_error.setText(warning)
         self.capture_error.setVisible(bool(self.capture_error.text()))
         details = processing_locations(conf)
+        credit = credit_line(conf)
+        if credit:
+            details += "\n" + credit
         self.capture_models.setText(details if self.mode == "dictation" else "")
         self.footer.setText(details)
         self.footer.setVisible(self.mode != "dictation")
