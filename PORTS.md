@@ -110,16 +110,16 @@ is shared and what has grown apart.
     and history pages (`settings.task_pages[...]`). This line's tabs are
     widgets of their own, so the home builds its own `FileTab`,
     `MinutesTab` and `HistoryTab` and owns them outright.
-  - The controller surface is this line's: `conf`, `runs.state`/`ask_state`/
-    `meeting_state`/`recorder_owner`/`paused`/`recording`,
-    `start`/`stop`/`start_ask`/`stop_ask`/`cancel_ask`/`_cancel`/
-    `_toggle_pause`/`_toggle_meeting`/`cancel_meeting`, `_recorded_seconds`,
-    `meeting_elapsed`, `meetings`, `open_settings(tab=)`, and
-    `runs.paste_override` - a capture started from the home sets its
+  - The controller surface is this line's, and public: `conf`,
+    `runs.state`/`ask_state`/`meeting_state`/`recorder_owner`/`paused`/
+    `recording`, `start`/`stop`/`start_ask`/`stop_ask`/`cancel_ask`/
+    `cancel`/`toggle_pause`/`toggle_meeting`/`cancel_meeting`/
+    `acknowledge_meeting_warning`, `recorded_seconds`,
+    `meeting.meeting_elapsed`, `meeting.meetings`, `open_settings(tab=)`,
+    and `runs.paste_override` - a capture started from the home sets its
     owner's override to False, so the text lands in the card instead of
     being pasted into whatever the click left focused; a start that is
-    refused drops it again (RunState does, for every caller). Four of these
-    are private to the controller; a public surface for them is open work.
+    refused drops it again (RunState does, for every caller).
   - A capture or a command clicked here never pastes; the card and the
     assistant page are where the words are read and copied from.
   - The system look keeps the platform's window but gives the microphone
@@ -130,7 +130,8 @@ is shared and what has grown apart.
 - **Held here by:** `tests/test_home.py` (the mic drives the app's own
   start/stop, the paste stays out of the focused window, the status
   follows the runs, the card and the assistant output read the history,
-  the palette is taken, close only hides, the model line).
+  the palette is taken, close only hides, the model line; every control
+  clicked and held to the public method it reaches, `TheControlSurface`).
 
 ## theme.py + icons/ — the desktop palettes
 
