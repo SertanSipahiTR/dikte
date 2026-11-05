@@ -253,6 +253,68 @@ class Rereview(unittest.TestCase):
         self.assertEqual(figures.changed("meet at 9", "Meet at 9:00."), [])
 
 
+class Deferred(unittest.TestCase):
+    """The forms the first versions read wrong, closed before release."""
+
+    def test_a_two_digit_figure_with_a_leading_zero(self):
+        self.assertEqual(figures.changed("05 numaralı oda", "5 numaralı oda"), [])
+        self.assertEqual(figures.changed("0532 123 45 67", "532 123 45 67"), ["532", "0532"])
+
+    def test_an_iso_date_rewritten_the_turkish_way(self):
+        self.assertEqual(figures.changed("2026-11-05 tarihinde", "05.11.2026 tarihinde"), [])
+        self.assertEqual(figures.changed("05.11.2026 tarihinde", "2026-11-05 tarihinde"), [])
+        self.assertEqual(figures.changed("2026-11-05 tarihinde", "06.11.2026 tarihinde"),
+                         ["06.11.2026", "2026", "11", "05"])
+
+    def test_numbers_the_cleanup_puts_on_a_list(self):
+        self.assertEqual(figures.changed("ilk olarak fiyat sonra vade",
+                                         "1. Fiyat\n2. Vade"), [])
+        self.assertEqual(figures.changed("fiyat 3,60 vade 30 gün",
+                                         "1) Fiyat 3,60\n2) Vade 30 gün"), [])
+        self.assertEqual(figures.changed("fiyat 3,60 vade 30 gün",
+                                         "1. Fiyat 3,75\n2. Vade 30 gün"), ["3,75", "3,60"])
+
+    def test_a_figure_that_starts_a_line_is_still_one(self):
+        self.assertEqual(figures.changed("üçüncü çeyrekte", "4. çeyrekte"), ["4"])
+
+    def test_english_number_words(self):
+        self.assertEqual(figures.changed("twelve percent", "12%"), [])
+        self.assertEqual(figures.changed("one hundred and twenty five thousand dollars",
+                                         "125000 dollars"), [])
+        self.assertEqual(figures.changed("we need forty-two boxes", "We need 42 boxes."), [])
+        self.assertEqual(figures.changed("three point five million", "3.5 million"), [])
+        self.assertEqual(figures.changed("forty two boxes", "forty-five boxes"),
+                         ["forty two"])
+
+    def test_a_fraction_as_a_share(self):
+        self.assertEqual(figures.changed("dörtte bir", "%25"), [])
+        self.assertEqual(figures.changed("dörtte üç", "0,75"), [])
+
+    def test_a_pair_written_with_a_slash(self):
+        self.assertEqual(figures.changed("yirmi dört yedi açık", "7/24 açık"), [])
+
+    def test_digit_groups_written_together(self):
+        self.assertEqual(figures.changed("0532 123 45 67", "0532 123 4567"), [])
+        self.assertEqual(figures.changed("0532 123 4567", "0532 123 45 67"), [])
+        self.assertEqual(figures.changed("12 500 TL", "12.500 TL"), [])
+
+    def test_a_k_after_digits_is_thousands(self):
+        self.assertEqual(figures.changed("150K euro", "150.000 €"), [])
+        self.assertEqual(figures.changed("150K euro", "15.000 €"), ["15.000", "150 k"])
+
+    def test_a_stamp_inside_a_sentence_is_a_figure(self):
+        self.assertEqual(figures.changed("toplantıda [12:30] dedi", "Toplantıda [12:45] dedi."),
+                         ["12:45", "12:30"])
+
+    def test_a_block_too_dense_to_line_up_is_still_checked(self):
+        import time
+        raw = " ".join(["1 2"] * 3000)
+        started = time.monotonic()
+        self.assertEqual(figures.changed(raw, raw), [])
+        self.assertEqual(figures.changed(raw, raw.replace("1 2", "1 7", 1)), ["7"])
+        self.assertLess(time.monotonic() - started, 5)
+
+
 class Odd(unittest.TestCase):
     def test_digits_the_tokenizer_does_not_read(self):
         self.assertEqual(figures.changed("on üzeri iki", "10²"), [])

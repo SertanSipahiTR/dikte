@@ -20,6 +20,7 @@ lines up with nothing in the other is what changed.
 """
 
 import re
+from collections import Counter
 from decimal import Decimal
 from itertools import accumulate
 
@@ -39,13 +40,29 @@ ORDINALS = {"ilk": 1, "birinci": 1, "ikinci": 2, "üçüncü": 3, "dördüncü":
 MONTHS = {"ocak": 1, "şubat": 2, "mart": 3, "nisan": 4, "mayıs": 5,
           "haziran": 6, "temmuz": 7, "ağustos": 8, "eylül": 9, "ekim": 10,
           "kasım": 11, "aralık": 12}
+# English, for a dictation in it: the words alone, as for Turkish.
+EN_UNITS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9}
+EN_TENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13,
+           "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+           "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30,
+           "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
+           "ninety": 90}
+EN_SCALES = {"thousand": 10 ** 3, "million": 10 ** 6, "billion": 10 ** 9,
+             "trillion": 10 ** 12}
+# Words that go on inside a number: "one hundred and twenty", "forty-two".
+JOINERS = frozenset({"and", "-"})
 # What marks the number after it as a share: "yüzde on iki" is 12, said.
 MARKERS = frozenset({"yüzde", "binde"})
 CURRENCIES = frozenset({"lira", "tl", "₺", "dolar", "euro", "avro", "$", "€"})
 # A said number before one of these is a quantity, not a turn of phrase.
 QUANTITIES = CURRENCIES | {"kuruş", "gün", "hafta", "ay", "yıl", "sene",
                            "saat", "dakika", "adet", "tane", "koli", "palet",
-                           "kişi", "kilo", "ton", "litre", "metre", "puan"}
+                           "kişi", "kilo", "ton", "litre", "metre", "puan",
+                           "percent", "dollar", "dollars", "euros", "pounds",
+                           "days", "weeks", "months", "years", "hours",
+                           "minutes", "people", "boxes", "pallets", "units",
+                           "pieces", "tons", "kilos"}
 
 # The endings Turkish strings after a number, any number of them in a row:
 # "on beşinde" (beş-i-n-de), "yirmi dörtlü", "altıdaki", "dörde".
@@ -65,13 +82,19 @@ DIGITS = re.compile(r"\d+(?:[.,:]\d+)*")
 # number; a file transcript has stamps and no labels, and a line of it that
 # says "toplam 250 koli:" keeps its figure.
 _NAME = r"[^\W\d_](?:[^\W\d_]|[.'’()-])*"
-STAMP = re.compile(r"\[\d{1,2}(?::\d{2}){1,2}\]"
+STAMP = re.compile(r"(?m)^[ \t]*\[\d{1,2}(?::\d{2}){1,2}\]"
                    rf"(?:[ \t]*{_NAME}(?:[ \t]+{_NAME}){{0,4}}(?:[ \t]+\d{{1,2}})?:(?!\d))?")
 SEPARATOR = re.compile(r"[.,:]")
+# A line that starts "1." or "2)": the number of a list, when the lines go
+# 1, 2, 3 in turn.
+LIST_MARK = re.compile(r"(?m)^[ \t]*(\d{1,2})[.)](?=[ \t])")
 
 # How many figures in a row may stand for one figure on the other side:
 # "15 Kasım 2026" for 15.11.2026, "1, 2, 3" for 1,2,3.
 RUN = 6
+# How big the table lining two rows up may grow: 2,000 figures a side is
+# about a second and 30 MB. Past it the figures are counted instead.
+CELLS = 4_000_000
 
 
 def _kind(value):
@@ -82,9 +105,11 @@ def _kind(value):
     return "hundred" if value == 100 else "scale"
 
 
-_STEMS = {**{word: (_kind(value), value) for table in (UNITS, TENS, SCALES)
+_STEMS = {**{word: (_kind(value), value)
+             for table in (UNITS, TENS, SCALES, EN_UNITS, EN_TENS, EN_SCALES)
              for word, value in table.items()},
-          "yüz": ("hundred", 100), "yarım": ("unit", HALF),
+          "yüz": ("hundred", 100), "hundred": ("hundred", 100),
+          "yarım": ("unit", HALF),
           "çeyrek": ("unit", Decimal("0.25")),
           "buçuk": ("half", HALF),
           **{word: ("ordinal", value) for word, value in ORDINALS.items()},
@@ -116,7 +141,7 @@ def _word(word):
     """
     if word in MARKERS:
         return "marker", None, True, True
-    if word in ("virgül", "nokta"):
+    if word in ("virgül", "nokta", "point"):
         return "point", 0, False, False
     stem, ending = _stem(word)
     if stem is None:
@@ -268,7 +293,9 @@ def _written(token):
     marks = SEPARATOR.findall(token)
     if not marks:
         if len(token) > 1 and token[0] == "0":
-            return [(Decimal(0), Decimal(token))]  # 0532 is not 532
+            # 0532 is not 532; 05 may be 5
+            ways = [(Decimal(0), Decimal(token))]
+            return ways + [(Decimal(token),)] if len(token) == 2 else ways
         return [(Decimal(token),)]
     thousands = all(len(group) == 3 for group in groups[1:-1])
     if set(marks) == {"."}:
@@ -285,7 +312,10 @@ def _written(token):
         return [(Decimal("".join(groups)),)]  # 1,250,000 as English writes it
     if marks[-1] == "." and set(marks[:-1]) == {","} and thousands:
         return [(Decimal(f"{''.join(groups[:-1])}.{groups[-1]}"),)]  # 1,250.50
-    return [tuple(Decimal(group) for group in groups)]  # 15.11.2026, 14:30
+    ways = [tuple(Decimal(group) for group in groups)]  # 15.11.2026, 14:30
+    if set(marks) == {"."} and len(groups) == 3 and len(groups[2]) == 4:
+        ways.append(ways[0][::-1])  # 05.11.2026 is 2026-11-05
+    return ways
 
 
 class Unit:
@@ -309,6 +339,8 @@ class Unit:
 
 def _scale(tokens, at):
     if at < len(tokens):
+        if tokens[at] == "k":
+            return 1000  # 150K
         word = _word(tokens[at])
         if word and word[0] == "scale":
             return word[1]
@@ -350,9 +382,28 @@ def _digits(tokens, at, units):
     return end + 1
 
 
+def _unlisted(text):
+    """`text` without the numbers of a numbered list: lines that start 1.,
+    2., 3. in turn are a list the cleanup laid out, not figures anybody
+    said. A line that starts "3." on its own is a figure ("3. çeyrekte")."""
+    runs, run = [], []
+    for mark in LIST_MARK.finditer(text):
+        number = int(mark.group(1))
+        if number == len(run) + 1:
+            run.append(mark)
+        else:
+            runs.append(run)
+            run = [mark] if number == 1 else []
+    runs.append(run)
+    for start, end in sorted((mark.span(1) for run in runs if len(run) > 1
+                              for mark in run), reverse=True):
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
+
+
 def _units(text):
     """The figures of `text` in order, said or written."""
-    tokens = TOKEN.findall(_lower(STAMP.sub(" ", text)))
+    tokens = TOKEN.findall(_lower(_unlisted(STAMP.sub(" ", text))))
     units, phrase = [], []
     marked = -2
     phrases = 0
@@ -395,7 +446,11 @@ def _units(text):
             if parts[-1][2]:
                 close()
         elif word is None:
-            close()
+            following = (_word(tokens[at + 1])
+                         if at + 1 < len(tokens) and tokens[at + 1][0].isalpha() else None)
+            if not (token in JOINERS and phrase and following
+                    and following[0] in ("unit", "tens", "hundred", "scale")):
+                close()
         elif word[0] == "marker":
             close()
             marked = at
@@ -445,6 +500,17 @@ def _joined(units, tokens):
             if not between and not before.written and not unit.written and \
                     _stem(tokens[before.last])[1] in ("de", "da", "te", "ta"):
                 before.readings.append(((second, first), 2))  # "üçte bir" is 1/3
+                if first and (second * 100) % first == 0:
+                    # "dörtte bir" is %25 and 0,25 too
+                    before.readings.append(((second * 100 / first,), 2))
+                    before.readings.append(((second / first,), 2))
+            if between == ["/"] and before.written and unit.written:
+                before.readings.append(((second, first), 2))  # 7/24, said "yirmi dört yedi"
+            if not between and before.written and unit.written \
+                    and before.text.isdigit() and unit.text.isdigit() \
+                    and len(before.text) > 1 and len(unit.text) > 1:
+                # "45 67" written as 4567, "12 500" as 12.500
+                before.readings.append(((Decimal(before.text + unit.text),), 2))
         kept.append(unit)
     for unit in kept:
         if not unit.written and not unit.firm and unit.last + 1 < len(tokens):
@@ -564,10 +630,30 @@ def _unbacked(side, checked, other, excuse):
             and not any(numbers in kept for numbers, _ in unit.readings)]
 
 
+def _bagged(heard, cleaned):
+    """changed() for a block with too many figures to line up in time: each
+    figure by its readings, counted, out of order. A figure lost whose
+    reading is still there is a repeat dropped, as in the lining up."""
+    have = Counter(numbers for unit in heard for numbers, _ in unit.readings)
+    added = []
+    for unit in cleaned:
+        backed = next((numbers for numbers, _ in unit.readings if have[numbers]), None)
+        if backed is not None:
+            have[backed] -= 1
+        elif unit.written:
+            added.append(unit)
+    kept = {numbers for unit in cleaned for numbers, _ in unit.readings}
+    lost = [unit for unit in heard if (unit.written or unit.firm)
+            and not any(numbers in kept for numbers, _ in unit.readings)]
+    return [unit.text for unit in added + lost]
+
+
 def changed(raw, clean):
     """The figures `clean` has that `raw` does not, then the ones it lost,
     as they are written."""
     heard, cleaned = _units(raw), _units(clean)
+    if len(heard) * len(cleaned) > CELLS:
+        return _bagged(heard, cleaned)
     added = _unbacked(cleaned, [unit.written for unit in cleaned], heard, False)
     lost = _unbacked(heard, [unit.written or unit.firm for unit in heard], cleaned,
                      True)
