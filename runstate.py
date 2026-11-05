@@ -94,6 +94,21 @@ class RunState:
         # is answered once the count is back at zero, since the run it
         # stopped is the last of them.
         self.transcripts_pending = 0
+        # Whether the recording in progress goes out to the live transcriber
+        # as it is captured, and the run waiting on that transcriber's
+        # answer: (owner, wav_path, duration, rms_values, wants_paste, profile).
+        self.live_on = False
+        self.live_run = None
+        # Recordings that landed while that answer was awaited, in order:
+        # they take their turn behind it, or the second would be pasted
+        # before the first.
+        self.after_live = []
+        # A command cancelled between its stop and its audio landing: the
+        # delivery is turned away when it comes. Held as the number of the
+        # run it was set on, so that a recording that fails instead of
+        # delivering - too short, unwritable - cannot leave it standing for
+        # the next command to walk into.
+        self.ask_cancel_pending = None
 
     # ---- dictation and the agent ------------------------------------------
 
@@ -237,6 +252,38 @@ class RunState:
         if self.state_of(owner) != target:
             self._move(owner, target)
         self.settle(owner, payload)
+
+    # ---- the live answer and the command's stop gap -------------------------
+
+    def take_live_run(self):
+        """The run waiting on the live answer, which waits no longer: None
+        when there was none."""
+        run, self.live_run = self.live_run, None
+        return run
+
+    def take_after_live(self):
+        """The runs held behind the live answer, oldest first, which are
+        held no longer."""
+        held, self.after_live = self.after_live, []
+        return held
+
+    def take_asks_after_live(self):
+        """The commands held behind another run's live answer, taken out of
+        the line; the dictations keep their places in it."""
+        held = self.take_after_live()
+        self.after_live = [run for run in held if run[0] != ASK]
+        return [run for run in held if run[0] == ASK]
+
+    def hold_ask_cancel(self):
+        """A command cancelled between its stop and its audio landing: the
+        delivery of that run, and of no other, is turned away."""
+        self.ask_cancel_pending = self.current.get(ASK)
+
+    def called_off(self, owner):
+        """Whether the run whose audio is landing is the command cancelled
+        in its stop gap."""
+        return (owner == ASK and self.ask_cancel_pending is not None
+                and self.ask_cancel_pending == self.current.get(ASK))
 
     # ---- the meeting --------------------------------------------------------
 

@@ -12,8 +12,9 @@ from unittest import mock
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtGui import QCloseEvent, QFont, QFontDatabase
-from PyQt6.QtWidgets import QApplication, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
 
+import assistant
 import cleanup
 import config as cfg
 import home_ui
@@ -22,7 +23,7 @@ import i18n
 import meeting
 import theme
 from i18n import t
-from runstate import M_IDLE, M_RECORDING, M_WORKING
+from runstate import ASK, DICTATION, M_IDLE, M_RECORDING, M_WORKING
 from tests.support import DikteTest
 from tests.test_dikte import built
 
@@ -53,7 +54,7 @@ class TheHome(DikteTest):
             transcribe_provider="groq", groq_api_key="a-key",
             meeting_transcribe_provider="elevenlabs"))
         with mock.patch.object(app, "open_settings") as opened, \
-                mock.patch.object(app, "_toggle_meeting") as toggled:
+                mock.patch.object(app, "toggle_meeting") as toggled:
             window._meeting()
         opened.assert_called_once_with(tab="api")
         toggled.assert_not_called()
@@ -288,15 +289,15 @@ class TheHome(DikteTest):
     def test_meeting_recovery_and_interruption_remain_visible_until_acknowledged(self):
         app, window = self.home()
         app.runs.meeting_started("20260930-120000")
-        app.meeting_elapsed.restart()
+        app.meeting.meeting_elapsed.restart()
         window.show_mode("meeting")
-        app._on_meeting_capture_status("recovering", "Reconnecting microphone")
+        app.meeting._on_meeting_capture_status("recovering", "Reconnecting microphone")
         window.refresh()
         self.assertIn(t("Reconnecting audio"), window.meeting_status.text())
         self.assertFalse(window.meeting_warning.isHidden())
         self.assertTrue(window.meeting_acknowledge.isHidden())
-        with mock.patch.object(app, "_show_meeting_interruption"):
-            app._on_meeting_capture_status("failed", "Audio stopped")
+        with mock.patch.object(app.meeting, "_show_meeting_interruption"):
+            app.meeting._on_meeting_capture_status("failed", "Audio stopped")
         app.runs.stop_meeting()
         app.runs.meeting_over("20260930-120000", {"ok": True})
         window.refresh()
@@ -313,9 +314,9 @@ class TheHome(DikteTest):
             with self.subTest(discard=discard):
                 app, window = self.home()
                 app.runs.meeting_started("20260930-120000")
-                app.meeting_elapsed.restart()
+                app.meeting.meeting_elapsed.restart()
                 window.show_mode("meeting")
-                app._on_meeting_capture_status("recovering", "Reconnecting microphone")
+                app.meeting._on_meeting_capture_status("recovering", "Reconnecting microphone")
                 window.meeting_cancel.click() if discard else window.meeting_button.click()
                 window.refresh()
                 self.assertEqual(app.runs.meeting_capture_state, "stopped")
@@ -332,25 +333,25 @@ class TheHome(DikteTest):
         app, window = self.home(self.config(
             transcribe_provider="groq", groq_api_key="a-key",
             openrouter_api_key="sk-or-test"))
-        app.meeting_recorder.active = True
-        app.meetings.busy = False
-        app.meetings.run.side_effect = (
-            lambda entry: setattr(app.meetings, "busy", True) or True)
+        app.meeting.meeting_recorder.active = True
+        app.meeting.meetings.busy = False
+        app.meeting.meetings.run.side_effect = (
+            lambda entry: setattr(app.meeting.meetings, "busy", True) or True)
         self.addCleanup(lambda: meeting.release_base(app.runs.meeting_base))
         window.show_mode("meeting")
         window.meeting_button.click()
         first = app.runs.meeting_base
         window.meeting_button.click()
         _, wav_path = cfg.meeting_paths(first)
-        app._on_meeting_recorded(str(wav_path), 1.0)
-        app._on_meeting_recorder_settled(str(wav_path))
+        app.meeting._on_meeting_recorded(str(wav_path), 1.0)
+        app.meeting._on_meeting_recorder_settled(str(wav_path))
         window.refresh()
         self.assertEqual(app.runs.meeting_state, M_WORKING)
         self.assertEqual(window.meeting_status.text(), t("Writing the meeting up…"))
         self.assertTrue(window.meeting_button.isEnabled())
         self.assertEqual(window.meeting_button.text(), t("Record a meeting"))
         window.meeting_button.click()
-        self.assertEqual(app.meeting_recorder.start.call_count, 2)
+        self.assertEqual(app.meeting.meeting_recorder.start.call_count, 2)
         self.assertEqual(app.runs.meeting_state, M_RECORDING)
         self.assertNotEqual(app.runs.meeting_base, first)
 
@@ -521,11 +522,11 @@ class TheHome(DikteTest):
         unkept. The worker's own word is asked instead."""
         app, window = self.home()
         app.home = window
-        app.meetings.busy = True
+        app.meeting.meetings.busy = True
         self.assertEqual(app.runs.meeting_state, M_IDLE)
         with mock.patch.object(window.file_tab, "stop"):
             app.shutdown()
-        app.meetings.stop.assert_called()
+        app.meeting.meetings.stop.assert_called()
 
     def test_the_homes_history_page_offers_no_limit_it_cannot_save(self):
         """The home has no Save: a "Keep at most" box here took an edit and
@@ -538,6 +539,139 @@ class TheHome(DikteTest):
         for _key, label in home_ui.MODES:
             with self.subTest(label=label):
                 self.assertIn(label, i18n.TR)
+
+
+def _idle(runs):
+    pass
+
+
+def _dictating(runs):
+    runs.try_start(DICTATION, lambda: True)
+
+
+def _commanding(runs):
+    runs.try_start(ASK, lambda: True)
+
+
+def _in_a_meeting(runs):
+    runs.meeting_started("20261105-120000")
+
+
+def _interrupted(runs):
+    runs.meeting_started("20261105-120000")
+    runs.meeting_capture_changed("failed", "Audio stopped")
+
+
+def _new_conversation(window):
+    return next(button for button in window.findChildren(QPushButton)
+                if button.text() == t("Start a new conversation"))
+
+
+class TheControlSurface(DikteTest):
+    """Every control on the home window reaches the application through
+    its public surface (council review D2). Each is clicked in the state
+    that shows it, with the controller method it must reach a mock, so a
+    rename behind the window fails here rather than in the user's hands.
+    No private name of the window or of the application is used."""
+
+    READY = {"transcribe_provider": "groq", "groq_api_key": "a-key",
+             "assistant_provider": "openrouter", "openrouter_api_key": "or-key"}
+
+    # (what, settings, the runs' state, the control, the method, its call)
+    CONTROLS = (
+        ("the microphone starts", {}, _idle,
+         lambda w: w.capture_button, "start", mock.call()),
+        ("the microphone stops", {}, _dictating,
+         lambda w: w.capture_button, "stop", mock.call()),
+        ("the microphone asks for transcription", {"groq_api_key": ""}, _idle,
+         lambda w: w.capture_button, "open_settings", mock.call(tab="api")),
+        ("pause", {}, _dictating,
+         lambda w: w.pause_button, "toggle_pause", mock.call()),
+        ("discard", {}, _dictating,
+         lambda w: w.cancel_button, "cancel", mock.call()),
+        ("the gear", {}, _idle,
+         lambda w: w.settings_button, "open_settings", mock.call(False)),
+        ("a command starts", {}, _idle,
+         lambda w: w.ask_button, "start_ask", mock.call()),
+        ("a command stops", {}, _commanding,
+         lambda w: w.ask_button, "stop_ask", mock.call()),
+        ("a command asks for transcription", {"groq_api_key": ""}, _idle,
+         lambda w: w.ask_button, "open_settings", mock.call(tab="api")),
+        ("a command asks for an assistant", {"openrouter_api_key": ""}, _idle,
+         lambda w: w.ask_button, "open_settings", mock.call(tab="agent")),
+        ("a command's pause", {}, _commanding,
+         lambda w: w.ask_pause, "toggle_pause", mock.call()),
+        ("a command's stop", {}, _commanding,
+         lambda w: w.ask_cancel, "cancel_ask", mock.call()),
+        ("a meeting starts", {}, _idle,
+         lambda w: w.meeting_button, "toggle_meeting", mock.call()),
+        ("a meeting ends", {}, _in_a_meeting,
+         lambda w: w.meeting_button, "toggle_meeting", mock.call()),
+        ("a meeting asks for transcription",
+         {"meeting_transcribe_provider": "elevenlabs"}, _idle,
+         lambda w: w.meeting_button, "open_settings", mock.call(tab="api")),
+        ("a meeting is discarded", {}, _in_a_meeting,
+         lambda w: w.meeting_cancel, "cancel_meeting", mock.call()),
+        ("an interruption is acknowledged", {}, _interrupted,
+         lambda w: w.meeting_acknowledge, "acknowledge_meeting_warning",
+         mock.call()),
+    )
+
+    def app(self, **settings):
+        return built(self.config(**{**self.READY, **settings}))
+
+    def test_every_control_reaches_its_public_controller_method(self):
+        for what, settings, state, control, method, expected in self.CONTROLS:
+            with self.subTest(what):
+                app = self.app(**settings)
+                state(app.runs)
+                # Patched before the window is built: the gear is bound to
+                # its method as the window is made.
+                with mock.patch.object(app, method) as reached:
+                    window = home_ui.HomeWindow(app)
+                    window.show_mode("dictation")
+                    control(window).click()
+                self.assertEqual(reached.call_args_list, [expected])
+
+    def test_a_new_conversation_is_the_assistant_s_own(self):
+        """The one control that does not reach the controller: the thread
+        is dropped where the assistant keeps it, with nothing said in the
+        corner the way the tray's reset says it."""
+        window = home_ui.HomeWindow(self.app())
+        with mock.patch.object(assistant, "clear_session") as cleared:
+            _new_conversation(window).click()
+        cleared.assert_called_once_with()
+
+    def test_the_clocks_and_the_minutes_are_read_off_the_public_surface(self):
+        app = self.app()
+        _dictating(app.runs)
+        _in_a_meeting(app.runs)
+        with mock.patch.object(app, "recorded_seconds", return_value=65.0), \
+                mock.patch.object(app.meeting, "meeting_elapsed") as clock:
+            clock.elapsed.return_value = 125000
+            window = home_ui.HomeWindow(app)
+            window.refresh()
+        self.assertIn("01:05", window.capture_status.text())
+        self.assertIn("02:05", window.meeting_status.text())
+        self.assertIs(window.minutes_tab.meetings, app.meeting.meetings)
+
+    def test_no_control_is_left_out_of_the_table(self):
+        """A control added to the window without a row above fails here.
+        The tabs the window carries are their own and tested as such; the
+        navigation, the History and Back buttons and the copies reach
+        nothing of the application."""
+        window = home_ui.HomeWindow(self.app())
+        tabs = (window.file_tab, window.minutes_tab, window.history_tab)
+        shown = {button for button in window.findChildren(QPushButton)
+                 if not any(tab.isAncestorOf(button) for tab in tabs)}
+        covered = {control(window) for _, _, _, control, _, _ in self.CONTROLS}
+        covered.add(_new_conversation(window))
+        covered.update(window.mode_buttons.values())
+        covered.update((window.copy_button, window.open_button))
+        window_only = {t("History"), t("Back to dictation"), t("Copy")}
+        left = {button.text() for button in shown - covered
+                if button.text() not in window_only}
+        self.assertEqual(left, set())
 
 
 if __name__ == "__main__":
