@@ -604,6 +604,13 @@ class CleanupPrompt(DikteTest):
         self.write_config({"ui_language": "tr"})
         self.assertEqual(cfg.Config().cleanup_prompt(), cfg.CLEANUP_PROMPT_TR)
 
+    def test_the_turkish_one_writes_figures_the_turkish_way(self):
+        """A comma for the decimals, dots for the thousands, the percent sign
+        in front, the currency after - and no figure changed."""
+        for example in ("12,5", "1.250.000", "%12", "1.250.000 TL", "14.30"):
+            self.assertIn(example, cfg.CLEANUP_PROMPT_TR)
+        self.assertIn("yuvarlama", cfg.CLEANUP_PROMPT_TR)
+
     def test_a_prompt_of_your_own(self):
         conf = self.config(cleanup_prompt="  Only fix punctuation.  ")
         self.assertEqual(conf.cleanup_prompt(), "Only fix punctuation.")
@@ -667,10 +674,131 @@ class Participants(DikteTest):
                          "Ayşe Yılmaz\nMehmet Kaya")
 
 
+class TheCreditMeter(DikteTest):
+    """Review focus 5: the seconds sent to ElevenLabs, counted here by the
+    month; a cap only ever reroutes meetings, never dictation."""
+
+    NOV = __import__("datetime").datetime(2026, 11, 5, 10, 0)
+    DEC = __import__("datetime").datetime(2026, 12, 1, 0, 0, 1)
+
+    def test_seconds_sent_to_elevenlabs_add_up(self):
+        cfg.add_usage("elevenlabs", 90.5, now=self.NOV)
+        cfg.add_usage("elevenlabs", 30, now=self.NOV)
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 120.5)
+        self.assertTrue(str(cfg.USAGE_FILE).startswith(self.root))
+
+    def test_other_providers_and_nothing_are_not_counted(self):
+        for provider, seconds in (("openai", 60), ("custom", 60), ("local", 60),
+                                  ("elevenlabs", 0), ("elevenlabs", -5),
+                                  ("elevenlabs", float("inf"))):
+            cfg.add_usage(provider, seconds, now=self.NOV)
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 0)
+        self.assertFalse(cfg.USAGE_FILE.exists())
+
+    def test_a_new_month_starts_from_nothing(self):
+        cfg.add_usage("elevenlabs", 600, now=self.NOV)
+        self.assertEqual(cfg.usage_seconds(now=self.DEC), 0)
+        cfg.add_usage("elevenlabs", 60, now=self.DEC)
+        self.assertEqual(cfg.usage_seconds(now=self.DEC), 60)
+
+    def test_a_file_that_will_not_read_counts_as_nothing(self):
+        cfg.USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        cfg.USAGE_FILE.write_text("{not json", encoding="utf-8")
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 0)
+        cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 60)
+
+    def test_a_count_that_cannot_be_written_never_stops_the_work(self):
+        with mock.patch.object(cfg.os, "replace", side_effect=OSError("disk full")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        self.assertIn("could not count", err.getvalue())
+
+    def test_a_count_is_not_worth_a_process(self):
+        """Restricting a file costs a process on Windows, before the paste;
+        the count is one number in a directory that is private already."""
+        with mock.patch.object(cfg, "restrict_to_owner") as restricted:
+            cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        restricted.assert_not_called()
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 60)
+
+    def test_a_reader_in_the_way_is_waited_out(self):
+        """The home window reads the count twice a second, and on Windows a
+        file held open for reading cannot be replaced."""
+        real, tries = os.replace, []
+
+        def replace(src, dst):
+            tries.append(dst)
+            if len(tries) < 3:
+                raise PermissionError(13, "in use")
+            real(src, dst)
+
+        cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        with mock.patch.object(cfg.os, "replace", side_effect=replace):
+            cfg.add_usage("elevenlabs", 30, now=self.NOV)
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 90)
+
+    def test_a_lock_that_cannot_be_had_stops_nothing(self):
+        with mock.patch.object(cfg, "_process_files_lock",
+                               side_effect=PermissionError(13, "locked")) as lock, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            cfg.add_usage("groq", 60, now=self.NOV)
+            lock.assert_not_called()
+            cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        self.assertIn("could not count", err.getvalue())
+
+    def capped(self, **settings):
+        values = dict(transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e",
+                      meeting_transcribe_provider="elevenlabs",
+                      custom_base_url="https://stt.example/v1",
+                      elevenlabs_monthly_cap_minutes=10)
+        values.update(settings)
+        cfg.add_usage("elevenlabs", 600)
+        return self.config(**values)
+
+    def test_a_reached_cap_sends_meetings_to_the_custom_server(self):
+        conf = self.capped()
+        self.assertTrue(conf.meeting_capped())
+        self.assertEqual(conf.meeting_target().provider, "custom")
+        self.assertEqual(conf.transcribe_target().provider, "elevenlabs")
+
+    def test_no_cap_no_custom_server_or_room_left_keeps_elevenlabs(self):
+        for settings in ({"elevenlabs_monthly_cap_minutes": 0},
+                         {"custom_base_url": ""},
+                         {"elevenlabs_monthly_cap_minutes": 11},
+                         # Addresses every request would be refused at: the
+                         # meeting would be sat through, then not transcribed.
+                         {"custom_base_url": "http://stt.example:8000/v1"},
+                         {"custom_base_url": "ftp://stt.example/v1"}):
+            with self.subTest(**settings):
+                conf = self.capped(**settings)
+                self.assertFalse(conf.meeting_capped())
+                self.assertEqual(conf.meeting_target().provider, "elevenlabs")
+                cfg.USAGE_FILE.unlink()
+
+    def test_meetings_on_another_provider_are_not_capped(self):
+        """Dictation on ElevenLabs can reach the cap while meetings go to
+        Groq; a meeting must not then be said to go to the custom server."""
+        conf = self.capped(meeting_transcribe_provider="groq", groq_api_key="gsk")
+        self.assertFalse(conf.meeting_capped())
+        self.assertEqual(conf.meeting_target().provider, "groq")
+
+    def test_the_cap_is_off_by_default(self):
+        self.assertEqual(cfg.DEFAULTS["elevenlabs_monthly_cap_minutes"], 0)
+
+
 class MeetingSettings(DikteTest):
-    def test_the_hint_carries_the_glossary_and_the_names(self):
+    def test_the_hint_carries_the_names_and_the_glossary(self):
         conf = self.config(transcribe_prompt="OpenFrame", meeting_self_name="Yusuf")
         self.assertEqual(conf.meeting_hint(), "OpenFrame\nYusuf")
+
+    def test_the_names_end_the_hint(self):
+        """A Whisper model keeps the end of a long prompt and drops its start,
+        so after a long glossary the names must still be at the end."""
+        glossary = "\n".join(f"terim{n}" for n in range(60))
+        conf = self.config(transcribe_prompt=glossary, meeting_self_name="Yusuf",
+                           meeting_participants="Ayşe Kaya")
+        self.assertTrue(conf.meeting_hint().endswith("Yusuf\nAyşe Kaya"))
 
     def test_the_hint_with_neither(self):
         self.assertEqual(cfg.Config().meeting_hint(), "")
@@ -1454,6 +1582,16 @@ class MeetingTarget(DikteTest):
         conf = self.config(meeting_transcribe_provider="openrouter",
                            openrouter_file_model="google/chirp-3")
         self.assertEqual(conf.meeting_target().file_model, "google/chirp-3")
+
+    def test_scribe_is_sent_the_glossary_as_keyterms_unless_switched_off(self):
+        """On by default: the glossary did nothing for Scribe until it was."""
+        self.assertIs(cfg.DEFAULTS["scribe_keyterms"], True)
+        conf = self.config(transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e")
+        self.assertTrue(conf.transcribe_target().keyterms)
+        self.assertTrue(conf.meeting_target().keyterms)
+        conf["scribe_keyterms"] = False
+        self.assertFalse(conf.transcribe_target().keyterms)
+        self.assertFalse(conf.meeting_target().keyterms)
 
     def test_a_provider_this_version_has_never_heard_of_is_dictation_s(self):
         """Not the hosted fallback dictation lands on: a meeting is not sent

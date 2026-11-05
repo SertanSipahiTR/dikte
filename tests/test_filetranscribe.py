@@ -7,6 +7,7 @@ made up a stamp nobody recorded.
 """
 
 import contextlib
+import io
 import os
 import time
 import unittest
@@ -950,6 +951,12 @@ class Transcriber(DikteTest):
     def test_cleanup_replaces_the_text(self):
         done, _, _, _ = self.run_chain(cleanup=True)
         self.assertEqual(done[0][0], "clean text")
+
+    def test_a_cleanup_that_changed_a_figure_leaves_the_text_as_heard(self):
+        with mock.patch.object(ft.cleanup, "run", return_value="Fiyat 3,75 TL."), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ft.FileTranscriber(self.conf)._cleanup(
+                "fiyat 3,60 TL", False, self.conf), "fiyat 3,60 TL")
 
     def test_cleanup_is_told_it_is_writing_subtitles(self):
         _, _, _, cleanup_call = self.run_chain(cleanup=True)

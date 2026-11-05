@@ -111,7 +111,7 @@ class ControllerIntegration(DikteTest):
 
     def test_completed_jobs_do_not_beep_into_a_new_recording(self):
         controller = built(self.config(transcribe_provider="groq", audio_cues=True))
-        controller.meeting_recorder.active = False
+        controller.meeting.meeting_recorder.active = False
         with mock.patch.object(controller.cues, "play") as play:
             controller.start()
             play.assert_called_once_with("start")
@@ -129,14 +129,14 @@ class ControllerIntegration(DikteTest):
         order = []
         with mock.patch.object(controller.cues, "cancel",
                                side_effect=lambda: order.append("cancel")), \
-                mock.patch.object(controller.meeting_recorder, "start",
+                mock.patch.object(controller.meeting.meeting_recorder, "start",
                                   side_effect=lambda *_: order.append("capture") or True):
             controller.start_meeting()
         self.assertEqual(order[:2], ["cancel", "capture"])
 
     def test_finishing_capture_suppresses_cues(self):
         controller = built(self.config(audio_cues=True))
-        controller._meeting_finishing = True
+        controller.meeting._meeting_finishing = True
         with mock.patch.object(controller.cues, "play") as play:
             controller._cue("done")
         play.assert_not_called()

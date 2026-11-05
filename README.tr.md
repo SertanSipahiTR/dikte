@@ -221,6 +221,7 @@ paths.py          bunların her sistemde nerede durduğu, eski yerden taşınma
 audio.py          PCM kaydı: diktede pw-record ya da ffmpeg, toplantıda ffmpeg ve hoparlör
 stream.py         konuşurken yazıya çevirme, ElevenLabs'ın gerçek zamanlı soketi üzerinden
 meeting.py        kanal ayırma, konuşmacı etiketi, temizleme, tutanak
+meetingcontrol.py çalışan uygulamanın toplantı ve Teams denetimi
 assistant.py      dikteyi Claude Code, Codex, Antigravity ya da OpenRouter'dan geçirme
 api.py            transkript ve temizleme istekleri (yalnız stdlib)
 cleanup.py        transkripti kim temizler: OpenRouter, Google, Z.ai, burası, Claude, Codex ya da Antigravity

@@ -5,7 +5,9 @@ import contextlib
 import getpass
 import hashlib
 import copy
+import datetime
 import json
+import math
 import os
 import pathlib
 import subprocess
@@ -87,6 +89,8 @@ HISTORY_FILE = DATA_DIR / "history.jsonl"
 RECORDINGS_DIR = DATA_DIR / "recordings"
 MEETINGS_DIR = DATA_DIR / "meetings"
 MEETINGS_FILE = DATA_DIR / "meetings.jsonl"
+# The seconds of audio sent to ElevenLabs this month, counted here.
+USAGE_FILE = DATA_DIR / "usage.json"
 # The paths a user was told their recording is at. The startup sweep of the
 # temp directory spares exactly these, however the file is named and however
 # old: what was advertised is not the sweep's to take.
@@ -148,9 +152,15 @@ YAP:
   benzer bir kelime biçiminde gelir, cümlede anlamsız durur. Cümleyi oku, gerçekte
   ne söylendiğini çıkar ve onu yaz. Çevredeki metin hangi kelime olduğunu net
   etmiyorsa tahmin etme, geleni olduğu gibi bırak
+- Tutar, oran, miktar, tarih ve saat bildiren sayıları rakamla ve Türkçe
+  yazımla yaz: ondalıkta virgül (12,5), binlikte nokta (1.250.000), yüzde
+  işareti önde (%12), para birimi sonda (1.250.000 TL), saatte nokta (14.30).
+  "Bir şey", "bir an" gibi sayı bildirmeyen kullanımları olduğu gibi bırak
 
 YAPMA:
 - Özetleme, kısaltma, genişletme
+- Sayıları, tutarları, oranları ve tarihleri değiştirme, yuvarlama ya da
+  hesaplama; söylenen rakam neyse o kalsın
 - Kelimeleri eş anlamlılarıyla değiştirme, üslubu değiştirme
 - Kendi cümleni ekleme, yorum yapma, metindeki soruları yanıtlama
 - Dili çevirme; metin hangi dildeyse o dilde kalsın
@@ -300,10 +310,11 @@ heading.
 RULES
 - Write only what was said. Do not add advice, context or conclusions of your
   own, and do not fill a gap with something plausible
-- The remote side may be several people under one label. Give a line a personal
-  name only when the transcript itself makes it clear who was speaking, because
-  they were addressed by name or introduced themselves. Otherwise leave the
-  label alone
+- The remote side may be several people under one label, or told apart by
+  voice and numbered ("Other side 1", "Other side 2"): a number tells voices
+  apart and is not a name. Give a line a personal name only when the transcript
+  itself makes it clear who was speaking, because they were addressed by name or
+  introduced themselves. Otherwise leave the label alone
 - When something was said but came through unclearly, write that it is unclear
   instead of guessing
 - Do not reproduce the transcript; it is kept alongside your text anyway
@@ -344,10 +355,11 @@ Boş kalan bölümü hiç yazma; bir başlığın altına asla "yok" yazma.
 KURALLAR
 - Yalnızca konuşulanı yaz. Kendi tavsiyeni, yorumunu ya da çıkarımını ekleme,
   boşluğu kulağa doğru gelen bir şeyle doldurma
-- Karşı taraf tek bir etiketin altında birden fazla kişi olabilir. Bir satıra
-  ancak transkriptin kendisi kimin konuştuğunu açık ediyorsa (adıyla hitap
-  edilmişse ya da kendini tanıtmışsa) kişi adı yaz. Aksi halde etiketi olduğu
-  gibi bırak
+- Karşı taraf tek bir etiketin altında birden fazla kişi olabilir ya da sesine
+  göre ayrılıp numaralanmış olabilir ("Karşı taraf 1", "Karşı taraf 2"): numara
+  sesleri ayırır, isim değildir. Bir satıra ancak transkriptin kendisi kimin
+  konuştuğunu açık ediyorsa (adıyla hitap edilmişse ya da kendini tanıtmışsa)
+  kişi adı yaz. Aksi halde etiketi olduğu gibi bırak
 - Bir şey söylendiği halde anlaşılmaz geldiyse, tahmin etmek yerine belirsiz
   olduğunu yaz
 - Transkripti tekrar yazma; zaten senin metninin yanında duruyor
@@ -475,6 +487,14 @@ DEFAULTS = {
     # (stream.py): the transcript is there when the recording stops. Off
     # until somebody turns it on: it is a second way of being billed.
     "elevenlabs_live": False,
+    # The glossary and a meeting's invitees sent to Scribe as the terms it
+    # listens for. On, since the glossary did nothing for Scribe until it
+    # was; a request that carries them costs a fifth more.
+    "scribe_keyterms": True,
+    # Minutes of audio a month ElevenLabs may have for meetings and files,
+    # counted here; past them they go to the custom server, when there is
+    # one. 0 is no cap. Dictation is never held to it.
+    "elevenlabs_monthly_cap_minutes": 0,
     # Z.ai's GLM models, asked over the OpenAI-compatible endpoint a
     # coding plan key opens: a cleanup provider with no speech side of its
     # own, so it is not in TRANSCRIBERS with the rest of these.
@@ -913,8 +933,22 @@ class Config:
         return name if name == "local" or name in TRANSCRIBERS else self["transcribe_provider"]
 
     def meeting_target(self):
-        """transcribe_target() for meetings and audio files."""
-        return self._target(self.meeting_provider())
+        """transcribe_target() for meetings and audio files: the custom
+        server instead of ElevenLabs once this month's cap is reached."""
+        name = self.meeting_provider()
+        if name == "elevenlabs" and self.meeting_capped():
+            name = "custom"
+        return self._target(name)
+
+    def meeting_capped(self):
+        """Meetings on ElevenLabs and its monthly cap reached, with a custom
+        server ready to take them instead: one every request would be refused
+        at would only let a meeting be sat through before saying so."""
+        cap = self["elevenlabs_monthly_cap_minutes"]
+        return (self.meeting_provider() == "elevenlabs"
+                and isinstance(cap, (int, float)) and cap > 0
+                and self._ready("custom")
+                and usage_seconds() >= cap * 60)
 
     def _target(self, name):
         """Key, endpoint and model for one provider of speech to text.
@@ -940,7 +974,8 @@ class Config:
         return api.Target(name, service, self.api_key(who.key),
                           self[who.url], self[who.model],
                           file_model=self["openrouter_file_model"]
-                          if name == "openrouter" else "")
+                          if name == "openrouter" else "",
+                          keyterms=bool(self["scribe_keyterms"]))
 
     def transcribe_ready(self):
         """Whether dictation could run right now, without opening Settings."""
@@ -1066,7 +1101,10 @@ class Config:
         return prompt
 
     def meeting_hint(self, extra=""):
-        """The transcription hint: the dictation glossary plus the names."""
+        """The transcription hint: the dictation glossary, then the names.
+        A Whisper model keeps the end of a long prompt and Scribe the last
+        hundred terms, so a long glossary does not leave the people in the
+        meeting out."""
         return "\n".join(x for x in (self["transcribe_prompt"].strip(),
                                      self.participants(extra)) if x)
 
@@ -1493,6 +1531,73 @@ def _wav_duration(path):
             return recording.getnframes() / rate
     except (OSError, EOFError, wave.Error):
         return None
+
+
+def _month(now=None):
+    return (now or datetime.datetime.now()).strftime("%Y-%m")
+
+
+def _read_usage():
+    try:
+        data = json.loads(USAGE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def usage_seconds(now=None):
+    """The seconds of audio sent to ElevenLabs this calendar month, as
+    counted here: a request it answered, not what its own meter says."""
+    data = _read_usage()
+    if data.get("month") != _month(now):
+        return 0.0
+    seconds = data.get("elevenlabs_seconds")
+    return float(seconds) if isinstance(seconds, (int, float)) else 0.0
+
+
+def add_usage(provider, seconds, now=None):
+    """Count `seconds` of audio ElevenLabs answered for. Another provider, or
+    nothing, counts for nothing; a month that has turned starts again from
+    zero. A count that cannot be written is said on stderr and stops no
+    dictation, meeting or file."""
+    if provider != "elevenlabs" or not isinstance(seconds, (int, float)) \
+            or not math.isfinite(seconds) or seconds <= 0:
+        return
+    try:
+        _count_usage(seconds, now)
+    except OSError as exc:
+        print(f"dikte: could not count {seconds:.0f} s of ElevenLabs: {exc}",
+              file=sys.stderr)
+
+
+@_locked
+def _count_usage(seconds, now):
+    month = _month(now)
+    data = _read_usage()
+    total = usage_seconds(now) if data.get("month") == month else 0.0
+    make_private_dir(DATA_DIR)
+    fd, name = tempfile.mkstemp(prefix="usage-", suffix=".tmp", dir=DATA_DIR)
+    tmp = pathlib.Path(name)
+    try:
+        os.close(fd)
+        # Not restricted on its own, as the history is: it is one number, in
+        # a directory that is private already, and a restriction costs a
+        # process on Windows before every paste.
+        tmp.write_text(json.dumps({"month": month,
+                                   "elevenlabs_seconds": round(total + seconds, 1)}),
+                       encoding="utf-8")
+        for attempt in range(10):
+            try:
+                os.replace(tmp, USAGE_FILE)
+                break
+            except PermissionError:
+                # On Windows a file someone is reading cannot be replaced,
+                # and the home window reads this one twice a second.
+                if attempt == 9:
+                    raise
+                time.sleep(0.01)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _write_meetings(rows):

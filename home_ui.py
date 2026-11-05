@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 import assistant
 import cleanup
 import config as cfg
+import meeting
 import theme
 from i18n import t
 from runstate import (ASK, BUSY, DICTATION, IDLE, M_RECORDING, M_WORKING,
@@ -134,6 +135,21 @@ def processing_locations(conf):
         text = _location(cleanup.model(conf), provider,
                          "local" if provider == "local" else provider)
     return t("Dictation: {sound} / Cleanup: {text}", sound=sound, text=text)
+
+
+def credit_line(conf):
+    """This month's ElevenLabs audio as counted here, with the cap beside
+    it when there is one; "" while ElevenLabs hears nothing and has heard
+    nothing this month."""
+    seconds = cfg.usage_seconds()
+    heard_by = {conf.transcribe_target().provider, conf.meeting_provider()}
+    if "elevenlabs" not in heard_by and not seconds:
+        return ""
+    cap = conf["elevenlabs_monthly_cap_minutes"]
+    if isinstance(cap, (int, float)) and cap > 0:
+        return t("ElevenLabs this month: {used} of {cap}",
+                 used=meeting.length_label(seconds), cap=meeting.length_label(cap * 60))
+    return t("ElevenLabs this month: {used}", used=meeting.length_label(seconds))
 
 
 class HomeWindow(QWidget):
@@ -327,7 +343,7 @@ class HomeWindow(QWidget):
         layout.addLayout(actions)
         layout.addWidget(_label(t("Minutes")))
         # The settings window's own minutes tab, carried whole.
-        self.minutes_tab = MinutesTab(self.conf, self.controller.meetings)
+        self.minutes_tab = MinutesTab(self.conf, self.controller.meeting.meetings)
         self.minutes_tab.load()
         self.minutes_tab.setMinimumHeight(245)
         layout.addWidget(self.minutes_tab, 1)
@@ -550,7 +566,7 @@ class HomeWindow(QWidget):
         busy = app.runs.state == BUSY
         title = t("Ready to speak") if ready else t("Set up transcription")
         if recording:
-            seconds = int(app._recorded_seconds())
+            seconds = int(app.recorded_seconds())
             title = (t("Paused") if app.runs.paused else t("Recording"))
             title += f"  {seconds // 60:02d}:{seconds % 60:02d}"
         elif busy:
@@ -579,6 +595,9 @@ class HomeWindow(QWidget):
         self.capture_error.setText(warning)
         self.capture_error.setVisible(bool(self.capture_error.text()))
         details = processing_locations(conf)
+        credit = credit_line(conf)
+        if credit:
+            details += "\n" + credit
         self.capture_models.setText(details if self.mode == "dictation" else "")
         self.footer.setText(details)
         self.footer.setVisible(self.mode != "dictation")
@@ -594,7 +613,7 @@ class HomeWindow(QWidget):
                  "Use headphones.")
         title = t("Meeting")
         if state == M_RECORDING:
-            seconds = int(app.meeting_elapsed.elapsed() / 1000)
+            seconds = int(app.meeting.meeting_elapsed.elapsed() / 1000)
             title = t("Recording") + f"  {seconds // 60:02d}:{seconds % 60:02d}"
             if app.runs.meeting_capture_state == "recovering":
                 title = t("Reconnecting audio") + f"  {seconds // 60:02d}:{seconds % 60:02d}"
@@ -715,12 +734,12 @@ class HomeWindow(QWidget):
         self.refresh()
 
     def _pause(self):
-        self.controller._toggle_pause()
+        self.controller.toggle_pause()
         self.refresh()
 
     def _cancel_capture(self):
         if self.controller.runs.state == RECORDING:
-            self.controller._cancel()
+            self.controller.cancel()
         self.refresh()
 
     def _cancel_ask(self):
@@ -732,7 +751,7 @@ class HomeWindow(QWidget):
                 and not self.controller.runs.meeting_recording:
             self.controller.open_settings(tab="api")
         else:
-            self.controller._toggle_meeting()
+            self.controller.toggle_meeting()
         self.refresh()
 
     def _cancel_meeting(self):

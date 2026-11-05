@@ -82,6 +82,7 @@ CHANGED = {
     "elevenlabs_api_key": "sk_eleven-test-key",
     "elevenlabs_transcribe_model": "scribe_v1",
     "elevenlabs_live": True,
+    "scribe_keyterms": False,
     "custom_base_url": "https://stt.example/v1",
     "custom_api_key": "custom-test-key",
     "custom_transcribe_model": "Systran/faster-whisper-large-v3",
@@ -177,6 +178,48 @@ class MinutesRecordingWarnings(DikteTest):
         self.assertEqual(self.tab.minutes_status.text(), "Done: Kickoff")
         self.assertIn("Some audio is missing.", self.tab.minutes_warning.text())
         self.assertFalse(self.tab.minutes_warning.isHidden())
+
+    def written_up(self, status="done"):
+        cfg.save_meeting(dict(meeting.new_entry(self.base, 120), status=status,
+                              title="Kickoff", participants="Ali\nAyşe"))
+        doc_path, _ = cfg.meeting_paths(self.base)
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text(meeting.build_document(
+            "Kickoff", "2026-09-30 12:00", 120, "## Summary\nGood.", "[00:00] Me: hi"),
+            encoding="utf-8")
+        self.tab.load()
+
+    def mail(self, **draft):
+        class Inline:
+            def __init__(self, target, args=(), daemon=None):
+                self.run = lambda: target(*args)
+
+            def start(self):
+                self.run()
+
+        with mock.patch.object(settings_minutes.outlook, "draft_mail", **draft) as call, \
+                mock.patch.object(settings_minutes.threading, "Thread", Inline):
+            self.tab.minutes_mail.click()
+        return call
+
+    def test_written_up_minutes_open_as_a_mail_draft(self):
+        self.written_up()
+        self.assertTrue(self.tab.minutes_mail.isEnabled())
+        call = self.mail()
+        to, subject, html = call.call_args.args
+        self.assertEqual((to, subject), (["Ali", "Ayşe"], "Kickoff"))
+        self.assertIn("Good.", html)
+        self.assertEqual(self.tab.minutes_status.text(), "A draft is open in Outlook.")
+
+    def test_an_outlook_it_cannot_reach_is_said_on_the_tab(self):
+        self.written_up()
+        import outlook
+        self.mail(side_effect=outlook.Unavailable("Outlook is not running."))
+        self.assertEqual(self.tab.minutes_status.text(), "Outlook is not running.")
+
+    def test_minutes_not_written_yet_cannot_be_mailed(self):
+        self.written_up(status="transcribed")
+        self.assertFalse(self.tab.minutes_mail.isEnabled())
 
     def test_warning_remains_with_no_document_and_pipeline_failure(self):
         row = dict(meeting.new_entry(self.base, 120), recording_error="capture failed")
@@ -1444,6 +1487,28 @@ class LocalModels(DikteTest):
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))
         select_data(window.api.transcribe_provider, "elevenlabs")
         self.assertTrue(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))
+
+    def test_the_keyterms_switch_is_there_wherever_scribe_hears_and_says_its_price(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        row = window.api.scribe_keyterms
+        self.assertFalse(window.api.stt_form.isRowVisible(row))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(row))
+        select_data(window.api.meeting_provider, "")
+        select_data(window.api.transcribe_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(row))
+        self.assertIn("20%", row.text())
+        self.assertTrue(row.isChecked())
+
+    def test_the_monthly_cap_is_beside_the_meetings_on_elevenlabs(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        row = window.api.elevenlabs_cap
+        self.assertFalse(window.api.stt_form.isRowVisible(row))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(row))
+        self.assertEqual(row.value(), 0)
+        row.setValue(600)
+        self.assertEqual(window.api.entered()["elevenlabs_monthly_cap_minutes"], 600)
 
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())

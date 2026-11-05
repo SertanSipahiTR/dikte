@@ -48,6 +48,69 @@ class LinkSpeakers(unittest.TestCase):
         self.assertEqual([who for *_, who in out], [0, 1])
 
 
+class AWholeFileThatFails(DikteTest):
+    """Review focus 2 on the file path: one request that fails costs the
+    head start, never the file - and is not sent whole again and again."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = make_wav(self.path("input.wav"), tone(20.0))
+        self.conf = self.config(meeting_transcribe_provider="elevenlabs",
+                                elevenlabs_api_key="sk_e")
+
+    def run_file(self, failure):
+        worker = ft.FileTranscriber(self.conf)
+        done, failed, sent = [], [], []
+        worker.finished.connect(lambda *args: done.append(args))
+        worker.failed.connect(failed.append)
+
+        def encode(path, workdir, name, aborter=None):
+            out = os.path.join(workdir, name)
+            with open(path, "rb") as src, open(out, "wb") as dst:
+                dst.write(src.read())
+            return out
+
+        def speakers(_target, path, **_kwargs):
+            sent.append(os.path.basename(path))
+            if os.path.basename(path) == "audio.mp3":
+                raise failure
+            return [(0.0, 1.0, "parça", "A")]
+
+        with mock.patch.object(ft, "_to_wav", side_effect=lambda *a, **k: self.source), \
+                mock.patch.object(ft, "_to_mp3", side_effect=encode), \
+                mock.patch.object(ft, "DIARIZE_CHUNK_SECONDS", 8), \
+                mock.patch.object(ft, "DIARIZE_OVERLAP_SECONDS", 2), \
+                mock.patch.object(ft, "RETRY_WAIT", 0), \
+                mock.patch.object(ft.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch.object(api, "transcribe_speakers", side_effect=speakers):
+            worker._work(self.source, True, False, speakers=True)
+        return done, failed, sent
+
+    def test_it_goes_in_pieces_after_one_try(self):
+        for failure in (api.ApiError("Could not connect: timed out", retryable=True),
+                        api.ApiError("HTTP 503: busy", 503, retryable=True),
+                        ValueError("start: n/a")):
+            with self.subTest(failure=repr(failure)):
+                done, failed, sent = self.run_file(failure)
+                self.assertEqual(failed, [])
+                self.assertEqual(sent.count("audio.mp3"), 1)
+                self.assertGreater(len(sent), 1)
+                self.assertIn("parça", done[0][0])
+
+    def test_only_the_pieces_answered_are_counted(self):
+        import config as cfg
+        done, _, sent = self.run_file(api.ApiError("timed out", retryable=True))
+        self.assertTrue(done)
+        self.assertGreater(cfg.usage_seconds(), 20.0)   # the pieces overlap
+        self.assertLess(cfg.usage_seconds(), 40.0)
+
+    def test_a_refused_key_still_stops_it(self):
+        done, failed, sent = self.run_file(api.ApiError("HTTP 401: bad key", 401))
+        self.assertEqual(sent, ["audio.mp3"])
+        self.assertEqual(done, [])
+        self.assertIn("bad key", failed[0])
+
+
 class Speakers(DikteTest):
     def setUp(self):
         super().setUp()
@@ -103,6 +166,18 @@ class Speakers(DikteTest):
         done, call = self.run_chain(True, [])
         call.assert_not_called()
         self.assertEqual(done[0][0], "[00:00] plain")
+
+    def test_scribe_labels_the_speakers_of_a_file_itself(self):
+        for key, value in (("transcribe_provider", "elevenlabs"),
+                           ("elevenlabs_api_key", "sk_e"),
+                           ("transcribe_prompt", "Paraşüt")):
+            self.conf[key] = value
+        done, call = self.run_chain(True, [(0.0, 1.0, "hi", "speaker_1"),
+                                           (2.0, 3.0, "yo", "speaker_0")])
+        self.assertEqual(done[0][0], "[00:00] Speaker 1: hi\n[00:02] Speaker 2: yo")
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(call.call_args.kwargs["prompt"], "Paraşüt")
+        self.assertEqual(call.call_args.kwargs["timeout"], ft.whole_timeout(20.0))
 
 
 class FileRecovery(DikteTest):
@@ -251,6 +326,57 @@ class ChunkAndSubtitleLimits(DikteTest):
             worker._chunks(path, self.root, target, False, speakers=True)
         cut.assert_called_once_with(path, self.root, 300, 60)
 
+    def test_a_file_scribe_can_take_whole_goes_up_whole_with_speakers(self):
+        """One request numbers the voices once: no chunk can call the same
+        person by two numbers, and no cut can lose a word."""
+        path = make_wav(self.path("input.wav"), silence(1))
+        worker = ft.FileTranscriber(self.config())
+        target = api.Target("elevenlabs", "ElevenLabs", "key", api.ELEVENLABS_URL,
+                            "scribe_v2")
+        encoded = self.path("audio.mp3")
+        for timestamps in (False, True):
+            with self.subTest(timestamps=timestamps), \
+                    mock.patch.object(ft, "_to_mp3", return_value=encoded), \
+                    mock.patch.object(ft.os.path, "getsize", return_value=1000), \
+                    mock.patch.object(ft, "wav_seconds", return_value=2 * 3600), \
+                    mock.patch.object(ft, "split_wav") as cut:
+                chunks = worker._chunks(path, self.root, target, timestamps,
+                                        speakers=True)
+            cut.assert_not_called()
+            self.assertEqual(chunks, [(encoded, 0.0, 2 * 3600)])
+
+    def test_without_an_encoder_a_file_is_not_sent_whole(self):
+        """The WAV is five times the MP3 and the whole body is held in memory
+        on its way up: three hours of it would be a gigabyte."""
+        path = make_wav(self.path("input.wav"), silence(1))
+        worker = ft.FileTranscriber(self.config())
+        target = api.Target("elevenlabs", "ElevenLabs", "key", api.ELEVENLABS_URL,
+                            "scribe_v2")
+        with mock.patch.object(ft, "_to_mp3", side_effect=lambda p, *a: p), \
+                mock.patch.object(ft, "wav_seconds", return_value=3 * 3600), \
+                mock.patch.object(ft, "split_wav", return_value=[(path, 0.0)]) as cut:
+            worker._chunks(path, self.root, target, True, speakers=True)
+        cut.assert_called_once_with(path, self.root, ft.DIARIZE_CHUNK_SECONDS,
+                                    ft.DIARIZE_OVERLAP_SECONDS)
+
+    def test_without_speakers_scribe_keeps_the_usual_chunks(self):
+        path = make_wav(self.path("input.wav"), silence(1))
+        worker = ft.FileTranscriber(self.config())
+        target = api.Target("elevenlabs", "ElevenLabs", "key", api.ELEVENLABS_URL,
+                            "scribe_v2")
+        with mock.patch.object(ft, "_to_mp3", side_effect=lambda p, *a: p), \
+                mock.patch.object(ft, "wav_seconds", return_value=1200), \
+                mock.patch.object(ft, "split_wav", return_value=[(path, 0.0)]) as cut:
+            worker._chunks(path, self.root, target, True)
+        cut.assert_called_once_with(path, self.root, ft.MAX_CHUNK_SECONDS,
+                                    ft.OVERLAP_SECONDS)
+
+    def test_the_wait_for_one_request_grows_with_what_it_carries(self):
+        self.assertEqual(ft.whole_timeout(60), ft.HOSTED_TIMEOUT)
+        self.assertEqual(ft.whole_timeout(ft.DIARIZE_CHUNK_SECONDS), ft.HOSTED_TIMEOUT)
+        self.assertGreater(ft.whole_timeout(3 * 3600), ft.HOSTED_TIMEOUT)
+        self.assertGreater(ft.whole_timeout(3 * 3600), ft.whole_timeout(3600))
+
     def test_two_voices_in_one_second_keep_their_individual_srt_times(self):
         text = "[00:00] Speaker 1: Yes.\n[00:00] Speaker 2: Right."
         result = ft.to_srt(text, [(0.0, 0.2, "Yes."), (0.5, 0.9, "Right.")])
@@ -278,14 +404,18 @@ class FileTabOptions(DikteTest):
                                  file_speakers=True)
         self.assertFalse(tab.file_speakers.isHidden())
         self.assertTrue(tab.entered()["file_speakers"])
-        conf["transcribe_provider"] = "elevenlabs"
+        conf["transcribe_provider"] = "groq"
         tab.load()
         self.assertTrue(tab.file_speakers.isHidden())
+        # Scribe tells the voices apart itself.
+        conf["transcribe_provider"] = "elevenlabs"
+        tab.load()
+        self.assertFalse(tab.file_speakers.isHidden())
 
     def test_a_save_elsewhere_shows_the_speaker_switch_without_a_reload(self):
         """The home window keeps its file tab, and its chosen file, across a
         Save: the switch has to follow the provider without a load()."""
-        tab, conf = self.make_tab(transcribe_provider="elevenlabs")
+        tab, conf = self.make_tab(transcribe_provider="groq")
         tab.file_path = "recording.wav"
         self.assertTrue(tab.file_speakers.isHidden())
         conf["meeting_transcribe_provider"] = "openrouter"

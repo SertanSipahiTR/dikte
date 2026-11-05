@@ -121,6 +121,35 @@ TR = {
     "Cleanup skipped: {error}": "Temizleme atlandı: {error}",
     "Pasted raw, cleanup failed: {error}": "Ham metin yapıştırıldı, temizleme başarısız: {error}",
     "Dikte: cleanup failed": "Dikte: temizleme başarısız",
+    "Dikte: kept as it was heard": "Dikte: duyulduğu gibi bırakıldı",
+    "ElevenLabs this month: {used}": "ElevenLabs bu ay: {used}",
+    "ElevenLabs this month: {used} of {cap}": "ElevenLabs bu ay: {used} / {cap}",
+    " min a month": " dk / ay",
+    "No cap": "Sınır yok",
+    "ElevenLabs cap": "ElevenLabs sınırı",
+    "Past this many minutes of ElevenLabs audio in a calendar month, as counted "
+    "on this machine, meetings and audio files go to the custom server, when one "
+    "is set up. Dictation is never held to it. The count starts again on the "
+    "first of the month.":
+        "Bir takvim ayında, bu makinede sayılan ElevenLabs sesi bu dakikayı "
+        "geçince toplantılar ve ses dosyaları, kuruluysa kendi sunucuna gider. "
+        "Dikte hiçbir zaman buna tabi değildir. Sayım ayın birinde baştan başlar.",
+    "This month's ElevenLabs cap is reached, so this goes to the custom server "
+    "instead.":
+        "Bu ayın ElevenLabs sınırına ulaşıldı; bu, onun yerine kendi sunucuna gidiyor.",
+    "Draft a mail": "Mail taslağı",
+    "The summary, the decisions and the actions as a new mail in Outlook, to "
+    "the people invited. It is only opened, never sent.":
+        "Özet, kararlar ve aksiyonlar, davet edilenlere yeni bir Outlook maili "
+        "olarak. Yalnızca açılır, asla gönderilmez.",
+    "No minutes have been written for it yet.": "Bunun tutanağı henüz yazılmadı.",
+    "Opening a draft in Outlook…": "Outlook'ta taslak açılıyor…",
+    "A draft is open in Outlook.": "Taslak Outlook'ta açık.",
+    "A mail draft needs the classic Outlook on Windows.":
+        "Mail taslağı için Windows'ta klasik Outlook gerekir.",
+    "Outlook is not running. Open it and try again.":
+        "Outlook açık değil. Açıp yeniden dene.",
+    "Outlook did not make the draft: {error}": "Outlook taslağı oluşturamadı: {error}",
     "{service} rejected the API key (HTTP {code}). Open Settings and check it.":
         "{service} API anahtarını reddetti (HTTP {code}). Ayarlar'ı açıp kontrol et.",
     "{service} says the account is out of credit (HTTP 402).":
@@ -134,6 +163,8 @@ TR = {
     "No speech detected": "Ses algılanmadı",
     "No speech detected ({level} dB)": "Ses algılanmadı ({level} dB)",
     "Discarded a stock phrase: “{text}”": "Kalıp cümle atıldı: “{text}”",
+    "The cleanup changed a figure ({figures}), so the text is kept as it was heard.":
+        "Temizlik bir rakamı değiştirdi ({figures}); metin duyulduğu gibi bırakıldı.",
     "Discard stock phrases models invent for near-silent audio":
         "Sessize yakın seste modelin uydurduğu kalıp cümleleri at",
     "Whisper answers silence with things like “Thanks for watching”.":
@@ -280,6 +311,18 @@ TR = {
         "temizlik kalır. Kayıt yine tutulur ve soket ne zaman aksarsa her "
         "zamanki yoldan çevrilir. Diğerleri gibi ses saati üzerinden "
         "faturalanır; planına bak.",
+    "Send your names and terms as key terms (20% more on those requests)":
+        "İsim ve terimlerini anahtar terim olarak gönder (bu isteklerde %20 "
+        "daha pahalı)",
+    "The names and terms under Cleanup rules, and a meeting's invitees, go to "
+    "ElevenLabs as words to listen for, so they come out spelled right. "
+    "ElevenLabs charges 20% more for a request that carries them. Off, they "
+    "still reach the cleanup model as a glossary.":
+        "Temizleme kurallarındaki isim ve terimler ile toplantı davetlileri, "
+        "ElevenLabs'a dikkat etmesi gereken kelimeler olarak gider; böylece "
+        "doğru yazılırlar. ElevenLabs bunları taşıyan bir isteği %20 daha "
+        "pahalı ücretlendirir. Kapalıyken yine temizlik modeline sözlük "
+        "olarak ulaşırlar.",
     "The model was stopped while it was being loaded.":
         "Model yüklenirken durduruldu.",
     "The live transcription was not running.":
@@ -1010,6 +1053,14 @@ TR = {
     "Nothing was recorded: {error}": "Hiçbir şey kaydedilmedi: {error}",
     "Transcribing {side}: {index}/{count}…":
         "{side} yazıya çevriliyor: {index}/{count}…",
+    "Transcribing {side}…": "{side} yazıya çevriliyor…",
+    "Transcribing {side} in one piece did not work ({error}); trying again in "
+    "pieces…":
+        "{side} tek parça halinde yazıya çevrilemedi ({error}); parça parça "
+        "deneniyor…",
+    "words came back for only part of it": "yalnızca bir kısmının sözleri geldi",
+    "Transcribing in one piece did not work ({error}); trying again in pieces…":
+        "Tek parça halinde yazıya çevrilemedi ({error}); parça parça deneniyor…",
     "you": "sen",
     "the others": "karşı taraf",
     "Cleaning up {index}/{count}…": "Temizleniyor {index}/{count}…",
@@ -1049,12 +1100,14 @@ TR = {
     "The other end": "Karşı taraf",
     "Expected": "Beklenen kişiler",
     "One name per line": "Her satıra bir isim",
-    "Everyone on the far end shares one label: they reach you as a single mixed "
-    "signal. The names go to the transcription model so they come out spelled "
-    "right, and to the minutes, which may use one for a line only when the "
-    "conversation itself makes clear who was speaking.":
-        "Karşı taraftaki herkes tek bir etiketi paylaşır; sana tek bir karışım "
-        "olarak gelirler. İsimler, doğru yazılsınlar diye transkripsiyon modeline "
+    "The far end reaches you as a single mixed signal: on ElevenLabs its voices "
+    "are told apart and numbered, elsewhere they share one label. The names go "
+    "to the transcription model so they come out spelled right, and to the "
+    "minutes, which may use one for a line only when the conversation itself "
+    "makes clear who was speaking.":
+        "Karşı taraf sana tek bir karışım olarak gelir: ElevenLabs'te sesler "
+        "ayrılıp numaralanır, diğerlerinde hepsi tek etiketi paylaşır. İsimler, "
+        "doğru yazılsınlar diye transkripsiyon modeline "
         "ve tutanağa gider; tutanak bir satıra ancak konuşmanın kendisi kimin "
         "konuştuğunu açık ediyorsa isim yazar.",
     "The model the minutes run on when the cleanup runs on OpenRouter, "

@@ -202,6 +202,18 @@ def paste_key(profile, conf):
     return shortcut or conf["paste_shortcut"]
 
 
+def figure_warning(moved):
+    """What a dictation whose cleanup changed a figure says: the cleanup ran,
+    and the text is the one heard, so this is no failed cleanup."""
+    return t("The cleanup changed a figure ({figures}), "
+             "so the text is kept as it was heard.",
+             figures=" · ".join(moved[:3]))
+
+
+def is_figure_warning(warning):
+    return warning.startswith(figure_warning(["\0"]).split("\0")[0])
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str)  # raw transcript, final text, warning
@@ -436,6 +448,8 @@ class Pipeline(QObject):
                 raise api.ApiError(t("Stopped."))
             if live:
                 raw, model = live, stream.MODEL
+                # Heard over ElevenLabs' socket, and billed as audio.
+                cfg.add_usage("elevenlabs", duration)
             else:
                 transcribing = t("Transcribing…")
                 stage(transcribing)
@@ -446,6 +460,7 @@ class Pipeline(QObject):
                     transcribing, stage,
                 )
                 model = target.model
+                cfg.add_usage(target.provider, duration)
 
             if not ask and self._stop.is_set():
                 if retry is not None:
@@ -483,7 +498,12 @@ class Pipeline(QObject):
                 if rules:
                     instruction += "\n\n" + rules
                 try:
-                    text = cleanup.run(text, conf, instruction)
+                    text, moved = cleanup.checked(text, conf, instruction,
+                                                  heard=raw)
+                    if moved:
+                        warning = figure_warning(moved)
+                        print(f"dikte: the cleanup changed {len(moved)} "
+                              "figure(s); kept the transcript", file=sys.stderr)
                 except api.ApiError as exc:
                     # Keep the transcript - the local pass has already been
                     # applied to it - but never let the failure pass unseen:

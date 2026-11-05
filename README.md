@@ -234,6 +234,7 @@ paths.py          where those live on each system, and the move from where they 
 audio.py          PCM capture: pw-record or ffmpeg for dictation, ffmpeg and the speakers for a meeting
 stream.py         transcribing while you speak, over ElevenLabs' realtime socket
 meeting.py        channel split, speaker labelling, cleanup, minutes
+meetingcontrol.py the meeting and Teams controls of the running app
 assistant.py      running a dictation through Claude Code, Codex, Antigravity or OpenRouter
 api.py            transcription and cleanup requests (stdlib only)
 cleanup.py        who rewrites the transcript: OpenRouter, Google, Z.ai, here, Claude, Codex or Antigravity

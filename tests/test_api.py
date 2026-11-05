@@ -255,6 +255,78 @@ def scribe_words(*rows):
             "words": words}
 
 
+def multipart_values(request, name):
+    """Every value a recorded multipart request carries under `name`, in
+    order: multipart_fields keeps only the last of a repeated field."""
+    body = request.data.decode("utf-8", "replace")
+    values = []
+    for part in body.split("\r\n--"):
+        if f'name="{name}"' not in part or "filename=" in part:
+            continue
+        _, _, value = part.partition("\r\n\r\n")
+        values.append(value.rstrip("\r\n"))
+    return values
+
+
+class Keyterms(unittest.TestCase):
+    """The glossary cut into the terms Scribe is told to listen for."""
+
+    def test_names_are_split_on_lines_commas_and_semicolons(self):
+        self.assertEqual(api.keyterms("Paraşüt, OpenFrame;Acme Gıda\r\n  Ankara \n"),
+                         ["Paraşüt", "OpenFrame", "Acme Gıda", "Ankara"])
+
+    def test_nothing_in_is_nothing_out(self):
+        self.assertEqual(api.keyterms(""), [])
+        self.assertEqual(api.keyterms(" ,\n; "), [])
+
+    def test_the_characters_it_refuses_are_taken_out(self):
+        self.assertEqual(api.keyterms("[Acme] <Gıda> {A\\B}"), ["Acme Gıda AB"])
+
+    def test_a_term_over_fifty_characters_is_left_out(self):
+        fifty = "a" * 50
+        self.assertEqual(api.keyterms(f"{fifty}, {'b' * 51}, ok"), [fifty, "ok"])
+
+    def test_a_term_of_more_than_five_words_is_left_out(self):
+        five = "bir iki üç dört beş"
+        self.assertEqual(api.keyterms(f"{five}\n{five} altı\nKDV"), [five, "KDV"])
+
+    def test_a_term_given_twice_is_sent_once_as_first_written(self):
+        self.assertEqual(api.keyterms("OpenFrame, openframe\nOPENFRAME, Paraşüt"),
+                         ["OpenFrame", "Paraşüt"])
+
+    def test_turkish_capitals_are_the_same_term(self):
+        self.assertEqual(api.keyterms("IŞIK, ışık, Işık\nİzmir, izmir"), ["IŞIK", "İzmir"])
+
+    def test_marks_and_mappings_are_not_terms(self):
+        """A glossary is written by hand: a bullet, a heading mark, a rule
+        that says what a word should become. The word it becomes is the
+        term; a line with no letter or digit is none."""
+        self.assertEqual(api.keyterms("---\n•\n# notlar\n- Paraşüt\nyanlış = doğru\n"
+                                      "opın frame -> OpenFrame\nacme → Acme Gıda"),
+                         ["notlar", "Paraşüt", "doğru", "OpenFrame", "Acme Gıda"])
+
+    def test_no_more_than_a_hundred(self):
+        """Past a hundred terms every request is billed for 20 s at least,
+        which is most of a dictation's price again."""
+        terms = api.keyterms("\n".join(f"term{n}" for n in range(150)))
+        self.assertEqual(len(terms), 100)
+        self.assertEqual(terms[0], "term50")
+        self.assertEqual(terms[-1], "term149")
+
+    def test_past_a_hundred_the_end_is_kept(self):
+        """A meeting's hint ends with the names in it, and a name also in the
+        glossary goes in where the names are, as first written."""
+        glossary = "\n".join(f"term{n}" for n in range(150))
+        terms = api.keyterms(f"YUSUF\n{glossary}\nYusuf\nAyşe Kaya")
+        self.assertEqual(terms[-2:], ["YUSUF", "Ayşe Kaya"])
+        self.assertEqual(len(terms), 100)
+
+    def test_the_limits_can_be_tighter(self):
+        """The realtime socket takes fifty terms of twenty characters."""
+        self.assertEqual(api.keyterms("kısa, " + "u" * 21 + ", iki", limit=2, chars=20),
+                         ["kısa", "iki"])
+
+
 class ScribeSegments(unittest.TestCase):
     """Grouping Scribe's words into the segments the rest of the code reads.
 
@@ -535,6 +607,107 @@ class Scribe(DikteTest):
             with self.assertRaises(api.ApiError) as caught:
                 api.transcribe(SCRIBE, self.wav)
         self.assertIn("ElevenLabs", str(caught.exception))
+
+    # ---- what it is told to listen for -----------------------------------
+
+    def test_the_glossary_goes_in_as_one_keyterms_field_per_term(self):
+        """Measured on 2026-11-05: ElevenLabs takes the list as the field
+        repeated, the way its own SDK sends it."""
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE._replace(keyterms=True), self.wav,
+                           prompt="Paraşüt, OpenFrame\nAcme Gıda")
+        self.assertEqual(multipart_values(calls[0], "keyterms"),
+                         ["Paraşüt", "OpenFrame", "Acme Gıda"])
+
+    def test_meetings_and_files_send_them_too(self):
+        reply = scribe_words(("merhaba", 0.0, 0.5))
+        with fake_urlopen(reply) as calls:
+            api.transcribe_segments(SCRIBE._replace(keyterms=True), self.wav,
+                                    prompt="Paraşüt")
+            api.transcribe_speakers(SCRIBE._replace(keyterms=True), self.wav,
+                                    prompt="Paraşüt")
+        for call in calls:
+            self.assertEqual(multipart_values(call, "keyterms"), ["Paraşüt"])
+
+    def test_the_setting_off_sends_none(self):
+        """They cost a fifth more on the request; off, the glossary still
+        reaches the cleanup model."""
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE._replace(keyterms=False), self.wav,
+                           prompt="Paraşüt, OpenFrame")
+        self.assertEqual(multipart_values(calls[0], "keyterms"), [])
+
+    def test_no_glossary_sends_none(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE._replace(keyterms=True), self.wav, prompt="")
+        self.assertEqual(multipart_values(calls[0], "keyterms"), [])
+
+    def test_the_older_model_is_not_sent_them(self):
+        """ElevenLabs documents keyterms for Scribe v2 alone."""
+        target = SCRIBE._replace(keyterms=True, model="scribe_v1")
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual(multipart_values(calls[0], "keyterms"), [])
+
+    def test_a_dictation_sends_no_speaker_fields(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(SCRIBE, self.wav)
+            api.transcribe_segments(SCRIBE, self.wav)
+        for call in calls:
+            self.assertNotIn("diarize", multipart_fields(call))
+            self.assertNotIn("num_speakers", multipart_fields(call))
+
+    # ---- who is talking ----------------------------------------------------
+
+    def test_speakers_are_asked_for_with_diarize(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe_speakers(SCRIBE, self.wav, language="tr")
+        fields = multipart_fields(calls[0])
+        self.assertEqual(fields["diarize"], "true")
+        self.assertEqual(fields["model_id"], "scribe_v2")
+        self.assertEqual(fields["timestamps_granularity"], "word")
+        self.assertEqual(fields["language_code"], "tr")
+        self.assertNotIn("num_speakers", fields)
+
+    def test_a_known_head_count_goes_in_as_the_most_there_can_be(self):
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe_speakers(SCRIBE, self.wav, num_speakers=4)
+            api.transcribe_speakers(SCRIBE, self.wav, num_speakers=80)
+        self.assertEqual(multipart_fields(calls[0])["num_speakers"], "4")
+        # Its stated ceiling.
+        self.assertEqual(multipart_fields(calls[1])["num_speakers"], "32")
+
+    def test_each_word_s_speaker_becomes_the_cue_s(self):
+        reply = scribe_words(("Merhaba.", 0.0, 0.5), ("Selam", 0.7, 1.0),
+                             ("nasılsın?", 1.05, 1.6), ("İyiyim.", 2.0, 2.5))
+        for word, who in zip([w for w in reply["words"] if w["type"] == "word"],
+                             ("speaker_0", "speaker_1", "speaker_1", "speaker_0")):
+            word["speaker_id"] = who
+        with fake_urlopen(reply):
+            cues = api.transcribe_speakers(SCRIBE, self.wav)
+        self.assertEqual([(text, who) for _, _, text, who in cues],
+                         [("Merhaba.", "speaker_0"), ("Selam nasılsın?", "speaker_1"),
+                          ("İyiyim.", "speaker_0")])
+        self.assertEqual([start for start, *_ in cues], [0.0, 0.7, 2.0])
+        # A short cue is held on screen, but never over the next voice.
+        self.assertLessEqual(cues[1][1], cues[2][0])
+
+    def test_two_words_with_no_spacing_between_are_one(self):
+        """Scribe puts the gap between two words in an entry of its own, so
+        two words with none between them were one word to it."""
+        reply = {"text": "Bişkek'in durumu", "words": [
+            {"text": "Bişkek", "start": 0.0, "end": 0.4, "type": "word",
+             "speaker_id": "speaker_0"},
+            {"text": "'in", "start": 0.4, "end": 0.6, "type": "word",
+             "speaker_id": "speaker_0"},
+            {"text": " ", "start": 0.6, "end": 0.7, "type": "spacing",
+             "speaker_id": "speaker_0"},
+            {"text": "durumu", "start": 0.7, "end": 1.1, "type": "word",
+             "speaker_id": "speaker_0"}]}
+        with fake_urlopen(reply):
+            cues = api.transcribe_speakers(SCRIBE, self.wav)
+        self.assertEqual([(start, text, who) for start, _, text, who in cues],
+                         [(0.0, "Bişkek'in durumu", "speaker_0")])
 
 
 class TranscribeSegments(DikteTest):
@@ -1924,11 +2097,31 @@ class TheSpeechTable(DikteTest):
     def test_google_is_the_row_without_times_and_with_the_smaller_limit(self):
         self.assertFalse(api.SPEECH["google"].timestamps)
         self.assertEqual(api.SPEECH["google"].upload_limit, api.GOOGLE_UPLOAD_LIMIT)
-        for name in set(api.SPEECH) - {"google"}:
+        for name in set(api.SPEECH) - {"google", "elevenlabs"}:
             with self.subTest(name=name):
                 self.assertTrue(api.SPEECH[name].timestamps)
                 self.assertEqual(api.SPEECH[name].upload_limit,
                                  api.MULTIPART_UPLOAD_LIMIT)
+
+    def test_scribe_takes_a_whole_meeting_in_one_request(self):
+        """Its stated limit is 5 GB; an hour of meeting as MP3 is about 20 MB."""
+        row = api.SPEECH["elevenlabs"]
+        self.assertTrue(row.whole and row.speakers and row.keyterms)
+        self.assertGreaterEqual(row.upload_limit, 1024 ** 3)
+        self.assertTrue(api.whole(SCRIBE))
+
+    def test_every_other_provider_stays_in_chunks(self):
+        for name in set(api.SPEECH) - {"elevenlabs"}:
+            with self.subTest(name=name):
+                row = api.SPEECH[name]
+                self.assertFalse(row.whole or row.speakers or row.keyterms)
+                self.assertFalse(api.whole(OPENAI._replace(provider=name)))
+
+    def test_a_row_says_nothing_of_the_three_unless_it_is_asked(self):
+        with self.echo():
+            row = api.SPEECH["echo"]
+            self.assertEqual((row.whole, row.speakers, row.keyterms),
+                             (False, False, False))
 
 
 CUSTOM = api.Target("custom", "Custom server", "k", "https://stt.example/v1", "m")
@@ -2221,9 +2414,13 @@ class Diarize(DikteTest):
         self.assertEqual([(text, who) for _, _, text, who in cues],
                          [("Hello there.", "0"), ("Hi back", "1")])
 
-    def test_direct_elevenlabs_is_not_mistaken_for_openrouter_scribe(self):
-        self.assertEqual(api.diarize_model(SCRIBE), "")
+    def test_direct_elevenlabs_labels_speakers_with_its_own_model(self):
+        self.assertEqual(api.diarize_model(SCRIBE), "scribe_v2")
+        self.assertEqual(api.diarize_model(SCRIBE._replace(model="")), "scribe_v2")
+        self.assertEqual(api.diarize_model(SCRIBE._replace(model="scribe_v1")),
+                         "scribe_v1")
         self.assertEqual(api.diarize_model(OPENAI._replace(provider="local")), "")
+        self.assertEqual(api.diarize_model(CUSTOM), "")
 
     def test_every_supported_openrouter_model_sends_its_own_options(self):
         for model, options in api.OPENROUTER_DIARIZE.items():

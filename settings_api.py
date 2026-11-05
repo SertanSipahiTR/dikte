@@ -211,6 +211,29 @@ class ApiTab(Tab):
         ))
         stt_form.addRow("", self.elevenlabs_live)
 
+        # On screen wherever Scribe hears anything, dictation or meetings.
+        self.scribe_keyterms = QCheckBox(t(
+            "Send your names and terms as key terms (20% more on those requests)"))
+        self.scribe_keyterms.setToolTip(t(
+            "The names and terms under Cleanup rules, and a meeting's invitees, go "
+            "to ElevenLabs as words to listen for, so they come out spelled "
+            "right. ElevenLabs charges 20% more for a request that carries "
+            "them. Off, they still reach the cleanup model as a glossary."))
+        stt_form.addRow("", self.scribe_keyterms)
+
+        # Beside the meetings on ElevenLabs, the only work it ever moves.
+        self.elevenlabs_cap = QSpinBox()
+        self.elevenlabs_cap.setRange(0, 100000)
+        self.elevenlabs_cap.setSingleStep(60)
+        self.elevenlabs_cap.setSuffix(t(" min a month"))
+        self.elevenlabs_cap.setSpecialValueText(t("No cap"))
+        self.elevenlabs_cap.setToolTip(t(
+            "Past this many minutes of ElevenLabs audio in a calendar month, as "
+            "counted on this machine, meetings and audio files go to the custom "
+            "server, when one is set up. Dictation is never held to it. The "
+            "count starts again on the first of the month."))
+        stt_form.addRow(t("ElevenLabs cap"), self.elevenlabs_cap)
+
         self.local_whisper = LocalModelBox(
             ggml.WHISPER, t("On this machine"),
             ggml.whisper_models, ggml.whisper_model_path)
@@ -451,6 +474,8 @@ class ApiTab(Tab):
         self._shown_provider = ""
         self._shown_meeting = ""
         self.elevenlabs_live.setChecked(bool(conf["elevenlabs_live"]))
+        self.scribe_keyterms.setChecked(bool(conf["scribe_keyterms"]))
+        self.elevenlabs_cap.setValue(int(conf["elevenlabs_monthly_cap_minutes"] or 0))
         select_data(self.meeting_provider, conf["meeting_transcribe_provider"])
         select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
@@ -491,6 +516,8 @@ class ApiTab(Tab):
         entered["meeting_transcribe_provider"] = self.meeting_provider.currentData() or ""
         entered["openrouter_file_model"] = self.openrouter_file_model.text().strip()
         entered["elevenlabs_live"] = self.elevenlabs_live.isChecked()
+        entered["scribe_keyterms"] = self.scribe_keyterms.isChecked()
+        entered["elevenlabs_monthly_cap_minutes"] = self.elevenlabs_cap.value()
         for name, who in cfg.TRANSCRIBERS.items():
             entered[who.key] = self._key_fields[name].text().strip()
             entered[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
@@ -724,6 +751,9 @@ class ApiTab(Tab):
         self.stt_form.setRowVisible(self.openrouter_file_model, meetings == "openrouter")
         self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by)
         self.stt_form.setRowVisible(self.local_whisper, "local" in heard_by)
+        self.stt_form.setRowVisible(self.scribe_keyterms, any(
+            api.SPEECH[name].keyterms for name in heard_by if name in api.SPEECH))
+        self.stt_form.setRowVisible(self.elevenlabs_cap, meetings == "elevenlabs")
         meeting = self.meeting_provider.currentData() or ""
         own = meeting in TRANSCRIBE_MODELS and meeting != dictation
         self.stt_form.setRowVisible(self.meeting_transcribe_model, own)

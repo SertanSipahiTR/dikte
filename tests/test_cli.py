@@ -22,6 +22,7 @@ import hotkey
 import hub
 import i18n
 import ipc
+import meeting
 from tests.support import DikteTest, fake_urlopen, http_error
 
 
@@ -723,6 +724,55 @@ class Finding(DikteTest):
     def test_a_meeting_nobody_recorded(self):
         cfg.save_meeting({"base": "20260801-100000", "status": "done"})
         self.assertIsNone(cli._find_meeting("20261231"))
+
+
+class MailingTheMinutes(DikteTest):
+    """`dikte meetings mail <which>`: the minutes as a draft in Outlook, the
+    way the Minutes tab's button opens it. Never sent."""
+
+    def meeting(self, status="done"):
+        base = "20261105-100000"
+        cfg.save_meeting({"base": base, "status": status, "title": "Bütçe",
+                          "participants": "Ali\nAyşe"})
+        doc_path, _ = cfg.meeting_paths(base)
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text(meeting.build_document(
+            "Bütçe", "2026-11-05 10:00", 600, "## Özet\nTamam.", "[00:00] Ben: x"),
+            encoding="utf-8")
+
+    def mail(self, *argv, **draft):
+        with mock.patch.object(cli.outlook, "draft_mail", **draft) as call, \
+                captured() as (out, err):
+            code = cli.run(["meetings", "mail", *argv])
+        return code, out.getvalue(), err.getvalue(), call
+
+    def test_the_minutes_open_as_a_draft(self):
+        self.meeting()
+        code, out, _, call = self.mail("--json", "1")
+        self.assertEqual(code, 0)
+        to, subject, html = call.call_args.args
+        self.assertEqual((to, subject), (["Ali", "Ayşe"], "Bütçe"))
+        self.assertIn("Tamam.", html)
+        self.assertTrue(json.loads(out)["ok"])
+
+    def test_a_meeting_without_minutes_is_not_mailed(self):
+        self.meeting(status="transcribed")
+        code, _, err, call = self.mail("1")
+        self.assertEqual(code, 1)
+        call.assert_not_called()
+        self.assertIn("no minutes", err)
+
+    def test_an_outlook_it_cannot_reach_is_said(self):
+        self.meeting()
+        code, _, err, _ = self.mail("1", side_effect=cli.outlook.Unavailable(
+            "Outlook is not running."))
+        self.assertEqual(code, 1)
+        self.assertIn("Outlook is not running.", err)
+
+    def test_no_such_meeting(self):
+        code, _, err, call = self.mail("1")
+        self.assertEqual(code, 1)
+        call.assert_not_called()
 
 
 class WithoutAnInstance(DikteTest):

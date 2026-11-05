@@ -18,10 +18,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import api
 import assistant
+import figures
 import ggml
 import spawn
 from i18n import t
@@ -239,6 +241,27 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
     """
     return CLEANERS[provider(conf)].run(text, conf, system_prompt, timeout,
                                         aborter)
+
+
+def checked(text, conf, system_prompt, timeout=180, aborter=None, heard=None):
+    """run(), and the transcript back as it came when the cleanup changed a
+    figure in it: (text, the figures it changed - see figures.changed).
+
+    `heard` is the transcript before the local pass, when there was one: its
+    "virgül" is still a word there, where the decimal point it was said as
+    can be read, and not a comma between two numbers.
+
+    For a cleanup of a transcript only. The minutes summarise, and leave
+    figures out by design.
+    """
+    cleaned = run(text, conf, system_prompt, timeout=timeout, aborter=aborter)
+    try:
+        moved = figures.changed(text if heard is None else heard, cleaned)
+    except Exception as exc:  # noqa: BLE001 - a safeguard must not cost the cleanup
+        print(f"dikte: the figure check failed ({type(exc).__name__}: {exc}); "
+              "kept the cleanup", file=sys.stderr)
+        moved = []
+    return (text, moved) if moved else (cleaned, [])
 
 
 def _openrouter(text, conf, system_prompt, timeout, aborter=None):

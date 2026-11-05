@@ -692,6 +692,56 @@ print(worker.Pipeline(None)._keep(str(source)), flush=True)
         self.assertTrue(run["done"][0][2])
         self.assertEqual(cfg.read_history()[0]["cleanup_error"], "bad key")
 
+    def test_a_cleanup_that_changed_a_figure_pastes_what_was_heard(self):
+        """A changed amount reads well and is wrong, and nothing else would
+        notice it in a finance email."""
+        run = self.run_chain(transcript="fiyat 3,60 TL olacak",
+                             cleaned="Fiyat 3,75 TL olacak.")
+        _raw, text, warning = run["done"][0]
+        self.assertEqual(text, "fiyat 3,60 TL olacak")
+        self.assertIn("3,75", warning)
+        run["copy"].assert_called_once_with("fiyat 3,60 TL olacak")
+        self.assertIn("3,75", cfg.read_history()[0]["cleanup_error"])
+
+    def test_a_cleanup_that_wrote_said_figures_in_digits_is_kept(self):
+        run = self.run_chain(transcript="yüzde on iki buçuk", cleaned="%12,5")
+        _raw, text, warning = run["done"][0]
+        self.assertEqual((text, warning), ("%12,5", ""))
+
+    def test_a_dictation_elevenlabs_heard_is_counted(self):
+        self.conf["transcribe_provider"] = "elevenlabs"
+        self.conf["elevenlabs_api_key"] = "sk_e"
+        self.run_chain(duration=12.5)
+        self.assertEqual(cfg.usage_seconds(), 12.5)
+
+    def test_a_dictation_heard_live_is_counted(self):
+        self.run_chain(duration=8.0, text="heard while spoken")
+        self.assertEqual(cfg.usage_seconds(), 8.0)
+
+    def test_other_providers_and_failures_are_not_counted(self):
+        self.run_chain(duration=12.5)
+        self.conf["transcribe_provider"] = "elevenlabs"
+        self.conf["elevenlabs_api_key"] = "sk_e"
+        pipeline = worker.Pipeline(self.conf)
+        with mock.patch.object(api, "transcribe", side_effect=api.ApiError("no credit")):
+            pipeline._work(self.wav, 2.0, self.rms, False, None)
+        self.assertEqual(cfg.usage_seconds(), 0)
+
+    def test_the_figures_are_checked_against_what_was_said(self):
+        """The local pass turns "virgül" into a comma before the cleanup sees
+        the text; the figures are read from the words as they were said."""
+        self.conf["spoken_punctuation"] = True
+        run = self.run_chain(transcript="birim fiyat üç virgül altmış lira",
+                             cleaned="Birim fiyat 3,60 TL.")
+        _raw, text, warning = run["done"][0]
+        self.assertEqual((text, warning), ("Birim fiyat 3,60 TL.", ""))
+
+    def test_the_changed_figures_are_named_apart(self):
+        """A decimal comma inside the list would read as one more figure."""
+        run = self.run_chain(transcript="fiyat 3,60 TL olacak",
+                             cleaned="Fiyat 3,75 TL olacak.")
+        self.assertIn("3,75 · 3,60", run["done"][0][2])
+
     def test_a_failed_transcription_ends_the_run(self):
         pipeline = worker.Pipeline(self.conf)
         failures = []

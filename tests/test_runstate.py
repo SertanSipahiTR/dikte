@@ -764,6 +764,62 @@ class MeetingsInARow(unittest.TestCase):
         self.assertEqual(runs.working_base, "A")
 
 
+class TheLiveAnswerAndTheStopGap(unittest.TestCase):
+    """The run waiting on the live transcriber's answer, the runs held
+    behind it, and a command cancelled between its stop and its audio
+    landing (council review D1): kept here with the other runs rather
+    than on the application, where every fix round found a seam."""
+
+    def test_nothing_waits_and_nothing_is_called_off_at_first(self):
+        runs = RunState()
+        self.assertIs(runs.live_on, False)
+        self.assertIsNone(runs.live_run)
+        self.assertEqual(runs.after_live, [])
+        self.assertIsNone(runs.ask_cancel_pending)
+
+    def test_the_run_waiting_on_the_answer_is_taken_once(self):
+        runs = RunState()
+        run = (DICTATION, "a.wav", 1.0, [], None, None)
+        runs.live_run = run
+        self.assertEqual(runs.take_live_run(), run)
+        self.assertIsNone(runs.live_run)
+        self.assertIsNone(runs.take_live_run())
+
+    def test_the_runs_held_behind_it_are_let_go_in_order(self):
+        runs = RunState()
+        first = (DICTATION, "a.wav", 1.0, [], None, None)
+        second = (ASK, "b.wav", 1.0, [], None, None)
+        runs.after_live.extend([first, second])
+        self.assertEqual(runs.take_after_live(), [first, second])
+        self.assertEqual(runs.after_live, [])
+
+    def test_the_commands_held_behind_it_leave_the_dictations_in_line(self):
+        runs = RunState()
+        first = (DICTATION, "a.wav", 1.0, [], None, None)
+        command = (ASK, "b.wav", 1.0, [], None, None)
+        third = (DICTATION, "c.wav", 1.0, [], None, None)
+        runs.after_live.extend([first, command, third])
+        self.assertEqual(runs.take_asks_after_live(), [command])
+        self.assertEqual(runs.after_live, [first, third])
+        self.assertEqual(runs.take_asks_after_live(), [])
+
+    def test_a_cancel_in_the_stop_gap_holds_for_its_own_run_alone(self):
+        runs = RunState()
+        self.assertTrue(runs.try_start(ASK, taken))
+        runs.stop(ASK)
+        self.assertFalse(runs.called_off(ASK))
+        runs.hold_ask_cancel()
+        self.assertEqual(runs.ask_cancel_pending, runs.current[ASK])
+        self.assertTrue(runs.called_off(ASK))
+        # A dictation's audio is never the command's.
+        self.assertFalse(runs.called_off(DICTATION))
+        # Left standing, it is not the next command's to walk into.
+        runs.recorded()
+        runs.ended(ASK, {"ok": False})
+        self.assertTrue(runs.try_start(ASK, taken))
+        self.assertFalse(runs.called_off(ASK))
+
+
 class TellingTheApplication(unittest.TestCase):
 
     def test_every_move_is_told_with_the_machine_that_made_it(self):

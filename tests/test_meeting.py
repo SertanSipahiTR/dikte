@@ -9,6 +9,7 @@ after the transcription and must not pay for it twice.
 import array
 import contextlib
 import getpass
+import io
 import os
 import pathlib
 import subprocess
@@ -22,6 +23,7 @@ import api
 import cleanup
 import config as cfg
 import filetranscribe as ft
+import i18n
 import meeting
 import vad
 from tests.support import (
@@ -192,12 +194,36 @@ class MergeTurns(unittest.TestCase):
     def test_nothing_was_said_at_all(self):
         self.assertEqual(meeting.merge_turns([]), [])
 
+    def test_my_echo_of_any_one_of_them_is_dropped(self):
+        """With the far side told apart, every voice on it is still the far
+        side: the microphone's copy of the second of them is an echo too."""
+        turns = meeting.merge_turns([
+            seg(0.0, 2.0, "good morning all", "theirs:1"),
+            seg(3.0, 5.0, "we should ship it on Friday", "theirs:2"),
+            seg(3.1, 5.0, "we should ship it on friday", "mine"),
+        ])
+        self.assertEqual([speaker for _, speaker, _ in turns], ["theirs:1", "theirs:2"])
+
+    def test_two_of_them_in_a_row_are_two_turns(self):
+        turns = meeting.merge_turns([
+            seg(0.0, 1.0, "hello", "theirs:1"),
+            seg(1.1, 2.0, "hi", "theirs:2"),
+        ])
+        self.assertEqual(len(turns), 2)
+
 
 class RenderTurns(unittest.TestCase):
     def test_a_stamp_and_a_name_per_line(self):
         text = meeting.render_turns(
             [(0.0, "mine", "hello"), (65.0, "theirs", " hi ")], "Yusuf", "Ayşe")
         self.assertEqual(text, "[00:00] Yusuf: hello\n[01:05] Ayşe: hi")
+
+    def test_a_voice_told_apart_on_the_far_side_carries_its_number(self):
+        text = meeting.render_turns(
+            [(0.0, "mine", "hello"), (2.0, "theirs:1", "hi"), (4.0, "theirs:2", "yo")],
+            "Ben", "Karşı taraf")
+        self.assertEqual(text, "[00:00] Ben: hello\n[00:02] Karşı taraf 1: hi\n"
+                               "[00:04] Karşı taraf 2: yo")
 
     def test_nothing_to_render(self):
         self.assertEqual(meeting.render_turns([], "Me", "Them"), "")
@@ -553,7 +579,13 @@ class StreamingMeetingChunks(DikteTest):
             sent.append(target.provider)
             return [(0.2, 0.4, "hello")]
 
-        with mock.patch.object(api, "transcribe_segments", side_effect=transcribe):
+        def speakers(target, _path, **_kwargs):
+            sent.append(target.provider)
+            return [(0.2, 0.4, "hello", "speaker_0")]
+
+        with mock.patch.object(ft, "_to_mp3", side_effect=lambda path, *a, **k: path), \
+                mock.patch.object(api, "transcribe_segments", side_effect=transcribe), \
+                mock.patch.object(api, "transcribe_speakers", side_effect=speakers):
             worker._transcribe(str(source), str(workdir))
         self.assertTrue(sent)
         self.assertEqual(set(sent), {"elevenlabs"})
@@ -583,6 +615,408 @@ class StreamingMeetingChunks(DikteTest):
         self.assertIn("hello", text)
         self.assertEqual(list(workdir.rglob("*.wav")), [])
         self.assertLess(peak[0], source.stat().st_size * 2.5)
+
+
+MINUTES_TR = """## Özet
+Bütçe & vade konuşuldu.
+İkinci paragraf.
+
+## Kararlar
+- **Fiyat** 3,60 TL olacak
+
+## Aksiyonlar
+- **Ali**: teklifi gönderir, cuma
+- **Atanmamış**: <rapor>
+
+## Açık sorular
+- Vade kaç gün?
+
+## Öne çıkan anlar
+- [01:00] fiyat konuşuldu"""
+
+
+class TheMinutesAsAMail(DikteTest):
+    """What goes to the people who were there: the summary, the decisions
+    and the actions. The transcript and the timestamps stay in Dikte."""
+
+    def document(self, minutes=MINUTES_TR):
+        return meeting.build_document("Bütçe toplantısı", "2026-11-05 10:00", 600,
+                                      minutes, "[00:00] Ben: merhaba")
+
+    def entry(self, **fields):
+        return {**meeting.new_entry("20261105-100000", 600), "status": "done",
+                "title": "Bütçe toplantısı", **fields}
+
+    def test_the_invitees_the_subject_and_the_three_sections(self):
+        to, subject, html = meeting.mail_draft(
+            self.entry(subject="Q4 Bütçe", participants="Ali Veli\nAyşe\n"),
+            self.document())
+        self.assertEqual(to, ["Ali Veli", "Ayşe"])
+        self.assertEqual(subject, "Q4 Bütçe")
+        for part in ("<b>Özet</b>", "Bütçe &amp; vade konuşuldu.", "<b>Kararlar</b>",
+                     "<li><b>Fiyat</b> 3,60 TL olacak</li>", "<b>Aksiyonlar</b>",
+                     "<li><b>Ali</b>: teklifi gönderir, cuma</li>", "&lt;rapor&gt;"):
+            self.assertIn(part, html)
+        for left_out in ("Vade kaç gün", "[01:00]", "merhaba", "Transkript",
+                         "2026-11-05 10:00", "# "):
+            self.assertNotIn(left_out, html)
+
+    def test_english_minutes_too(self):
+        minutes = ("## Summary\nWe met.\n\n## Decisions\n- Ship it\n\n## Action items\n"
+                   "- **Me**: write it\n\n## Notable moments\n- [00:10] start")
+        _, subject, html = meeting.mail_draft(self.entry(), self.document(minutes))
+        self.assertEqual(subject, "Bütçe toplantısı")
+        self.assertIn("<li>Ship it</li>", html)
+        self.assertNotIn("[00:10]", html)
+
+    def test_minutes_written_their_own_way_go_whole(self):
+        _, _, html = meeting.mail_draft(self.entry(), self.document("Notlar\n- bir\n- iki"))
+        self.assertIn("<li>bir</li>", html)
+        self.assertIn("Notlar", html)
+
+    def test_a_meeting_with_no_minutes_has_no_mail(self):
+        self.assertIsNone(meeting.mail_draft(self.entry(status="transcribed"),
+                                             self.document("")))
+
+    def test_headings_worded_another_way_keep_the_actions(self):
+        """The prompts say to write in the transcript's language, so an
+        English meeting under a Turkish window has headings neither list
+        names; what stays in Dikte is left out, everything else goes."""
+        for heading in ("## Actions", "## Action Points", "## Aksiyon maddeleri",
+                        "## Aksiyonlar:", "## **Aksiyonlar**", "### Aksiyonlar",
+                        "**Aksiyonlar**"):
+            with self.subTest(heading=heading):
+                minutes = (f"## Özet\nKonuşuldu.\n\n{heading}\n- Ali rapor yazar\n\n"
+                           "## Open Questions\n- Vade?\n\n### Öne çıkan anlar\n"
+                           "- [00:10] başlangıç")
+                _, _, html = meeting.mail_draft(self.entry(), self.document(minutes))
+                self.assertIn("Ali rapor yazar", html)
+                self.assertIn("Konuşuldu.", html)
+                self.assertNotIn("Vade?", html)
+                self.assertNotIn("[00:10]", html)
+
+    def test_a_summary_with_no_heading_goes_too(self):
+        minutes = "Bütçe konuşuldu.\n\n## Kararlar\n- Fiyat 3,60\n\n## Açık sorular\n- Vade?"
+        _, _, html = meeting.mail_draft(self.entry(), self.document(minutes))
+        self.assertIn("Bütçe konuşuldu.", html)
+        self.assertIn("Fiyat 3,60", html)
+        self.assertNotIn("Vade?", html)
+
+    def test_a_line_that_starts_with_a_figure_keeps_it(self):
+        """"3. çeyrek" is not a numbered list item, and a figure must not
+        drop out of a finance mail."""
+        minutes = "## Özet\n3. çeyrekte satışlar %12 arttı.\n2027. yılın bütçesi onaylandı."
+        _, _, html = meeting.mail_draft(self.entry(), self.document(minutes))
+        self.assertIn("3. çeyrekte satışlar %12 arttı.", html)
+        self.assertIn("2027. yılın bütçesi onaylandı.", html)
+
+
+class WholeChannels(DikteTest):
+    """Scribe takes a whole meeting in one request, so each channel goes up
+    once, and the far side comes back told apart by voice.
+
+    Every cut is a place a word can be lost and a voice renumbered, which a
+    single request has neither of. What it has instead is one request that
+    can fail for the whole channel, and that one falls back to the pieces.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.source = pathlib.Path(make_wav(self.path("meeting.wav"),
+                                            stereo(speech(5), speech(5)), channels=2))
+        self.workdir = self.path("work")
+        self.workdir.mkdir()
+
+    def worker(self, **settings):
+        values = dict(skip_silent=False, meeting_transcribe_provider="elevenlabs",
+                      elevenlabs_api_key="sk_e")
+        values.update(settings)
+        return meeting.MeetingPipeline(self.config(**values))
+
+    @staticmethod
+    def encode(wav, workdir, name, aborter=None):
+        out = os.path.join(workdir, name)
+        with open(wav, "rb") as src, open(out, "wb") as dst:
+            dst.write(src.read())
+        return out
+
+    def side(self, path):
+        """Whose channel a file sent is: "mine.wav", "mine/whole.mp3", or a
+        chunk in "mine/"."""
+        return ("mine" if os.path.relpath(path, self.workdir).startswith("mine")
+                else "theirs")
+
+    def run_meeting(self, worker=None, mine=None, theirs=None, chunked=None,
+                    participants="", encode=None):
+        """The transcript, and the two fakes. `mine` and `theirs` answer the
+        whole channels, `chunked` the pieces either side falls back to; an
+        exception among them is raised."""
+        worker = worker or self.worker()
+        mine = [(0.2, 0.4, "merhaba")] if mine is None else mine
+        theirs = [(1.0, 1.5, "selam", "speaker_0")] if theirs is None else theirs
+        chunked = chunked or {"mine": [(2.0, 2.5, "parça ben")],
+                              "theirs": [(3.0, 3.5, "parça onlar")]}
+        self.progress = []
+        worker.progress.connect(lambda _base, message: self.progress.append(message))
+
+        def answer(reply):
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        def segments(_target, path, **_kwargs):
+            return answer(mine if path.endswith(".mp3") else chunked[self.side(path)])
+
+        def speakers(_target, path, **_kwargs):
+            return answer(theirs)
+
+        with mock.patch.object(ft, "_to_mp3", side_effect=encode or self.encode), \
+                mock.patch.object(api, "transcribe_segments",
+                                  side_effect=segments) as plain, \
+                mock.patch.object(api, "transcribe_speakers",
+                                  side_effect=speakers) as voices:
+            text = worker._transcribe(str(self.source), str(self.workdir), participants)
+        return text, plain, voices
+
+    def test_each_channel_goes_up_once_as_mp3(self):
+        text, plain, voices = self.run_meeting()
+        self.assertEqual(plain.call_count, 1)
+        self.assertEqual(voices.call_count, 1)
+        self.assertEqual(self.side(plain.call_args.args[1]), "mine")
+        self.assertEqual(self.side(voices.call_args.args[1]), "theirs")
+        self.assertTrue(plain.call_args.args[1].endswith(".mp3"))
+        self.assertTrue(voices.call_args.args[1].endswith(".mp3"))
+        self.assertEqual(text, "[00:00] Me: merhaba\n[00:01] Other side: selam")
+        self.assertEqual(list(self.workdir.rglob("*.mp3")), [])
+
+    def test_the_far_side_is_numbered_in_the_order_it_is_heard(self):
+        text, _, _ = self.run_meeting(theirs=[
+            (1.0, 1.5, "selam", "speaker_1"), (2.0, 2.5, "nasılsın", "speaker_0"),
+            (3.0, 3.5, "iyiyim", "speaker_1")])
+        self.assertEqual(text.splitlines()[1:], [
+            "[00:01] Other side 1: selam", "[00:02] Other side 2: nasılsın",
+            "[00:03] Other side 1: iyiyim"])
+
+    def test_my_own_channel_is_never_numbered(self):
+        worker = self.worker()
+        i18n.set_language("tr")
+        text, _, _ = self.run_meeting(worker, theirs=[
+            (1.0, 1.5, "selam", "speaker_0"), (2.0, 2.5, "nasılsın", "speaker_1")])
+        self.assertEqual(text, "[00:00] Ben: merhaba\n[00:01] Karşı taraf 1: selam\n"
+                               "[00:02] Karşı taraf 2: nasılsın")
+
+    def test_one_voice_on_the_far_side_keeps_the_plain_name(self):
+        text, _, _ = self.run_meeting(theirs=[
+            (1.0, 1.5, "selam", "speaker_3"), (2.0, 2.5, "nasılsın", "speaker_3")])
+        self.assertIn("Other side: selam", text)
+        self.assertNotIn("Other side 1", text)
+
+    def test_my_echo_of_any_far_voice_is_still_dropped(self):
+        text, _, _ = self.run_meeting(
+            mine=[(2.0, 3.0, "we should ship it on friday")],
+            theirs=[(0.5, 1.0, "good morning", "speaker_0"),
+                    (2.0, 3.0, "we should ship it on Friday", "speaker_1")])
+        self.assertNotIn("Me:", text)
+        self.assertIn("Other side 2: we should ship it on Friday", text)
+
+    def test_what_each_side_sent_is_counted(self):
+        self.run_meeting()
+        self.assertEqual(cfg.usage_seconds(), 10.0)
+
+    def test_the_pieces_a_side_fell_back_to_are_counted_once(self):
+        """The whole request that failed was not answered, so not billed."""
+        self.run_meeting(theirs=api.ApiError("HTTP 500: boom", 500))
+        self.assertEqual(cfg.usage_seconds(), 10.0)
+
+    def test_a_reached_cap_says_where_the_meeting_goes(self):
+        worker = self.worker(custom_base_url="https://stt.example/v1",
+                             elevenlabs_monthly_cap_minutes=1)
+        cfg.add_usage("elevenlabs", 60)
+        with mock.patch.object(worker, "_whole", return_value=[]) as whole, \
+                mock.patch.object(worker, "_chunked", return_value=[(0.0, 1.0, "x")]):
+            self.run_meeting(worker)
+        whole.assert_not_called()
+        self.assertTrue(any("custom server" in line for line in self.progress))
+
+    def test_the_invite_s_head_count_does_not_cap_the_voices(self):
+        """An invite to a team's list or a room is one name for many
+        people; a cap of three would fold six voices into three."""
+        _, _, voices = self.run_meeting(participants="Ali Veli\nFinans-Ekibi\nZeynep")
+        self.assertFalse(voices.call_args.kwargs.get("num_speakers"))
+
+    def test_an_empty_answer_for_a_side_with_speech_goes_in_pieces(self):
+        """Ten minutes said nothing is believable; a whole side said nothing,
+        when it was sent because it was heard to have speech, is a failed
+        answer. Without that check an empty side is taken at its word."""
+        text, _, _ = self.run_meeting(self.worker(skip_silent=True),
+                                      theirs=api.EmptyTranscript("no words"))
+        self.assertIn("Other side: parça onlar", text)
+
+    def test_an_answer_that_cannot_be_read_goes_in_pieces(self):
+        for failure in (ValueError("start: n/a"), KeyError("words"), TypeError("None")):
+            with self.subTest(failure=repr(failure)):
+                text, _, _ = self.run_meeting(theirs=failure)
+                self.assertIn("Other side: parça onlar", text)
+
+    def test_a_side_heard_only_in_part_goes_in_pieces(self):
+        """Words for the first minute of a ten-minute side with its quiet cut
+        out: the rest was not heard, and the pieces hear it."""
+        with mock.patch.object(ft, "wav_seconds", return_value=600.0):
+            text, _, _ = self.run_meeting(self.worker(skip_silent=True),
+                                          theirs=[(1.0, 60.0, "selam", "speaker_0")])
+        self.assertIn("Other side: parça onlar", text)
+        self.assertNotIn("selam", text)
+
+    def test_a_side_sent_with_its_quiet_may_stop_early(self):
+        """With the quiet left in, a side that listened for the second half
+        of the meeting has no words there; sending it again in pieces would
+        pay for it twice, and lose the far side's voices."""
+        with mock.patch.object(ft, "wav_seconds", return_value=600.0):
+            text, _, _ = self.run_meeting(theirs=[(1.0, 60.0, "selam", "speaker_0")])
+        self.assertIn("selam", text)
+        self.assertNotIn("parça onlar", text)
+
+    def test_a_line_with_no_voice_among_numbered_ones_takes_the_nearest(self):
+        """A plain "Other side" between "Other side 1" and "Other side 2"
+        reads as a third person who was never there."""
+        self.assertEqual(meeting.far_voices([
+            (0.0, 1.0, "a", "speaker_0"), (1.0, 2.0, "b", None),
+            (5.0, 6.0, "c", "speaker_1"), (6.2, 6.5, "d", None)]),
+            ["theirs:1", "theirs:1", "theirs:2", "theirs:2"])
+        self.assertEqual(meeting.far_voices([
+            (0.0, 1.0, "a", None), (1.0, 2.0, "b", "speaker_1"),
+            (2.0, 3.0, "c", "speaker_0")]),
+            ["theirs:1", "theirs:1", "theirs:2"])
+
+    def test_my_echo_split_across_two_far_voices_cues_is_dropped(self):
+        """The far side is cut into cues of a few seconds, the microphone's
+        segment is not: the echo is one sentence against two cues."""
+        sentence = ("we have looked at the numbers for the third quarter and the "
+                    "margin on the new line is better than we planned for in may")
+        words = sentence.split()
+        half = len(words) // 2
+        theirs = [(0.05, 4.72, " ".join(words[:half]), "theirs"),
+                  (4.75, 7.61, " ".join(words[half:]), "theirs")]
+        self.assertTrue(meeting._is_echo((0.0, 7.56, sentence, "mine"), theirs))
+        self.assertFalse(meeting._is_echo((0.0, 7.56, "something else entirely said "
+                                           "by me while they were talking", "mine"),
+                                          theirs))
+
+    def test_both_channels_are_told_the_names_and_the_glossary(self):
+        """The names last: a Whisper model keeps a long prompt's end and
+        Scribe its last hundred terms, so a long glossary must not leave the
+        people in the meeting out."""
+        worker = self.worker(transcribe_prompt="Paraşüt")
+        _, plain, voices = self.run_meeting(worker, participants="Ayşe")
+        for call in (plain.call_args, voices.call_args):
+            self.assertEqual(call.kwargs["prompt"], "Paraşüt\nAyşe")
+            self.assertEqual(call.kwargs["language"], "tr")
+
+    def test_the_wait_grows_with_the_channel(self):
+        _, plain, voices = self.run_meeting()
+        self.assertEqual(plain.call_args.kwargs["timeout"], ft.whole_timeout(5.0))
+        self.assertEqual(voices.call_args.kwargs["timeout"], ft.whole_timeout(5.0))
+
+    def test_a_failed_upload_falls_back_to_the_pieces(self):
+        """Review focus 2: a whole channel that times out or fails costs the
+        head start, never the meeting."""
+        for failure in (api.ApiError("Could not connect: timed out", retryable=True),
+                        api.ApiError("HTTP 500: boom", 500),
+                        api.ApiError("HTTP 413: too large", 413)):
+            with self.subTest(failure=str(failure)):
+                text, plain, voices = self.run_meeting(theirs=failure)
+                self.assertEqual(voices.call_count, 1)
+                fallback = [call.args[1] for call in plain.call_args_list
+                            if self.side(call.args[1]) == "theirs"]
+                self.assertEqual(len(fallback), 1)
+                self.assertTrue(fallback[0].endswith(".wav"))
+                self.assertIn("Other side: parça onlar", text)
+                self.assertIn("Me: merhaba", text)
+                self.assertTrue(any("pieces" in line for line in self.progress))
+
+    def test_my_side_falls_back_on_its_own(self):
+        text, plain, voices = self.run_meeting(mine=api.ApiError("HTTP 502", 502))
+        self.assertIn("Me: parça ben", text)
+        self.assertIn("Other side: selam", text)
+        self.assertEqual(voices.call_count, 1)
+
+    def test_a_refused_key_or_no_credit_is_not_tried_again_in_pieces(self):
+        """The pieces would be refused the same way, one by one."""
+        for status in (401, 402, 403):
+            for side in ("mine", "theirs"):
+                with self.subTest(status=status, side=side), \
+                        self.assertRaises(api.ApiError) as caught:
+                    self.run_meeting(**{side: api.ApiError("no", status)})
+                self.assertEqual(caught.exception.status, status)
+
+    def test_a_refusal_raises_before_any_piece_is_sent(self):
+        sent = []
+        worker = self.worker()
+
+        def segments(_target, path, **_kwargs):
+            sent.append(path)
+            return [(0.2, 0.4, "merhaba")]
+
+        with mock.patch.object(ft, "_to_mp3", side_effect=self.encode), \
+                mock.patch.object(api, "transcribe_segments", side_effect=segments), \
+                mock.patch.object(api, "transcribe_speakers",
+                                  side_effect=api.ApiError("no credit", 402)), \
+                self.assertRaises(api.ApiError):
+            worker._transcribe(str(self.source), str(self.workdir))
+        self.assertEqual([self.side(path) for path in sent], ["mine"])
+
+    def test_a_side_that_said_nothing_is_not_sent_again(self):
+        text, plain, voices = self.run_meeting(
+            theirs=api.EmptyTranscript("Transcript came back empty."))
+        self.assertEqual(plain.call_count, 1)
+        self.assertEqual(text, "[00:00] Me: merhaba")
+
+    def test_without_an_encoder_the_channel_goes_in_pieces(self):
+        """A WAV channel is five times the MP3, and the whole of it is held
+        in memory on its way up: the pieces are what it was built for."""
+        for encode in (lambda path, *a, **k: path,
+                       mock.Mock(side_effect=FileNotFoundError("ffmpeg"))):
+            with self.subTest(encode=encode):
+                text, plain, voices = self.run_meeting(encode=encode)
+                voices.assert_not_called()
+                self.assertEqual(plain.call_count, 2)
+                self.assertEqual(text, "[00:02] Me: parça ben\n"
+                                       "[00:03] Other side: parça onlar")
+
+    def test_a_channel_too_big_for_one_request_goes_in_pieces(self):
+        with mock.patch.dict(api.SPEECH, {"elevenlabs": api.SPEECH["elevenlabs"]
+                                          ._replace(upload_limit=10)}):
+            _, plain, voices = self.run_meeting()
+        voices.assert_not_called()
+        self.assertEqual(plain.call_count, 2)
+
+    def test_a_silent_channel_is_not_sent_at_all(self):
+        worker = self.worker()
+        with mock.patch.object(worker, "_silent",
+                               side_effect=lambda path: "theirs" in path):
+            text, plain, voices = self.run_meeting(worker)
+        voices.assert_not_called()
+        self.assertEqual(text, "[00:00] Me: merhaba")
+
+    def test_the_quiet_cut_out_is_put_back_on_the_recording_s_clock(self):
+        worker = self.worker(skip_silent=True)
+        kept = [ft.Kept(0.0, 60.0, 5.0)]
+        with mock.patch.object(worker, "_silent", return_value=False), \
+                mock.patch.object(worker, "_trimmed",
+                                  side_effect=lambda path, *a: (path, kept)):
+            text, _, _ = self.run_meeting(worker, theirs=[
+                (1.0, 1.5, "selam", "speaker_0"), (2.0, 2.5, "naber", "speaker_1")])
+        self.assertEqual(text, "[01:00] Me: merhaba\n[01:01] Other side 1: selam\n"
+                               "[01:02] Other side 2: naber")
+
+    def test_a_server_of_one_s_own_stays_in_pieces(self):
+        worker = self.worker(meeting_transcribe_provider="custom",
+                             custom_base_url="https://stt.example/v1")
+        encode = mock.Mock(side_effect=self.encode)
+        _, plain, voices = self.run_meeting(worker, encode=encode)
+        encode.assert_not_called()
+        voices.assert_not_called()
+        self.assertEqual(plain.call_count, 2)
 
 
 class TrimmingBeforeUpload(DikteTest):
@@ -1164,6 +1598,21 @@ class Pipeline(DikteTest):
         transcribe.assert_not_called()
         self.assertEqual(minutes.call_args[0][0], stored)
         self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_a_cleaned_block_that_changed_a_figure_stays_as_heard(self):
+        transcript = "[00:01] Ben: fiyat 3,60 TL\n[00:05] Karşı taraf: tamam"
+        with mock.patch.object(cleanup, "run",
+                               return_value="[00:01] Ben: Fiyat 3,75 TL.\n"
+                                            "[00:05] Karşı taraf: Tamam."), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(meeting.MeetingPipeline(self.conf)._cleanup(transcript),
+                             transcript)
+
+    def test_a_cleaned_block_that_kept_its_figures_is_used(self):
+        cleaned = "[00:01] Ben: Fiyat 3,60 TL.\n[00:05] Karşı taraf: Tamam."
+        with mock.patch.object(cleanup, "run", return_value=cleaned):
+            self.assertEqual(meeting.MeetingPipeline(self.conf)._cleanup(
+                "[00:01] Ben: fiyat 3,60 TL\n[00:05] Karşı taraf: tamam"), cleaned)
 
     def test_the_document_holds_the_cleaned_transcript_once_cleanup_ran(self):
         """A document holding cleaned text says the cleanup was paid for
