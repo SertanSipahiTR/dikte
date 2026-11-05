@@ -460,6 +460,26 @@ class Stitch(unittest.TestCase):
                                    180.0)[0],
                          (100.0, 230.0, "so please send", 0))
 
+    def test_a_cue_the_cut_did_not_reach_keeps_its_last_word(self):
+        """Its end was put past the seam, but no cut halved its last word:
+        that word is speech, and the next cue says the two before it again."""
+        collected = [(200.0, 223.0, "okay"), (225.0, 233.5, "we talked about it and then left"),
+                     (233.5, 240.0, "and then we ca")]
+        incoming = [(223.5, 228.2, "okay we talked about it and then left"),
+                    (233.4, 241.0, "and then we came back")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["okay", "we talked about it and then left", "and then we came back"])
+
+    def test_a_cue_the_cut_did_not_reach_keeps_a_phrase_it_set_right(self):
+        """The few words after the opening three at its end are looked at
+        too: none of them was halved."""
+        collected = [(200.0, 223.0, "okay"), (225.0, 233.5, "please send the file now"),
+                     (233.5, 240.0, "send the file to")]
+        incoming = [(223.5, 228.2, "okay please send the file now"),
+                    (233.4, 241.0, "send the file today")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["okay", "please send the file now", "send the file today"])
+
     def test_a_retelling_found_only_past_the_places_tried_keeps_the_cue(self):
         """A cue that says the same three words every few is looked at only
         so far back: said twice is better than looked for at every one."""
