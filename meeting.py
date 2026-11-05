@@ -259,6 +259,9 @@ class MeetingPipeline(QObject):
         if standing_in:
             self._say(standing_in)
 
+        # The most voices the far side can have: everybody invited, which
+        # counts the user too, so it is never fewer than were there.
+        voices = len([name for name in participants.splitlines() if name.strip()])
         segments = []
         for path, speaker in ((mine, "mine"), (theirs, "theirs")):
             side = t("you") if speaker == "mine" else t("the others")
@@ -266,57 +269,125 @@ class MeetingPipeline(QObject):
             # the second channel would otherwise write over the first one's.
             chunk_dir = os.path.join(workdir, speaker)
             os.makedirs(chunk_dir, exist_ok=True)
-            seconds = filetranscribe.longest_chunk(
-                target, filetranscribe.WAV_CHUNK_SECONDS)
-            count = filetranscribe.wav_chunk_count(path, seconds)
-            chunks = filetranscribe.iter_wav_chunks(
-                path, chunk_dir, seconds, aborter=self._abort)
-            heard = []
-            reach = None
-            for index, (chunk_path, offset) in enumerate(chunks, start=1):
-                self._check()
-                self._say(t("Transcribing {side}: {index}/{count}…",
-                            side=side, index=index, count=count))
-                # Nobody spoke on this side for these ten minutes: an API call
-                # would cost money to be told so, and can invent a sentence.
-                sent = chunk_path
-                try:
-                    if self._silent(chunk_path):
-                        continue
-                    # Restore trimmed times before adding this chunk's offset.
-                    sent, kept = self._trimmed(chunk_path, chunk_dir, index)
-                    # A chime or a device's tone is loud enough to be sent and
-                    # has no words in it: this side said nothing here, which
-                    # is not a failure while the other side spoke.
-                    try:
-                        answer = api.transcribe_segments(
-                            target, sent, language=language, prompt=hint,
-                            aborter=self._abort)
-                    except api.EmptyTranscript:
-                        continue
-                    # No chunk after the last to hear what it put late again.
-                    length = (filetranscribe.wav_seconds(chunk_path) if index < count
-                              else float("inf"))
-                    heard_here = filetranscribe.within(
-                        filetranscribe.restore_times(answer, kept, pad=vad.SPAN_PAD),
-                        length)
-                    heard = filetranscribe.stitch(heard, [
-                        (start + offset, end + offset, text)
-                        for start, end, text in heard_here
-                    ], offset, untimed=filetranscribe.untimed(answer), reach=reach)
-                    reach = offset + length
-                finally:
-                    if sent != chunk_path:
-                        os.unlink(sent)
-                    if chunk_path != path:
-                        os.unlink(chunk_path)
-            segments.extend((start, end, text, speaker) for start, end, text in heard)
+            heard = None
+            if api.whole(target):
+                heard = self._whole(path, chunk_dir, speaker, side, target,
+                                    language, hint, voices)
+            if heard is None:
+                heard = [(start, end, text, speaker) for start, end, text in
+                         self._chunked(path, chunk_dir, side, target, language, hint)]
+            segments.extend(heard)
             os.unlink(path)
         if not segments:
             raise api.ApiError(t("Neither side of the recording had any speech in it."))
 
         names = conf.speaker_names()
         return render_turns(merge_turns(segments), *names)
+
+    def _whole(self, path, chunk_dir, speaker, side, target, language, hint, voices):
+        """[(start, end, text, speaker)] for a channel sent in one request,
+        or None when it has to go in pieces after all.
+
+        Quiet cut out as in the pieces, then MP3: a WAV channel is five times
+        the size, and the whole body is held in memory on its way up, so
+        without an encoder the pieces are the better way. The far side comes
+        back with its voices told apart. A request that fails costs the head
+        start and not the meeting: the pieces are sent instead, unless the
+        key was refused or the credit has run out, which the pieces would
+        only be told again one by one.
+        """
+        self._check()
+        self._say(t("Transcribing {side}…", side=side))
+        if self._silent(path):
+            return []
+        sent, kept = self._trimmed(path, chunk_dir, 0)
+        encoded = sent
+        try:
+            try:
+                encoded = filetranscribe._to_mp3(sent, chunk_dir, "whole.mp3",
+                                                 self._abort)
+            except OSError:
+                pass     # no ffmpeg at all
+            if (encoded == sent or os.path.getsize(encoded)
+                    > api.upload_limit(target.provider)):
+                return None
+            wait = filetranscribe.whole_timeout(filetranscribe.wav_seconds(sent))
+            diarize = speaker == "theirs" and bool(api.diarize_model(target))
+            try:
+                if diarize:
+                    answer = api.transcribe_speakers(
+                        target, encoded, language=language, prompt=hint,
+                        timeout=wait, aborter=self._abort, num_speakers=voices)
+                else:
+                    answer = api.transcribe_segments(
+                        target, encoded, language=language, prompt=hint,
+                        timeout=wait, aborter=self._abort)
+            except api.EmptyTranscript:
+                return []
+            except api.ApiError as exc:
+                if exc.status in (401, 402, 403):
+                    raise
+                self._say(t("Transcribing {side} in one piece did not work "
+                            "({error}); trying again in pieces…",
+                            side=side, error=exc))
+                return None
+        finally:
+            for made in {sent, encoded} - {path}:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(made)
+        restored = filetranscribe.restore_times(
+            [cue[:3] for cue in answer], kept, pad=vad.SPAN_PAD)
+        labels = far_voices(answer) if diarize else [speaker] * len(answer)
+        return [(*cue, label) for cue, label in zip(restored, labels)]
+
+    def _chunked(self, path, chunk_dir, side, target, language, hint):
+        """[(start, end, text)] for a channel sent in pieces of ten minutes,
+        stitched back where they overlap."""
+        seconds = filetranscribe.longest_chunk(
+            target, filetranscribe.WAV_CHUNK_SECONDS)
+        count = filetranscribe.wav_chunk_count(path, seconds)
+        chunks = filetranscribe.iter_wav_chunks(
+            path, chunk_dir, seconds, aborter=self._abort)
+        heard = []
+        reach = None
+        for index, (chunk_path, offset) in enumerate(chunks, start=1):
+            self._check()
+            self._say(t("Transcribing {side}: {index}/{count}…",
+                        side=side, index=index, count=count))
+            # Nobody spoke on this side for these ten minutes: an API call
+            # would cost money to be told so, and can invent a sentence.
+            sent = chunk_path
+            try:
+                if self._silent(chunk_path):
+                    continue
+                # Restore trimmed times before adding this chunk's offset.
+                sent, kept = self._trimmed(chunk_path, chunk_dir, index)
+                # A chime or a device's tone is loud enough to be sent and
+                # has no words in it: this side said nothing here, which
+                # is not a failure while the other side spoke.
+                try:
+                    answer = api.transcribe_segments(
+                        target, sent, language=language, prompt=hint,
+                        aborter=self._abort)
+                except api.EmptyTranscript:
+                    continue
+                # No chunk after the last to hear what it put late again.
+                length = (filetranscribe.wav_seconds(chunk_path) if index < count
+                          else float("inf"))
+                heard_here = filetranscribe.within(
+                    filetranscribe.restore_times(answer, kept, pad=vad.SPAN_PAD),
+                    length)
+                heard = filetranscribe.stitch(heard, [
+                    (start + offset, end + offset, text)
+                    for start, end, text in heard_here
+                ], offset, untimed=filetranscribe.untimed(answer), reach=reach)
+                reach = offset + length
+            finally:
+                if sent != chunk_path:
+                    os.unlink(sent)
+                if chunk_path != path:
+                    os.unlink(chunk_path)
+        return heard
 
     def _silent(self, path):
         if not self._conf["skip_silent"]:
@@ -498,10 +569,29 @@ def wav_rate(path):
 
 # --- the timeline ----------------------------------------------------------
 
+def far_voices(cues):
+    """The speaker each of a diarized far side's [(start, end, text, voice)]
+    is written as: "theirs" while it is one voice, and "theirs:N" once it is
+    more, numbered from 1 in the order the voices are first heard. A cue the
+    model gave no voice stays "theirs"."""
+    first = {}
+    for _, _, _, voice in sorted(cues, key=lambda cue: cue[0]):
+        if voice is not None and voice not in first:
+            first[voice] = len(first) + 1
+    if len(first) < 2:
+        return ["theirs"] * len(cues)
+    return [f"theirs:{first[voice]}" if voice in first else "theirs"
+            for *_, voice in cues]
+
+
 def merge_turns(segments, gap=TURN_GAP):
-    """[(start, speaker, text)] on one timeline, echo dropped, turns joined."""
+    """[(start, speaker, text)] on one timeline, echo dropped, turns joined.
+
+    `speaker` is "mine", or the far side as "theirs" or one of its voices
+    ("theirs:2"); the microphone's copy of any of them is an echo.
+    """
     ordered = sorted(segments, key=lambda seg: (seg[0], seg[1]))
-    theirs = [seg for seg in ordered if seg[3] == "theirs"]
+    theirs = [seg for seg in ordered if seg[3] != "mine"]
     kept = [seg for seg in ordered if seg[3] == "mine" and not _is_echo(seg, theirs)]
     kept.extend(theirs)
     kept.sort(key=lambda seg: seg[0])
@@ -540,9 +630,16 @@ def _normalise(text):
 
 
 def render_turns(turns, mine_label, theirs_label):
+    """One "[mm:ss] Name: text" line a turn; a voice told apart on the far
+    side is the far side's name and its number ("Karşı taraf 2")."""
     labels = {"mine": mine_label, "theirs": theirs_label}
+
+    def label(speaker):
+        side, _, number = speaker.partition(":")
+        return f"{labels[side]} {number}" if number else labels[side]
+
     return "\n".join(
-        f"[{format_timestamp(start)}] {labels[speaker]}: {text.strip()}"
+        f"[{format_timestamp(start)}] {label(speaker)}: {text.strip()}"
         for start, speaker, text in turns
     )
 

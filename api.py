@@ -55,10 +55,13 @@ LOCAL_TIMEOUT = 3600
 
 # Where a transcription request goes; built by config.Config.transcribe_target().
 # `service` is the name the user sees in an error, `provider` the one the code
-# branches on.
+# branches on. `keyterms` is whether a provider that takes a list of terms to
+# listen for is sent the glossary as one; the setting is the user's, since the
+# list is billed.
 Target = collections.namedtuple(
-    "Target", "provider service api_key base_url model local_settings file_model",
-    defaults=[None, ""],
+    "Target", "provider service api_key base_url model local_settings file_model "
+              "keyterms",
+    defaults=[None, "", False],
 )
 
 # Only models whose speaker-labelled response is understood are offered.
@@ -80,10 +83,59 @@ def diarize_model(target):
                 return model
     elif target.provider == "openai" and target.model in OPENAI_DIARIZE:
         return target.model
+    elif target.provider in SPEECH and SPEECH[target.provider].speakers:
+        # Every model it has tells the voices apart: the one chosen does.
+        return timestamp_model(target.provider, target.model, target.file_model)
     return ""
 
 
+def whole(target):
+    """Whether a meeting channel or a file goes to `target` in one request.
+
+    Every cut is a place a word can be lost and a voice renumbered, so where
+    a provider takes the whole of it and has no gateway in front of it to
+    give up on a long answer, it is sent whole.
+    """
+    return SPEECH[target.provider].whole
+
+
+# What Scribe is told to listen for: its own limits on a term, and a list kept
+# to a hundred. Past a hundred it bills every request for 20 seconds at least,
+# which a dictation of a few seconds would pay several times over.
+KEYTERM_LIMIT = 100
+KEYTERM_CHARS = 50
+KEYTERM_WORDS = 5
+_KEYTERM_REFUSED = str.maketrans("", "", "<>{}[]\\")
+# Documented for Scribe v2 alone.
+KEYTERM_MODELS = frozenset({"scribe_v2"})
+
+
+def keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS, words=KEYTERM_WORDS):
+    """The glossary as the list of terms Scribe takes: one a line, or
+    between commas or semicolons, without the characters it refuses. A term
+    too long for it is left out rather than cut, since half a name is
+    another word; one given twice goes once, as it was first written."""
+    out, seen = [], set()
+    for piece in re.split(r"[\n,;]", prompt or ""):
+        term = " ".join(piece.translate(_KEYTERM_REFUSED).split())
+        if not term or len(term) > chars or len(term.split()) > words:
+            continue
+        if term.casefold() in seen:
+            continue
+        seen.add(term.casefold())
+        out.append(term)
+        if len(out) == limit:
+            break
+    return out
+
+
 MULTIPART_UPLOAD_LIMIT = 24 * 1024 * 1024   # the APIs take 25; leave the form room
+# ElevenLabs takes 5 GB. The body is built in memory, so this is kept to what
+# that can afford: an hour of meeting is about 20 MB as MP3, so nothing a
+# meeting or a file makes comes near it.
+SCRIBE_UPLOAD_LIMIT = 1024 * 1024 * 1024
+# The most voices it is told there can be: its own ceiling.
+SCRIBE_MAX_SPEAKERS = 32
 # Google's audio does not go in as bytes. It goes into the JSON as base64,
 # which is a third larger than what it stands for, against a body ceiling of
 # 20 MB - so a chunk at the shared limit would arrive as 33 MB of request.
@@ -577,8 +629,37 @@ def _scribe_segments(data):
     return [row for row in segments if row[2]]
 
 
-def _scribe_transcribe(target, audio_path, language, response_format,
-                       timeout, aborter):
+def _scribe_words(data):
+    """Scribe's words in the shape speaker_cues reads: {"word", "start",
+    "end", "speaker"}.
+
+    The gap between two words is an entry of its own there, where whisper
+    puts a leading space on the word, so two words with no gap between them
+    were one word to it and are joined back into one.
+    """
+    out, spaced = [], True
+    for entry in data.get("words") or []:
+        kind = entry.get("type")
+        if kind == "spacing":
+            spaced = True
+            continue
+        if kind != "word":
+            continue
+        text = entry.get("text") or ""
+        began = float(entry.get("start") or 0.0)
+        until = float(entry.get("end") or began)
+        if out and not spaced:
+            out[-1]["word"] += text
+            out[-1]["end"] = until
+        else:
+            out.append({"word": text, "start": began, "end": until,
+                        "speaker": entry.get("speaker_id")})
+        spaced = False
+    return out
+
+
+def _scribe_transcribe(target, audio_path, language, prompt, response_format,
+                       timeout, aborter, extra=()):
     """Ask /speech-to-text, and hand back the shape the rest of this reads."""
     fields = [("model_id", target.model),
               # Its own default is to write "(laughter)" into the transcript,
@@ -588,6 +669,11 @@ def _scribe_transcribe(target, audio_path, language, response_format,
                "word" if response_format != "json" else "none")]
     if language and language != "auto":
         fields.append(("language_code", language))
+    if target.keyterms and target.model in KEYTERM_MODELS:
+        # The field once per term: measured on 2026-11-05, and how its own
+        # SDK sends a list.
+        fields.extend(("keyterms", term) for term in keyterms(prompt))
+    fields.extend(extra)
     body, ctype = _multipart(fields, "file", audio_path)
     data = _request(
         f"{target.base_url.rstrip('/')}/speech-to-text", body,
@@ -598,7 +684,8 @@ def _scribe_transcribe(target, audio_path, language, response_format,
         return {"text": data.get("text") or ""}
     return {"text": data.get("text") or "",
             "segments": [{"start": start, "end": end, "text": text}
-                         for start, end, text in _scribe_segments(data)]}
+                         for start, end, text in _scribe_segments(data)],
+            "words": _scribe_words(data)}
 
 
 def _transcribe_request(target, audio_path, language, prompt, response_format,
@@ -734,10 +821,10 @@ def _google_request(target, audio_path, language, prompt, response_format,
 
 
 def _scribe_request(target, audio_path, language, prompt, response_format,
-                    granularity, timeout, aborter):
+                    granularity, timeout, aborter, extra=()):
     try:
-        return _scribe_transcribe(target, audio_path, language, response_format,
-                                  timeout, aborter)
+        return _scribe_transcribe(target, audio_path, language, prompt,
+                                  response_format, timeout, aborter, extra)
     except ApiError as exc:
         raise explain(exc, target.service) from None
 
@@ -923,12 +1010,14 @@ def transcribe_segments(target, audio_path, language="", prompt="", timeout=300,
 
 
 def transcribe_speakers(target, audio_path, language="", prompt="", timeout=300,
-                        aborter=None):
+                        aborter=None, num_speakers=0):
     """[(start, end, text, speaker)] from a model that labels who is talking.
 
     `speaker` is the model's own label as a string ("0", "A"), or None where it
     gave none. Labels only mean something within one request: the same person
     can be "0" in one chunk and "1" in the next, which the caller sorts out.
+    `num_speakers` is the most voices there can be, where that is known; Scribe
+    is told it, and the others decide for themselves.
     """
     model = diarize_model(target)
     if not model:
@@ -941,6 +1030,12 @@ def transcribe_speakers(target, audio_path, language="", prompt="", timeout=300,
         data = _transcribe_request(target, audio_path, language, "", "diarized_json",
                                    timeout=timeout, aborter=aborter,
                                    extra=(("chunking_strategy", "auto"),))
+    elif target.provider == "elevenlabs":
+        extra = [("diarize", "true")]
+        if num_speakers:
+            extra.append(("num_speakers", min(int(num_speakers), SCRIBE_MAX_SPEAKERS)))
+        data = _transcribe_request(target, audio_path, language, prompt, "verbose_json",
+                                   timeout=timeout, aborter=aborter, extra=tuple(extra))
     else:
         options = json.dumps({"options": OPENROUTER_DIARIZE[model]})
         data = _transcribe_request(target, audio_path, language, prompt, "verbose_json",
@@ -1574,9 +1669,14 @@ def _custom_key_status(api_key, base_url, service):
 #   request          the request itself, in the shape it reads
 #   text, segments   what its answer needs done to it before it is read
 #   models, status   the model list and the key check, the way it offers them
+#   whole            whether a meeting channel or a file goes up in one request
+#   speakers         whether it tells the voices apart (transcribe_speakers)
+#   keyterms         whether it takes the glossary as a list of terms
 Speech = collections.namedtuple(
     "Speech", "needs_key timestamps upload_limit timestamp_model key_header "
-              "extra_headers request text segments models status")
+              "extra_headers request text segments models status "
+              "whole speakers keyterms",
+    defaults=[False, False, False])
 
 
 def _as_is(value):
@@ -1629,7 +1729,7 @@ SPEECH = {
             google_models(api_key, base_url),
         status=lambda api_key, base_url, service: google_key_status(api_key, base_url)),
     "elevenlabs": Speech(
-        needs_key=True, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
+        needs_key=True, timestamps=True, upload_limit=SCRIBE_UPLOAD_LIMIT,
         timestamp_model=lambda selected: selected or ELEVENLABS_MODELS[0],
         # Its own header, like Google's.
         key_header="xi-api-key", extra_headers={},
@@ -1637,7 +1737,10 @@ SPEECH = {
         models=lambda api_key, base_url, service, transcription:
             elevenlabs_models(api_key, base_url),
         status=lambda api_key, base_url, service:
-            elevenlabs_key_status(api_key, base_url)),
+            elevenlabs_key_status(api_key, base_url),
+        # No duration cap, a 5 GB file, the voices told apart and a list of
+        # terms to listen for.
+        whole=True, speakers=True, keyterms=True),
     "local": Speech(
         needs_key=False, timestamps=True, upload_limit=MULTIPART_UPLOAD_LIMIT,
         timestamp_model=lambda selected: selected or "whisper-large-v3-turbo",

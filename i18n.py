@@ -282,6 +282,18 @@ TR = {
         "temizlik kalır. Kayıt yine tutulur ve soket ne zaman aksarsa her "
         "zamanki yoldan çevrilir. Diğerleri gibi ses saati üzerinden "
         "faturalanır; planına bak.",
+    "Send your names and terms as key terms (20% more on those requests)":
+        "İsim ve terimlerini anahtar terim olarak gönder (bu isteklerde %20 "
+        "daha pahalı)",
+    "The names and terms under Cleanup rules, and a meeting's invitees, go to "
+    "ElevenLabs as words to listen for, so they come out spelled right. "
+    "ElevenLabs charges 20% more for a request that carries them. Off, they "
+    "still reach the cleanup model as a glossary.":
+        "Temizleme kurallarındaki isim ve terimler ile toplantı davetlileri, "
+        "ElevenLabs'a dikkat etmesi gereken kelimeler olarak gider; böylece "
+        "doğru yazılırlar. ElevenLabs bunları taşıyan bir isteği %20 daha "
+        "pahalı ücretlendirir. Kapalıyken yine temizlik modeline sözlük "
+        "olarak ulaşırlar.",
     "The model was stopped while it was being loaded.":
         "Model yüklenirken durduruldu.",
     "The live transcription was not running.":
@@ -1012,6 +1024,11 @@ TR = {
     "Nothing was recorded: {error}": "Hiçbir şey kaydedilmedi: {error}",
     "Transcribing {side}: {index}/{count}…":
         "{side} yazıya çevriliyor: {index}/{count}…",
+    "Transcribing {side}…": "{side} yazıya çevriliyor…",
+    "Transcribing {side} in one piece did not work ({error}); trying again in "
+    "pieces…":
+        "{side} tek parça halinde yazıya çevrilemedi ({error}); parça parça "
+        "deneniyor…",
     "you": "sen",
     "the others": "karşı taraf",
     "Cleaning up {index}/{count}…": "Temizleniyor {index}/{count}…",

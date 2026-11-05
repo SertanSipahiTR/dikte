@@ -1462,6 +1462,16 @@ class MeetingTarget(DikteTest):
                            openrouter_file_model="google/chirp-3")
         self.assertEqual(conf.meeting_target().file_model, "google/chirp-3")
 
+    def test_scribe_is_sent_the_glossary_as_keyterms_unless_switched_off(self):
+        """On by default: the glossary did nothing for Scribe until it was."""
+        self.assertIs(cfg.DEFAULTS["scribe_keyterms"], True)
+        conf = self.config(transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e")
+        self.assertTrue(conf.transcribe_target().keyterms)
+        self.assertTrue(conf.meeting_target().keyterms)
+        conf["scribe_keyterms"] = False
+        self.assertFalse(conf.transcribe_target().keyterms)
+        self.assertFalse(conf.meeting_target().keyterms)
+
     def test_a_provider_this_version_has_never_heard_of_is_dictation_s(self):
         """Not the hosted fallback dictation lands on: a meeting is not sent
         somewhere nobody chose."""

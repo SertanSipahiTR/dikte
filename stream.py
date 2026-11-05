@@ -18,6 +18,7 @@ import base64
 import json
 from urllib.parse import urlencode
 
+import api
 import hub
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkRequest
@@ -40,6 +41,15 @@ EMPTY_COMMIT = "insufficient_audio_activity"
 # The commit rides on a chunk of audio. With the recording over there is
 # none left to ride on, so it goes on this much silence: ten milliseconds.
 SILENCE = bytes(RATE * 2 // 100)
+# The socket's own limits on the terms it listens for, tighter than the
+# batch endpoint's.
+KEYTERM_LIMIT = 50
+KEYTERM_CHARS = 20
+
+
+def keyterms(prompt):
+    """The glossary as the terms the socket takes."""
+    return api.keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS)
 
 
 def realtime_url(base_url):
@@ -89,7 +99,9 @@ class LiveTranscriber(QObject):
         self._deadline.setSingleShot(True)
         self._deadline.timeout.connect(self._give_up)
 
-    def start(self, api_key, language, base_url):
+    def start(self, api_key, language, base_url, prompt=""):
+        """`prompt` is the glossary, sent as the terms to listen for; ""
+        when the setting for them is off."""
         self.cancel()
         if hub.plaintext_off_machine(base_url):
             # http or ws, to anywhere but this machine: the key would ride
@@ -108,7 +120,12 @@ class LiveTranscriber(QObject):
                  "commit_strategy": "manual"}
         if language and language != "auto":
             query["language_code"] = language
-        request = QNetworkRequest(QUrl(realtime_url(base_url) + "?" + urlencode(query)))
+        terms = keyterms(prompt)
+        if terms:
+            # The parameter once per term, as the socket's reference shows.
+            query["keyterms"] = terms
+        request = QNetworkRequest(QUrl(realtime_url(base_url) + "?"
+                                       + urlencode(query, doseq=True)))
         request.setRawHeader(b"xi-api-key", api_key.encode("utf-8"))
         socket = QWebSocket("", QWebSocketProtocol.Version.VersionLatest, self)
         # Bound methods rather than lambdas: a lambda holding a socket that

@@ -156,6 +156,23 @@ class Live(unittest.TestCase):
         self.start(language="auto")
         self.assertNotIn("language_code", self.query())
 
+    def test_the_glossary_goes_in_as_keyterms_one_per_parameter(self):
+        """Documented for the socket as the query parameter repeated, at
+        most fifty terms of twenty characters."""
+        self.live.start("sk_x", "tr", self.scribe.url,
+                        prompt="Paraşüt, OpenFrame\n" + "u" * 21)
+        self.assertTrue(spin(lambda: self.scribe.sockets), "the socket never opened")
+        self.assertEqual(self.query()["keyterms"], ["Paraşüt", "OpenFrame"])
+
+    def test_no_glossary_names_no_keyterms(self):
+        self.start()
+        self.assertNotIn("keyterms", self.query())
+
+    def test_the_socket_takes_fewer_and_shorter_terms(self):
+        terms = stream.keyterms("\n".join(f"terim{n}" for n in range(80)))
+        self.assertEqual(len(terms), 50)
+        self.assertEqual(stream.keyterms("a" * 20 + ", " + "b" * 21), ["a" * 20])
+
     def test_what_is_heard_so_far_is_said_as_it_comes(self):
         heard = iter(["book", "book it", "book it for"])
 

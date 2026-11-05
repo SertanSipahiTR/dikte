@@ -54,6 +54,10 @@ MIDWAY_SECONDS = 0.1         # a first cue this near its chunk's start began bef
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
 CLEANUP_CHUNK_CHARS = 12000  # keep each cleanup call comfortably small
 HOSTED_TIMEOUT = 600
+# What one request carrying a whole meeting or file is waited for: half its
+# length, and never less than any other request. Scribe answers in well under
+# that; a wait cut short is the whole of it paid for again in pieces.
+WHOLE_WAIT_PER_SECOND = 0.5
 RETRIES = 7
 SLOW_RETRIES = 3
 QUICK_REFUSALS = frozenset({429, 502, 503})
@@ -185,13 +189,14 @@ class FileTranscriber(QObject):
                            index=index, count=count)
                          if count > 1 else t("Transcribing…"))
                 self.progress.emit(stage)
+                wait = whole_timeout(length)
                 # No chunk after the last to hear what it put late again.
                 length = length if index < count else float("inf")
                 try:
                     if speakers:
                         heard = self._attempt(lambda: api.transcribe_speakers(
                             target, chunk_path, language=conf["language"],
-                            prompt=conf["transcribe_prompt"], timeout=HOSTED_TIMEOUT,
+                            prompt=conf["transcribe_prompt"], timeout=wait,
                             aborter=self._abort), stage)
                         plain = untimed(heard)
                         heard = link_speakers(heard_before, [
@@ -274,6 +279,12 @@ class FileTranscriber(QObject):
 
         whole = _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
         duration = wav_seconds(wav_path)
+        # Speakers on a provider that takes the whole file: one request
+        # numbers the voices once, where chunks each number them afresh and
+        # link_speakers has to guess who is who across every cut.
+        if (speakers and api.whole(target)
+                and os.path.getsize(whole) <= api.upload_limit(target.provider)):
+            return [(whole, 0.0, duration)]
         seconds = chunk_seconds(whole, duration, target.provider)
         limit = longest_chunk(target, MAX_CHUNK_SECONDS)
         if limit < (seconds or duration):
@@ -530,6 +541,11 @@ def chunk_seconds(path, duration, provider=""):
     fits = duration * limit / size * 0.95 if size > limit else duration
     seconds = max(60.0, min(fits, MAX_CHUNK_SECONDS))
     return 0.0 if seconds >= duration else seconds
+
+
+def whole_timeout(seconds):
+    """How long a request carrying `seconds` of audio is waited for."""
+    return max(HOSTED_TIMEOUT, seconds * WHOLE_WAIT_PER_SECOND)
 
 
 def longest_chunk(target, ceiling):
