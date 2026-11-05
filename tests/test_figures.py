@@ -22,7 +22,7 @@ class Changed(unittest.TestCase):
                          ["2.767,50"])
 
     def test_an_added_figure_is_caught(self):
-        self.assertEqual(figures.changed("vade altmış gün", "Vade 90 gün."), ["90"])
+        self.assertEqual(figures.changed("vade 60 gün", "Vade 60 gün, 90 gün."), ["90"])
 
     def test_figures_said_in_words_may_be_written_as_digits(self):
         self.assertEqual(figures.changed(
@@ -69,12 +69,143 @@ class Changed(unittest.TestCase):
         self.assertEqual(figures.changed("[01:05] Ben: tamam\n[1:02:03] Ben: peki",
                                          "Ben: Tamam, peki."), [])
 
+    def test_a_speaker_s_number_is_no_figure(self):
+        """A label such as "Karşı taraf 2" names a voice; its 2 must neither vouch nor count."""
+        self.assertEqual(figures.changed("[00:10] Karşı taraf 2: fiyat 2 lira",
+                                         "[00:10] Karşı taraf 2: Fiyat lira."), ["2"])
+        self.assertEqual(figures.changed("[00:10] Karşı taraf 2: tamam\n[00:12] Speaker 3: peki",
+                                         "[00:10] Ayşe: Tamam.\n[00:12] Ali: Peki."), [])
+        self.assertEqual(figures.changed("[00:10] Ben: saat 14:30", "[00:10] Ben: Saat 14.30."), [])
+
     def test_a_list_is_three_figures(self):
         self.assertEqual(figures.changed("1,2,3", "1, 2, 3"), [])
 
     def test_text_without_figures(self):
         self.assertEqual(figures.changed("ıı merhaba yani", "Merhaba."), [])
         self.assertEqual(figures.changed("", ""), [])
+
+
+
+class Reformatting(unittest.TestCase):
+    """A cleanup that only writes a figure another way keeps its text."""
+
+    def test_virgül_and_a_spaced_comma_are_the_decimal_point(self):
+        self.assertEqual(figures.changed("birim fiyat 3, 60 lira", "Birim fiyat 3,60 TL."), [])
+        self.assertEqual(figures.changed("3 virgül 60 lira", "3,60 TL"), [])
+        self.assertEqual(figures.changed("yüzde on iki virgül beş", "%12,5"), [])
+        self.assertEqual(figures.changed("sıfır virgül iki beş", "0,25"), [])
+
+    def test_colloquial_prices(self):
+        self.assertEqual(figures.changed("tanesi üç altmış", "Tanesi 3,60 TL."), [])
+        self.assertEqual(figures.changed("iki lira elli", "2,50 TL"), [])
+        self.assertEqual(figures.changed("yirmi lira elli kuruş", "20,50 TL"), [])
+        self.assertEqual(figures.changed("20 lira 50 kuruş", "20,50 TL"), [])
+
+    def test_digits_with_scale_words(self):
+        self.assertEqual(figures.changed("12 milyon 500 bin TL", "12.500.000 TL"), [])
+        self.assertEqual(figures.changed("2,5 milyar", "2 milyar 500 milyon"), [])
+        self.assertEqual(figures.changed("2 bin 500 TL", "2.500 TL"), [])
+
+    def test_suffix_chains(self):
+        self.assertEqual(figures.changed("ayın on beşinde", "Ayın 15'inde."), [])
+        self.assertEqual(figures.changed("yirmi dörtlü koli", "24'lü koli"), [])
+        self.assertEqual(figures.changed("altılı paket", "6'lı paket"), [])
+        self.assertEqual(figures.changed("iki bin yirmi altıdaki", "2026'daki"), [])
+        self.assertEqual(figures.changed("dörde kadar", "4'e kadar"), [])
+        self.assertEqual(figures.changed("ilk çeyrek", "1. çeyrek"), [])
+
+    def test_halves(self):
+        self.assertEqual(figures.changed("saat on dört buçukta", "Saat 14.30'da."), [])
+        self.assertEqual(figures.changed("bin buçuk koli", "1.500 koli"), [])
+        self.assertEqual(figures.changed("yarım milyon", "500.000"), [])
+
+    def test_english_grouping(self):
+        self.assertEqual(figures.changed("1,250,000 lira", "1.250.000 TL"), [])
+        self.assertEqual(figures.changed("1,250.50 lira", "1.250,50 TL"), [])
+
+    def test_a_month_named_in_a_date(self):
+        self.assertEqual(figures.changed("15 Kasım 2026", "15.11.2026"), [])
+
+    def test_a_said_repeat_may_be_dropped(self):
+        self.assertEqual(figures.changed("3,60 3,60 TL", "3,60 TL"), [])
+        self.assertEqual(figures.changed("on iki on iki koli", "12 koli"), [])
+
+    def test_pronouns_that_start_like_ten(self):
+        self.assertEqual(figures.changed("iki onun payı", "İkisi onun payı."), [])
+        self.assertEqual(figures.changed("onlar iki gün sonra", "Onlar 2 gün sonra."), [])
+
+    def test_a_quarter_a_said_point_and_a_fraction(self):
+        self.assertEqual(figures.changed("çeyrek puan", "0,25 puan"), [])
+        self.assertEqual(figures.changed("bir nokta beş milyon", "1,5 milyon"), [])
+        self.assertEqual(figures.changed("üçte bir", "1/3"), [])
+        self.assertEqual(figures.changed("dörtte üç", "3/4"), [])
+
+    def test_number_words_written_together(self):
+        self.assertEqual(figures.changed("beşyüz koli", "500 koli"), [])
+        self.assertEqual(figures.changed("bin dokuzyüz", "1.900"), [])
+        self.assertEqual(figures.changed("onbeşinde", "15'inde"), [])
+
+
+class Misses(unittest.TestCase):
+    """The changes the first version let through."""
+
+    def test_a_scale_word_after_digits_is_part_of_the_figure(self):
+        self.assertEqual(figures.changed("12 milyon TL", "12 milyar TL"),
+                         ["12 milyar", "12 milyon"])
+        self.assertEqual(figures.changed("1,5 milyon", "1,5"), ["1,5", "1,5 milyon"])
+        self.assertEqual(figures.changed("2 bin koli", "2 koli"), ["2", "2 bin"])
+        self.assertEqual(figures.changed("13 bin koli", "on üç koli"), ["13 bin"])
+
+    def test_three_digits_after_a_dot_are_thousands(self):
+        self.assertEqual(figures.changed("3.500 TL", "3,5 TL"), ["3,5", "3.500"])
+        self.assertEqual(figures.changed("1.250 adet", "1,25 adet"), ["1,25", "1.250"])
+
+    def test_a_date_keeps_its_order(self):
+        self.assertEqual(figures.changed("15.11.2026", "11.15.2026"),
+                         ["11.15.2026", "15.11.2026"])
+
+    def test_swapped_figures(self):
+        self.assertEqual(len(figures.changed("vade 30 gün oran %2", "Vade 2 gün, oran %30.")), 2)
+        self.assertEqual(len(figures.changed("vade otuz gün oran yüzde iki",
+                                             "Vade 2 gün, oran %30.")), 2)
+
+    def test_a_repeat_dropped_with_a_false_start(self):
+        """Every figure said is still there; the cleanup drops false starts."""
+        self.assertEqual(figures.changed("13 Temmuz'da, ama 13 Tem-- bu olmuyor",
+                                         "13 Temmuz'da; bu olmuyor."), [])
+        self.assertEqual(figures.changed("3,60 TL ve 3,60 TL", "3,60 TL."), [])
+
+    def test_a_changed_repeat(self):
+        self.assertEqual(figures.changed("fiyat 3,60, toplam 3,60", "Fiyat 3,75, toplam 3,60."),
+                         ["3,75"])
+
+    def test_a_figure_said_in_words_and_dropped(self):
+        self.assertEqual(figures.changed("iskonto yüzde beş, vade altmış gün",
+                                         "Vade 60 gün."), ["beş"])
+        self.assertEqual(figures.changed("vade altmış gün", "Vade 90 gün."), ["90", "altmış"])
+        self.assertEqual(figures.changed("on iki koli", "Koli."), ["on iki"])
+
+    def test_a_lone_one_is_not_a_figure(self):
+        """"bir" is "a" far more often than it is one."""
+        self.assertEqual(figures.changed("bir gün bir kişi geldi", "Günün birinde biri geldi."), [])
+
+    def test_leading_zeros(self):
+        self.assertEqual(figures.changed("0532 123 45 67", "532 123 45 67"), ["532", "0532"])
+
+
+class Odd(unittest.TestCase):
+    def test_digits_the_tokenizer_does_not_read(self):
+        self.assertEqual(figures.changed("on üzeri iki", "10²"), [])
+        self.assertEqual(figures.changed("birinci madde", "① madde"), [])
+
+    def test_a_long_text_is_quick(self):
+        import time
+        raw = " ".join(f"kalem {n} için {n},50 TL ve yüzde on iki iskonto, vade otuz gün"
+                       for n in range(300))
+        clean = raw.replace("yüzde on iki", "%12").replace("otuz gün", "30 gün")
+        started = time.monotonic()
+        self.assertEqual(figures.changed(raw, clean), [])
+        self.assertLess(time.monotonic() - started, 5)
 
 
 if __name__ == "__main__":

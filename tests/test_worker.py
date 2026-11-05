@@ -708,6 +708,21 @@ print(worker.Pipeline(None)._keep(str(source)), flush=True)
         _raw, text, warning = run["done"][0]
         self.assertEqual((text, warning), ("%12,5", ""))
 
+    def test_the_figures_are_checked_against_what_was_said(self):
+        """The local pass turns "virgül" into a comma before the cleanup sees
+        the text; the figures are read from the words as they were said."""
+        self.conf["spoken_punctuation"] = True
+        run = self.run_chain(transcript="birim fiyat üç virgül altmış lira",
+                             cleaned="Birim fiyat 3,60 TL.")
+        _raw, text, warning = run["done"][0]
+        self.assertEqual((text, warning), ("Birim fiyat 3,60 TL.", ""))
+
+    def test_the_changed_figures_are_named_apart(self):
+        """A decimal comma inside the list would read as one more figure."""
+        run = self.run_chain(transcript="fiyat 3,60 TL olacak",
+                             cleaned="Fiyat 3,75 TL olacak.")
+        self.assertIn("3,75 · 3,60", run["done"][0][2])
+
     def test_a_failed_transcription_ends_the_run(self):
         pipeline = worker.Pipeline(self.conf)
         failures = []

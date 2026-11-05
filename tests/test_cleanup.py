@@ -8,6 +8,7 @@ one that was always there and is checked here only for still being taken.
 """
 
 import contextlib
+import io
 import os
 import re
 import subprocess
@@ -861,3 +862,25 @@ class TheCleanerTable(DikteTest):
         self.assertEqual(settings_api.CLEANUP_PROVIDERS,
                          [(row.label, name)
                           for name, row in cleanup.CLEANERS.items()])
+
+
+class TheFigureCheck(unittest.TestCase):
+    def test_the_check_reads_what_was_heard(self):
+        with mock.patch.object(cleanup, "run", return_value="Birim fiyat 3,60 TL."):
+            self.assertEqual(
+                cleanup.checked("birim fiyat üç, altmış lira", None, "",
+                                heard="birim fiyat üç virgül altmış lira"),
+                ("Birim fiyat 3,60 TL.", []))
+
+    def test_a_changed_figure_keeps_the_text_handed_over(self):
+        with mock.patch.object(cleanup, "run", return_value="3,75 TL"):
+            self.assertEqual(cleanup.checked("3,60 TL", None, "", heard="3,60 lira"),
+                             ("3,60 TL", ["3,75", "3,60"]))
+
+    def test_a_check_that_breaks_keeps_the_cleanup(self):
+        """The check is a safeguard; one that fails must not cost the cleanup."""
+        with mock.patch.object(cleanup, "run", return_value="Temiz."), \
+                mock.patch.object(cleanup.figures, "changed", side_effect=ValueError), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cleanup.checked("ham", None, ""), ("Temiz.", []))
+        self.assertIn("figure check failed", err.getvalue())
