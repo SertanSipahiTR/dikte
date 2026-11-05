@@ -479,6 +479,46 @@ class StreamingMeetingChunks(DikteTest):
         self.assertGreater(len(lengths), 2)
         self.assertLessEqual(max(lengths), 2)
 
+    def test_a_cue_past_a_chunk_s_end_is_not_in_the_transcript(self):
+        """A model wrote a cue after the end of what it was sent. Left in, the
+        next chunk gave way to it and lost what it had heard there."""
+        def transcript(answer, name):
+            source = pathlib.Path(make_wav(self.path(f"{name}.wav"),
+                                 stereo(speech(5), speech(5)), channels=2))
+            workdir = self.path(name)
+            workdir.mkdir()
+            worker = meeting.MeetingPipeline(self.config(
+                skip_silent=False, transcribe_provider="custom",
+                custom_base_url="https://stt.example/v1"))
+            with mock.patch.object(ft, "CUSTOM_CHUNK_SECONDS", 2), \
+                    mock.patch.object(api, "transcribe_segments", return_value=answer):
+                return worker._transcribe(str(source), str(workdir))
+
+        clean = transcript([(0.2, 0.4, "hello")], "clean")
+        haunted = transcript([(0.2, 0.4, "hello"), (3.2, 3.6, "ghost")], "haunted")
+        self.assertGreater(clean.count("hello"), 2)
+        self.assertEqual(haunted.count("hello"), clean.count("hello"))
+        # Only the last chunk of each side keeps it: nothing hears that part again.
+        self.assertLessEqual(haunted.count("ghost"), 2)
+
+    def test_trimmed_times_go_back_knowing_the_quiet_each_piece_kept(self):
+        source = pathlib.Path(make_wav(self.path("meeting.wav"),
+                             stereo(speech(5), speech(5)), channels=2))
+        workdir = self.path("work")
+        workdir.mkdir()
+        worker = meeting.MeetingPipeline(self.config(meeting_echo_gate=False))
+        kept = [ft.Kept(0.0, 0.0, 1.0)]
+        with mock.patch.object(worker, "_silent", return_value=False), \
+                mock.patch.object(worker, "_trimmed", side_effect=lambda path, *a:
+                                  (path, kept)), \
+                mock.patch.object(ft, "restore_times", wraps=ft.restore_times) as restore, \
+                mock.patch.object(api, "transcribe_segments",
+                                  return_value=[(0.2, 0.4, "hello")]):
+            worker._transcribe(str(source), str(workdir))
+        self.assertTrue(restore.call_args_list)
+        for call in restore.call_args_list:
+            self.assertEqual(call.kwargs.get("pad"), vad.SPAN_PAD)
+
     def test_a_meeting_goes_to_the_provider_meetings_are_set_to(self):
         """Dictation on a server at home, meetings on ElevenLabs."""
         source = pathlib.Path(make_wav(self.path("meeting.wav"),

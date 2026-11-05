@@ -212,6 +212,8 @@ class SettingsWindow(QDialog):
         conf.data = candidate.data
         # The Meeting tab's model line follows only settings that landed.
         self.api.show_cleaner()
+        # So does the File tab's speaker switch, which the provider decides.
+        self.file.sync()
         # The edits this Save wrote are on disk now, so they are what the
         # window was filled with as far as the next Save is concerned: read
         # against them, and a Save that touches nothing further leaves a

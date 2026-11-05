@@ -540,8 +540,32 @@ def _mask(key, value):
     return value
 
 
+def _choices(key):
+    """The values a setting can take, or None for one that takes any.
+
+    A value outside them was saved, said to be set, and put back to the
+    default without a word the next time the settings were read - or, for
+    a provider, read as one nobody had heard of."""
+    return {
+        "ui_language": ("auto", "tr", "en"),
+        "ui_theme": cfg.UI_THEMES,
+        "transcribe_provider": ("local", *cfg.TRANSCRIBERS),
+        "meeting_transcribe_provider": ("", "local", *cfg.TRANSCRIBERS),
+        "cleanup_provider": cleanup.PROVIDERS,
+        "assistant_provider": assistant.PROVIDERS,
+        "overlay_corner": cfg.OVERLAY_CORNERS,
+        "teams_meetings": cfg.TEAMS_MODES,
+    }.get(key)
+
+
 def _coerce(key, raw):
     """A value off the command line, in the type the setting is stored as."""
+    choices = _choices(key)
+    if choices is not None:
+        if raw not in choices:
+            offered = ", ".join(json.dumps(choice) for choice in choices)
+            raise ValueError(f"{key} wants one of {offered}, got: {raw}")
+        return raw
     default = cfg.DEFAULTS[key]
     if isinstance(default, bool):
         lowered = raw.strip().lower()

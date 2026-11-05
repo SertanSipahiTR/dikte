@@ -293,11 +293,15 @@ class MeetingPipeline(QObject):
                             aborter=self._abort)
                     except api.EmptyTranscript:
                         continue
-                    heard_here = filetranscribe.restore_times(answer, kept)
+                    # No chunk after the last to hear what it put late again.
+                    heard_here = filetranscribe.within(
+                        filetranscribe.restore_times(answer, kept, pad=vad.SPAN_PAD),
+                        filetranscribe.wav_seconds(chunk_path) if index < count
+                        else float("inf"))
                     heard = filetranscribe.stitch(heard, [
                         (start + offset, end + offset, text)
                         for start, end, text in heard_here
-                    ], offset)
+                    ], offset, untimed=filetranscribe.untimed(answer))
                 finally:
                     if sent != chunk_path:
                         os.unlink(sent)

@@ -305,6 +305,31 @@ class ConfigCommands(DikteTest):
             self.run_cmd(cli.cmd_config_set, key="cleanup_enabled", value="off")
         self.assertIs(cfg.Config()["cleanup_enabled"], False)
 
+    def test_a_value_a_choice_does_not_offer_is_turned_away(self):
+        """Loading it again would have put it back to the default without a
+        word, after the command had said it was set."""
+        with mock.patch.object(ipc, "send"):
+            code, _, err = self.run_cmd(cli.cmd_config_set,
+                                        key="meeting_transcribe_provider",
+                                        value="elevenlab")
+        self.assertEqual(code, 2)
+        self.assertIn("elevenlab", err)
+        self.assertIn("elevenlabs", err)
+        self.assertEqual(cfg.Config()["meeting_transcribe_provider"], "")
+
+    def test_every_choice_is_still_taken(self):
+        for key, value in (("meeting_transcribe_provider", ""),
+                           ("meeting_transcribe_provider", "elevenlabs"),
+                           ("transcribe_provider", "local"),
+                           ("cleanup_provider", "openrouter"),
+                           ("assistant_provider", "claude"),
+                           ("ui_theme", "nord"), ("ui_language", "tr"),
+                           ("overlay_corner", "top-right"), ("teams_meetings", "off")):
+            with self.subTest(key=key, value=value), mock.patch.object(ipc, "send"):
+                code, _, _ = self.run_cmd(cli.cmd_config_set, key=key, value=value)
+                self.assertEqual(code, 0)
+                self.assertEqual(cfg.Config()[key], value)
+
     def test_a_value_of_the_wrong_type(self):
         with mock.patch.object(ipc, "send"):
             code, _, err = self.run_cmd(cli.cmd_config_set,
