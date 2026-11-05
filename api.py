@@ -123,7 +123,11 @@ def keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS, words=KEYTERM_WOR
     spelled, order = {}, {}
     for piece in re.split(r"[\n,;]", prompt or ""):
         piece = re.split(r"=|->|→", piece)[-1]
-        term = " ".join(piece.translate(_KEYTERM_REFUSED).split()).strip("-–•*#>· ")
+        term = " ".join(piece.translate(_KEYTERM_REFUSED).split())
+        # A bullet, a heading mark or a list number before it, and the marks
+        # around it ("**KDV**", "`KDV`"); not a "#" or a hyphen that is part
+        # of it ("C#", "-ler").
+        term = re.sub(r"^(?:[-–—•*·>#]+|\d+[.)])(?:\s+|$)", "", term).strip("*`")
         if (not any(char.isalnum() for char in term) or len(term) > chars
                 or len(term.split()) > words):
             continue

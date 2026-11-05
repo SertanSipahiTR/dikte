@@ -714,9 +714,32 @@ print(worker.Pipeline(None)._keep(str(source)), flush=True)
         self.run_chain(duration=12.5)
         self.assertEqual(cfg.usage_seconds(), 12.5)
 
-    def test_a_dictation_heard_live_is_counted(self):
+    def test_a_dictation_heard_live_is_counted_by_the_socket_not_here(self):
+        """The socket counts the sound it carried, so a session that failed
+        is paid for too; counted here as well, it would count twice."""
         self.run_chain(duration=8.0, text="heard while spoken")
-        self.assertEqual(cfg.usage_seconds(), 8.0)
+        self.assertEqual(cfg.usage_seconds(), 0)
+
+    def test_a_dictation_answered_with_nothing_is_counted(self):
+        """An empty answer is an answer, and billed."""
+        self.conf["transcribe_provider"] = "elevenlabs"
+        self.conf["elevenlabs_api_key"] = "sk_e"
+        pipeline = worker.Pipeline(self.conf)
+        with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(
+                api, "transcribe", side_effect=api.EmptyTranscript("empty")):
+            pipeline._work(self.wav, 6.0, self.rms, False, None)
+        self.assertEqual(cfg.usage_seconds(), 6.0)
+
+    def test_a_figure_warning_is_known_in_either_language(self):
+        """The language can change between a run and the reading of its
+        warning."""
+        english = worker.figure_warning(["3,75"])
+        with mock.patch.object(worker.i18n, "_lang", "tr"):
+            turkish = worker.figure_warning(["3,75"])
+            self.assertTrue(worker.is_figure_warning(english))
+        self.assertNotEqual(english, turkish)
+        self.assertTrue(worker.is_figure_warning(turkish))
+        self.assertFalse(worker.is_figure_warning("rate limited"))
 
     def test_other_providers_and_failures_are_not_counted(self):
         self.run_chain(duration=12.5)

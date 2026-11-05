@@ -16,9 +16,11 @@ way. What is lost is the head start, never the dictation.
 
 import base64
 import json
+import threading
 from urllib.parse import urlencode
 
 import api
+import config as cfg
 import hub
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkRequest
@@ -94,6 +96,7 @@ class LiveTranscriber(QObject):
         self._committed = []
         self._pending = ""
         self._finishing = False
+        self._streamed = 0     # bytes of sound sent this session
         self._fed.connect(self._send)
         self._deadline = QTimer(self)
         self._deadline.setSingleShot(True)
@@ -178,6 +181,7 @@ class LiveTranscriber(QObject):
             "sample_rate": RATE,
             "commit": commit,
         }))
+        self._streamed += len(chunk)
 
     def _commit(self):
         self._send(SILENCE, commit=True)
@@ -256,6 +260,13 @@ class LiveTranscriber(QObject):
         self.failed.emit(message)
 
     def _close(self):
+        if self._streamed:
+            # ElevenLabs bills the sound the socket carried, whether the
+            # session settled or failed and the recording went the usual
+            # way. Counted off this thread: the count waits on a file lock.
+            seconds, self._streamed = self._streamed / (RATE * 2), 0
+            threading.Thread(target=cfg.add_usage, args=("elevenlabs", seconds),
+                             daemon=True).start()
         self.busy = False
         self._finishing = False
         self._deadline.stop()

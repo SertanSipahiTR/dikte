@@ -205,13 +205,18 @@ def paste_key(profile, conf):
 def figure_warning(moved):
     """What a dictation whose cleanup changed a figure says: the cleanup ran,
     and the text is the one heard, so this is no failed cleanup."""
-    return t("The cleanup changed a figure ({figures}), "
-             "so the text is kept as it was heard.",
-             figures=" · ".join(moved[:3]))
+    return t(FIGURE_WARNING, figures=" · ".join(moved[:3]))
+
+
+FIGURE_WARNING = ("The cleanup changed a figure ({figures}), "
+                  "so the text is kept as it was heard.")
 
 
 def is_figure_warning(warning):
-    return warning.startswith(figure_warning(["\0"]).split("\0")[0])
+    """Whether `warning` is figure_warning()'s, in either language: the
+    language can change between a run and the reading of its warning."""
+    return any(warning.startswith(template.split("{figures}")[0])
+               for template in (FIGURE_WARNING, i18n.TR[FIGURE_WARNING]))
 
 
 class Pipeline(QObject):
@@ -447,18 +452,21 @@ class Pipeline(QObject):
                     raise assistant.Cancelled()
                 raise api.ApiError(t("Stopped."))
             if live:
+                # Heard over ElevenLabs' socket, which counts what it carried.
                 raw, model = live, stream.MODEL
-                # Heard over ElevenLabs' socket, and billed as audio.
-                cfg.add_usage("elevenlabs", duration)
             else:
                 transcribing = t("Transcribing…")
                 stage(transcribing)
                 target = conf.transcribe_target()
-                raw = self._transcribe(
-                    lambda: api.transcribe(target, wav_path, language=language,
-                                           prompt=conf["transcribe_prompt"]),
-                    transcribing, stage,
-                )
+                try:
+                    raw = self._transcribe(
+                        lambda: api.transcribe(target, wav_path, language=language,
+                                               prompt=conf["transcribe_prompt"]),
+                        transcribing, stage,
+                    )
+                except api.EmptyTranscript:
+                    cfg.add_usage(target.provider, duration)   # answered, and billed
+                    raise
                 model = target.model
                 cfg.add_usage(target.provider, duration)
 
