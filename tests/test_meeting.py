@@ -678,6 +678,38 @@ class TheMinutesAsAMail(DikteTest):
         self.assertIsNone(meeting.mail_draft(self.entry(status="transcribed"),
                                              self.document("")))
 
+    def test_headings_worded_another_way_keep_the_actions(self):
+        """The prompts say to write in the transcript's language, so an
+        English meeting under a Turkish window has headings neither list
+        names; what stays in Dikte is left out, everything else goes."""
+        for heading in ("## Actions", "## Action Points", "## Aksiyon maddeleri",
+                        "## Aksiyonlar:", "## **Aksiyonlar**", "### Aksiyonlar",
+                        "**Aksiyonlar**"):
+            with self.subTest(heading=heading):
+                minutes = (f"## Özet\nKonuşuldu.\n\n{heading}\n- Ali rapor yazar\n\n"
+                           "## Open Questions\n- Vade?\n\n### Öne çıkan anlar\n"
+                           "- [00:10] başlangıç")
+                _, _, html = meeting.mail_draft(self.entry(), self.document(minutes))
+                self.assertIn("Ali rapor yazar", html)
+                self.assertIn("Konuşuldu.", html)
+                self.assertNotIn("Vade?", html)
+                self.assertNotIn("[00:10]", html)
+
+    def test_a_summary_with_no_heading_goes_too(self):
+        minutes = "Bütçe konuşuldu.\n\n## Kararlar\n- Fiyat 3,60\n\n## Açık sorular\n- Vade?"
+        _, _, html = meeting.mail_draft(self.entry(), self.document(minutes))
+        self.assertIn("Bütçe konuşuldu.", html)
+        self.assertIn("Fiyat 3,60", html)
+        self.assertNotIn("Vade?", html)
+
+    def test_a_line_that_starts_with_a_figure_keeps_it(self):
+        """"3. çeyrek" is not a numbered list item, and a figure must not
+        drop out of a finance mail."""
+        minutes = "## Özet\n3. çeyrekte satışlar %12 arttı.\n2027. yılın bütçesi onaylandı."
+        _, _, html = meeting.mail_draft(self.entry(), self.document(minutes))
+        self.assertIn("3. çeyrekte satışlar %12 arttı.", html)
+        self.assertIn("2027. yılın bütçesi onaylandı.", html)
+
 
 class WholeChannels(DikteTest):
     """Scribe takes a whole meeting in one request, so each channel goes up
@@ -827,12 +859,22 @@ class WholeChannels(DikteTest):
                 self.assertIn("Other side: parça onlar", text)
 
     def test_a_side_heard_only_in_part_goes_in_pieces(self):
-        """Words for the first minute of a ten-minute side: the rest was not
-        heard, and the pieces hear it."""
+        """Words for the first minute of a ten-minute side with its quiet cut
+        out: the rest was not heard, and the pieces hear it."""
         with mock.patch.object(ft, "wav_seconds", return_value=600.0):
-            text, _, _ = self.run_meeting(theirs=[(1.0, 60.0, "selam", "speaker_0")])
+            text, _, _ = self.run_meeting(self.worker(skip_silent=True),
+                                          theirs=[(1.0, 60.0, "selam", "speaker_0")])
         self.assertIn("Other side: parça onlar", text)
         self.assertNotIn("selam", text)
+
+    def test_a_side_sent_with_its_quiet_may_stop_early(self):
+        """With the quiet left in, a side that listened for the second half
+        of the meeting has no words there; sending it again in pieces would
+        pay for it twice, and lose the far side's voices."""
+        with mock.patch.object(ft, "wav_seconds", return_value=600.0):
+            text, _, _ = self.run_meeting(theirs=[(1.0, 60.0, "selam", "speaker_0")])
+        self.assertIn("selam", text)
+        self.assertNotIn("parça onlar", text)
 
     def test_a_line_with_no_voice_among_numbered_ones_takes_the_nearest(self):
         """A plain "Other side" between "Other side 1" and "Other side 2"

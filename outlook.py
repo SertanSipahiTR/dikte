@@ -161,22 +161,25 @@ def draft_mail(to, subject, html):
     if sys.platform != "win32":
         raise Unavailable(t("A mail draft needs the classic Outlook on Windows."))
     import teams
+    error = None
     try:
         with teams._com():
             try:
                 import comtypes.client
                 _draft(comtypes.client, to, subject, html)
             except OSError:
-                raise Unavailable(t("Outlook is not running. Open it and try again."))
+                error = t("Outlook is not running. Open it and try again.")
             except Exception as exc:
-                raise Unavailable(t("Outlook did not make the draft: {error}",
-                                    error=exc))
+                error = t("Outlook did not make the draft: {error}", error=exc)
             finally:
+                # Only the words are kept: an exception raised in here would
+                # hold what COM made, through its traceback, past the point
+                # COM leaves the thread, and a release after that may crash.
                 gc.collect()
-    except Unavailable:
-        raise
     except Exception as exc:
-        raise Unavailable(t("Outlook did not make the draft: {error}", error=exc))
+        error = t("Outlook did not make the draft: {error}", error=exc)
+    if error:
+        raise Unavailable(error)
 
 
 def _draft(client, to, subject, html):

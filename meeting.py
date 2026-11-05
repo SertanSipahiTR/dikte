@@ -301,7 +301,7 @@ class MeetingPipeline(QObject):
         only be told again one by one. So does an answer that cannot be
         read, one with no words for a side that had speech enough to be
         sent (when the silence check heard it had), and one whose words stop
-        before half of what was sent.
+        before half of what was sent with its quiet cut out.
 
         The far side is not told how many voices to expect: an invite's
         names count a team's list or a room as one, and a cap below the
@@ -337,7 +337,10 @@ class MeetingPipeline(QObject):
                 # Answered is billed, whether or not the answer is used.
                 cfg.add_usage(target.provider, length)
                 heard_until = max((cue[1] for cue in answer), default=0.0)
-                if length > PART_SECONDS and heard_until < length / 2:
+                # Only where the quiet was cut out: with it left in, a side
+                # that listened through the second half has no words there.
+                if (self._conf["skip_silent"] and length > PART_SECONDS
+                        and heard_until < length / 2):
                     raise api.ApiError(t("words came back for only part of it"))
             except api.EmptyTranscript as exc:
                 cfg.add_usage(target.provider, length)
@@ -769,11 +772,14 @@ def read_transcript(document):
     return "\n".join(lines).strip()
 
 
-# The sections of the minutes a mail to the people who were there carries,
-# by the headings the two minutes prompts write. The open questions and the
-# timestamped moments stay in Dikte, with the transcript.
-MAIL_SECTIONS = frozenset({"summary", "decisions", "action items",
-                           "özet", "kararlar", "aksiyonlar"})
+# The sections of the minutes that stay in Dikte with the transcript, out of
+# a mail to the people who were there: the open questions and the timestamped
+# moments. Told by a word of the heading, since the minutes are written in
+# the transcript's language whatever the window's is, and a model words a
+# heading more ways than one.
+LEFT_OUT_STEMS = ("question", "moment")
+LEFT_OUT_WORDS = frozenset({"soru", "sorular", "anlar", "anları"})
+_HEADING = re.compile(r"(#{1,6})\s+(.*)|\*\*([^*]+)\*\*:?")
 MAIL_STYLE = "font-family:Calibri,Arial,sans-serif;font-size:11pt"
 
 
@@ -795,17 +801,25 @@ def read_minutes(document):
 
 def mail_draft(entry, document):
     """(to, subject, html) for a mail of a meeting's minutes, or None while
-    it has none: the invitees, the calendar's subject, and the summary,
-    the decisions and the actions - all of the minutes when they were
-    written under other headings."""
+    it has none: the invitees, the calendar's subject, and the minutes but
+    for the open questions and the timestamped moments."""
     minutes = read_minutes(document) if entry.get("status") == "done" else ""
     if not minutes:
         return None
-    sections = re.split(r"(?m)^(?=## )", minutes)
-    chosen = [part for part in sections
-              if part.startswith("## ")
-              and part[3:].splitlines()[0].strip().casefold() in MAIL_SECTIONS]
-    body = "\n\n".join(part.strip() for part in chosen) if chosen else minutes
+    kept, skipping = [], None
+    for line in minutes.splitlines():
+        found = _HEADING.fullmatch(line.strip())
+        # A bold line is the lowest heading: it ends no section a # began.
+        level = len(found.group(1)) if found and found.group(1) else 7
+        if found and (skipping is None or level <= skipping):
+            words = re.sub(r"[*:#\d.)]+", " ", found.group(2) or found.group(3))
+            words = words.casefold().split()
+            left_out = any(word.startswith(LEFT_OUT_STEMS) or word in LEFT_OUT_WORDS
+                           for word in words)
+            skipping = level if left_out else None
+        if skipping is None:
+            kept.append(line)
+    body = "\n".join(kept).strip()
     to = [name.strip() for name in (entry.get("participants") or "").splitlines()
           if name.strip()]
     subject = (entry.get("subject") or entry.get("title")
@@ -815,7 +829,8 @@ def mail_draft(entry, document):
 
 def _mail_html(markdown):
     """The few marks the minutes are written in, as the HTML a mail shows:
-    headings, bullets, numbered lines and bold."""
+    headings, bullets and bold. A numbered line keeps its number, which may
+    be a figure ("3. çeyrekte", "2027. yılın")."""
     out, items = [], []
 
     def inline(text):
@@ -828,7 +843,7 @@ def _mail_html(markdown):
 
     for line in markdown.splitlines():
         line = line.strip()
-        bullet = re.match(r"(?:[-*•]|\d+[.)])\s+", line)
+        bullet = re.match(r"[-*•]\s+", line)
         if bullet:
             items.append(inline(line[bullet.end():]))
             continue

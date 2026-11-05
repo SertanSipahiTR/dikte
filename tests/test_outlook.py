@@ -5,6 +5,7 @@ reading of the classic Outlook calendar is Windows', and Outlook itself is
 never started by it.
 """
 
+import contextlib
 import threading
 import unittest
 from datetime import datetime, timedelta
@@ -283,6 +284,56 @@ class DraftingAMail(unittest.TestCase):
     def test_a_com_error_is_said_plainly(self):
         self.assertIn("COM said no", self.drafted(
             mock.patch.object(outlook, "_draft", side_effect=RuntimeError("COM said no"))))
+
+    @windows_only
+    def test_what_com_made_is_let_go_before_com_is(self):
+        """A COM object released after CoUninitialize may crash the process:
+        an Outlook with a dialog open refuses Display, and the draft, the
+        application and the recipients must be gone while COM still is."""
+        state = {"in_com": False, "released": []}
+
+        @contextlib.contextmanager
+        def com():
+            state["in_com"] = True
+            try:
+                yield True
+            finally:
+                state["in_com"] = False
+
+        class Held:
+            def __init__(self, name):
+                self.name = name
+
+            def __del__(self):
+                state["released"].append((self.name, state["in_com"]))
+
+        class Mail(Held):
+            def __init__(self):
+                super().__init__("mail")
+                self.Recipients = Held("recipients")
+                self.Recipients.Add = lambda name: None
+                self.Recipients.ResolveAll = lambda: None
+
+            def Display(self, modal=False):
+                raise RuntimeError("a dialog box is open")
+
+        class App(Held):
+            Session = None
+
+            def CreateItem(self, kind):
+                return Mail()
+
+        @contextlib.contextmanager
+        def patched():
+            with mock.patch("teams._com", com), mock.patch(
+                    "comtypes.client.GetActiveObject",
+                    side_effect=lambda *a, **k: App("application")):
+                yield
+
+        message = self.drafted(patched())
+        self.assertIn("a dialog box is open", message)
+        self.assertEqual(sorted(state["released"]),
+                         [("application", True), ("mail", True), ("recipients", True)])
 
     def drafted(self, patch):
         """The message a draft_mail on a worker thread ended in, as in use."""

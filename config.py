@@ -941,11 +941,13 @@ class Config:
         return self._target(name)
 
     def meeting_capped(self):
-        """ElevenLabs' monthly cap reached, with a custom server set up to
-        take the meetings instead."""
+        """Meetings on ElevenLabs and its monthly cap reached, with a custom
+        server ready to take them instead: one every request would be refused
+        at would only let a meeting be sat through before saying so."""
         cap = self["elevenlabs_monthly_cap_minutes"]
-        return (isinstance(cap, (int, float)) and cap > 0
-                and bool(str(self["custom_base_url"]).strip())
+        return (self.meeting_provider() == "elevenlabs"
+                and isinstance(cap, (int, float)) and cap > 0
+                and self._ready("custom")
                 and usage_seconds() >= cap * 60)
 
     def _target(self, name):
@@ -1553,7 +1555,6 @@ def usage_seconds(now=None):
     return float(seconds) if isinstance(seconds, (int, float)) else 0.0
 
 
-@_locked
 def add_usage(provider, seconds, now=None):
     """Count `seconds` of audio ElevenLabs answered for. Another provider, or
     nothing, counts for nothing; a month that has turned starts again from
@@ -1562,25 +1563,41 @@ def add_usage(provider, seconds, now=None):
     if provider != "elevenlabs" or not isinstance(seconds, (int, float)) \
             or not math.isfinite(seconds) or seconds <= 0:
         return
-    month = _month(now)
-    data = _read_usage()
-    total = usage_seconds(now) if data.get("month") == month else 0.0
     try:
-        make_private_dir(DATA_DIR)
-        fd, name = tempfile.mkstemp(prefix="usage-", suffix=".tmp", dir=DATA_DIR)
-        tmp = pathlib.Path(name)
-        try:
-            os.close(fd)
-            restrict_to_owner(tmp)
-            tmp.write_text(json.dumps({"month": month,
-                                       "elevenlabs_seconds": round(total + seconds, 1)}),
-                           encoding="utf-8")
-            os.replace(tmp, USAGE_FILE)
-        finally:
-            tmp.unlink(missing_ok=True)
+        _count_usage(seconds, now)
     except OSError as exc:
         print(f"dikte: could not count {seconds:.0f} s of ElevenLabs: {exc}",
               file=sys.stderr)
+
+
+@_locked
+def _count_usage(seconds, now):
+    month = _month(now)
+    data = _read_usage()
+    total = usage_seconds(now) if data.get("month") == month else 0.0
+    make_private_dir(DATA_DIR)
+    fd, name = tempfile.mkstemp(prefix="usage-", suffix=".tmp", dir=DATA_DIR)
+    tmp = pathlib.Path(name)
+    try:
+        os.close(fd)
+        # Not restricted on its own, as the history is: it is one number, in
+        # a directory that is private already, and a restriction costs a
+        # process on Windows before every paste.
+        tmp.write_text(json.dumps({"month": month,
+                                   "elevenlabs_seconds": round(total + seconds, 1)}),
+                       encoding="utf-8")
+        for attempt in range(10):
+            try:
+                os.replace(tmp, USAGE_FILE)
+                break
+            except PermissionError:
+                # On Windows a file someone is reading cannot be replaced,
+                # and the home window reads this one twice a second.
+                if attempt == 9:
+                    raise
+                time.sleep(0.01)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _write_meetings(rows):

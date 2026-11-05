@@ -714,6 +714,39 @@ class TheCreditMeter(DikteTest):
             cfg.add_usage("elevenlabs", 60, now=self.NOV)
         self.assertIn("could not count", err.getvalue())
 
+    def test_a_count_is_not_worth_a_process(self):
+        """Restricting a file costs a process on Windows, before the paste;
+        the count is one number in a directory that is private already."""
+        with mock.patch.object(cfg, "restrict_to_owner") as restricted:
+            cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        restricted.assert_not_called()
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 60)
+
+    def test_a_reader_in_the_way_is_waited_out(self):
+        """The home window reads the count twice a second, and on Windows a
+        file held open for reading cannot be replaced."""
+        real, tries = os.replace, []
+
+        def replace(src, dst):
+            tries.append(dst)
+            if len(tries) < 3:
+                raise PermissionError(13, "in use")
+            real(src, dst)
+
+        cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        with mock.patch.object(cfg.os, "replace", side_effect=replace):
+            cfg.add_usage("elevenlabs", 30, now=self.NOV)
+        self.assertEqual(cfg.usage_seconds(now=self.NOV), 90)
+
+    def test_a_lock_that_cannot_be_had_stops_nothing(self):
+        with mock.patch.object(cfg, "_process_files_lock",
+                               side_effect=PermissionError(13, "locked")) as lock, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            cfg.add_usage("groq", 60, now=self.NOV)
+            lock.assert_not_called()
+            cfg.add_usage("elevenlabs", 60, now=self.NOV)
+        self.assertIn("could not count", err.getvalue())
+
     def capped(self, **settings):
         values = dict(transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e",
                       meeting_transcribe_provider="elevenlabs",
@@ -732,12 +765,23 @@ class TheCreditMeter(DikteTest):
     def test_no_cap_no_custom_server_or_room_left_keeps_elevenlabs(self):
         for settings in ({"elevenlabs_monthly_cap_minutes": 0},
                          {"custom_base_url": ""},
-                         {"elevenlabs_monthly_cap_minutes": 11}):
+                         {"elevenlabs_monthly_cap_minutes": 11},
+                         # Addresses every request would be refused at: the
+                         # meeting would be sat through, then not transcribed.
+                         {"custom_base_url": "http://stt.example:8000/v1"},
+                         {"custom_base_url": "ftp://stt.example/v1"}):
             with self.subTest(**settings):
                 conf = self.capped(**settings)
                 self.assertFalse(conf.meeting_capped())
                 self.assertEqual(conf.meeting_target().provider, "elevenlabs")
                 cfg.USAGE_FILE.unlink()
+
+    def test_meetings_on_another_provider_are_not_capped(self):
+        """Dictation on ElevenLabs can reach the cap while meetings go to
+        Groq; a meeting must not then be said to go to the custom server."""
+        conf = self.capped(meeting_transcribe_provider="groq", groq_api_key="gsk")
+        self.assertFalse(conf.meeting_capped())
+        self.assertEqual(conf.meeting_target().provider, "groq")
 
     def test_the_cap_is_off_by_default(self):
         self.assertEqual(cfg.DEFAULTS["elevenlabs_monthly_cap_minutes"], 0)
