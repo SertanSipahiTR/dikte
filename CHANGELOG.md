@@ -14,8 +14,27 @@ follows [Semantic Versioning](https://semver.org/).
   was; a meeting or file transcript keeps that block as it was heard. A
   number said in words still may be written in digits ("on iki buçuk" as
   12,5), and a time stamp at the start of a line is not counted.
+- A meeting on ElevenLabs tells the other side's voices apart: "Karşı
+  taraf 1", "Karşı taraf 2" and so on, numbered in the order they first
+  speak. One voice stays plain "Karşı taraf", and your own side is always
+  "Ben". When the calendar invite lists who was there, ElevenLabs is told
+  that is the most voices there can be.
+- ElevenLabs listens for your names and terms. The glossary under Cleanup
+  rules, and a meeting's invitees, go to it as words to listen for (up to a
+  hundred), so they come out spelled right. A request that carries them
+  costs 20% more; a switch beside the ElevenLabs settings turns it off.
+- An audio file on ElevenLabs can be told apart by speaker too, and then
+  goes up in one piece instead of five-minute pieces, so a voice keeps its
+  number from start to end.
 
 ### Changed
+- A meeting on ElevenLabs sends each side in one piece instead of ten-minute
+  pieces, so no word can be lost at a cut. On an 18-minute test it was about
+  as accurate as the pieces (word error rate 3.0% against 2.7%, with no word
+  lost or doubled in either) and came back in 17 seconds instead of 23. If
+  the one piece fails or times out, that side is sent in pieces as before;
+  a refused key or an empty account still stops the meeting with its
+  message. Other providers send their pieces as before.
 - The Turkish cleanup writes figures the Turkish way (12,5; 1.250.000 TL;
   %12; 14.30) and is told never to change, round or work out a figure.
 

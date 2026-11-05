@@ -211,6 +211,16 @@ class ApiTab(Tab):
         ))
         stt_form.addRow("", self.elevenlabs_live)
 
+        # On screen wherever Scribe hears anything, dictation or meetings.
+        self.scribe_keyterms = QCheckBox(t(
+            "Send your names and terms as key terms (20% more on those requests)"))
+        self.scribe_keyterms.setToolTip(t(
+            "The names and terms under Cleanup rules, and a meeting's invitees, go "
+            "to ElevenLabs as words to listen for, so they come out spelled "
+            "right. ElevenLabs charges 20% more for a request that carries "
+            "them. Off, they still reach the cleanup model as a glossary."))
+        stt_form.addRow("", self.scribe_keyterms)
+
         self.local_whisper = LocalModelBox(
             ggml.WHISPER, t("On this machine"),
             ggml.whisper_models, ggml.whisper_model_path)
@@ -451,6 +461,7 @@ class ApiTab(Tab):
         self._shown_provider = ""
         self._shown_meeting = ""
         self.elevenlabs_live.setChecked(bool(conf["elevenlabs_live"]))
+        self.scribe_keyterms.setChecked(bool(conf["scribe_keyterms"]))
         select_data(self.meeting_provider, conf["meeting_transcribe_provider"])
         select_data(self.transcribe_provider, conf["transcribe_provider"])
         self._provider_changed()  # selecting index 0 fires no signal
@@ -491,6 +502,7 @@ class ApiTab(Tab):
         entered["meeting_transcribe_provider"] = self.meeting_provider.currentData() or ""
         entered["openrouter_file_model"] = self.openrouter_file_model.text().strip()
         entered["elevenlabs_live"] = self.elevenlabs_live.isChecked()
+        entered["scribe_keyterms"] = self.scribe_keyterms.isChecked()
         for name, who in cfg.TRANSCRIBERS.items():
             entered[who.key] = self._key_fields[name].text().strip()
             entered[who.model] = self._models[name].strip() or cfg.DEFAULTS[who.model]
@@ -724,6 +736,8 @@ class ApiTab(Tab):
         self.stt_form.setRowVisible(self.openrouter_file_model, meetings == "openrouter")
         self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by)
         self.stt_form.setRowVisible(self.local_whisper, "local" in heard_by)
+        self.stt_form.setRowVisible(self.scribe_keyterms, any(
+            api.SPEECH[name].keyterms for name in heard_by if name in api.SPEECH))
         meeting = self.meeting_provider.currentData() or ""
         own = meeting in TRANSCRIBE_MODELS and meeting != dictation
         self.stt_form.setRowVisible(self.meeting_transcribe_model, own)

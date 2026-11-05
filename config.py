@@ -481,6 +481,10 @@ DEFAULTS = {
     # (stream.py): the transcript is there when the recording stops. Off
     # until somebody turns it on: it is a second way of being billed.
     "elevenlabs_live": False,
+    # The glossary and a meeting's invitees sent to Scribe as the terms it
+    # listens for. On, since the glossary did nothing for Scribe until it
+    # was; a request that carries them costs a fifth more.
+    "scribe_keyterms": True,
     # Z.ai's GLM models, asked over the OpenAI-compatible endpoint a
     # coding plan key opens: a cleanup provider with no speech side of its
     # own, so it is not in TRANSCRIBERS with the rest of these.
@@ -946,7 +950,8 @@ class Config:
         return api.Target(name, service, self.api_key(who.key),
                           self[who.url], self[who.model],
                           file_model=self["openrouter_file_model"]
-                          if name == "openrouter" else "")
+                          if name == "openrouter" else "",
+                          keyterms=bool(self["scribe_keyterms"]))
 
     def transcribe_ready(self):
         """Whether dictation could run right now, without opening Settings."""

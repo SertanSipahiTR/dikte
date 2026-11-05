@@ -82,6 +82,7 @@ CHANGED = {
     "elevenlabs_api_key": "sk_eleven-test-key",
     "elevenlabs_transcribe_model": "scribe_v1",
     "elevenlabs_live": True,
+    "scribe_keyterms": False,
     "custom_base_url": "https://stt.example/v1",
     "custom_api_key": "custom-test-key",
     "custom_transcribe_model": "Systran/faster-whisper-large-v3",
@@ -1444,6 +1445,18 @@ class LocalModels(DikteTest):
         self.assertFalse(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))
         select_data(window.api.transcribe_provider, "elevenlabs")
         self.assertTrue(window.api.stt_form.isRowVisible(window.api.elevenlabs_live))
+
+    def test_the_keyterms_switch_is_there_wherever_scribe_hears_and_says_its_price(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        row = window.api.scribe_keyterms
+        self.assertFalse(window.api.stt_form.isRowVisible(row))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(row))
+        select_data(window.api.meeting_provider, "")
+        select_data(window.api.transcribe_provider, "elevenlabs")
+        self.assertTrue(window.api.stt_form.isRowVisible(row))
+        self.assertIn("20%", row.text())
+        self.assertTrue(row.isChecked())
 
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())
