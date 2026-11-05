@@ -15,6 +15,7 @@ stitch() drops the half that was heard twice.
 
 import collections
 import contextlib
+import difflib
 import os
 import re
 import shutil
@@ -29,7 +30,6 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 import api
 import cleanup
-import hub
 import spawn
 from i18n import t
 
@@ -44,6 +44,12 @@ CUSTOM_CHUNK_SECONDS = 240
 MP3_BITRATE = "48k"          # mono speech at 16 kHz: whisper hears nothing less
 OVERLAP_SECONDS = 30         # a whisper window: how far back a chunk starts
 SEAM_SLACK_SECONDS = 1.0     # how far apart two chunks put the start of one cue
+RETOLD_WORDS = 2             # words alike at a seam before they count as said twice
+RETOLD_ANCHOR = 3            # opening words of a retelling looked for where they differ
+RETOLD_LIKENESS = 0.6        # how alike the rest has to read to be the same telling
+RETOLD_AFTER = 6             # words after those that have to read alike as well
+RETOLD_TRIES = 8             # places tried at most, latest first
+MIDWAY_SECONDS = 0.1         # a first cue this near its chunk's start began before it
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
 CLEANUP_CHUNK_CHARS = 12000  # keep each cleanup call comfortably small
 HOSTED_TIMEOUT = 600
@@ -160,9 +166,9 @@ class FileTranscriber(QObject):
             if target.provider == "local":
                 count = wav_chunk_count(wav_path, WAV_CHUNK_SECONDS,
                                         OVERLAP_SECONDS if timestamps else 0)
-                chunks = iter_wav_chunks(wav_path, workdir, WAV_CHUNK_SECONDS,
-                                         OVERLAP_SECONDS if timestamps else 0,
-                                         self._abort)
+                chunks = _with_lengths(iter_wav_chunks(
+                    wav_path, workdir, WAV_CHUNK_SECONDS,
+                    OVERLAP_SECONDS if timestamps else 0, self._abort))
             else:
                 chunks = self._chunks(wav_path, workdir, target, timestamps, speakers)
                 count = len(chunks)
@@ -171,25 +177,30 @@ class FileTranscriber(QObject):
 
             heard_before = []
             voices = 0
-            for index, (chunk_path, offset) in enumerate(chunks, start=1):
+            reach = None
+            for index, (chunk_path, offset, length) in enumerate(chunks, start=1):
                 self._check()
                 stage = (t("Transcribing chunk {index}/{count}…",
                            index=index, count=count)
                          if count > 1 else t("Transcribing…"))
                 self.progress.emit(stage)
+                # No chunk after the last to hear what it put late again.
+                length = length if index < count else float("inf")
                 try:
                     if speakers:
                         heard = self._attempt(lambda: api.transcribe_speakers(
                             target, chunk_path, language=conf["language"],
                             prompt=conf["transcribe_prompt"], timeout=HOSTED_TIMEOUT,
                             aborter=self._abort), stage)
+                        plain = untimed(heard)
                         heard = link_speakers(heard_before, [
                             (start + offset, end + offset, line, who)
-                            for start, end, line, who in heard
+                            for start, end, line, who in within(heard, length)
                         ], voices)
                         heard_before = heard
                         voices = max([voices] + [who + 1 for *_, who in heard])
-                        segments = stitch(segments, heard, offset)
+                        segments = stitch(segments, heard, offset, untimed=plain,
+                                          reach=reach)
                     elif timestamps:
                         heard = self._attempt(lambda: api.transcribe_segments(
                             target, chunk_path, language=conf["language"],
@@ -197,8 +208,8 @@ class FileTranscriber(QObject):
                             aborter=self._abort), stage)
                         segments = stitch(segments, [
                             (start + offset, end + offset, line)
-                            for start, end, line in heard
-                        ], offset)
+                            for start, end, line in within(heard, length)
+                        ], offset, untimed=untimed(heard), reach=reach)
                     else:
                         pieces.append(self._attempt(lambda: api.transcribe(
                             target,
@@ -211,6 +222,7 @@ class FileTranscriber(QObject):
                 finally:
                     if target.provider == "local" and chunk_path != wav_path:
                         os.unlink(chunk_path)
+                reach = offset + length
 
             text, cues = _result(pieces, segments, timestamps, speakers)
 
@@ -248,14 +260,16 @@ class FileTranscriber(QObject):
         self.failed.emit(self.error)
 
     def _chunks(self, wav_path, workdir, target, timestamps, speakers=False):
-        """[(the file to send, its offset in seconds)], one entry where it can be.
+        """[(the file to send, its offset, its length in seconds)], one entry
+        where it can be.
 
         A server on this machine is handed the WAV as it is: nothing is being
         uploaded, so the encoder would cost quality and buy nothing.
         """
         if target.provider == "local":
-            return split_wav(wav_path, workdir, WAV_CHUNK_SECONDS,
-                             OVERLAP_SECONDS if timestamps else 0)
+            return [(piece, offset, wav_seconds(piece)) for piece, offset in
+                    split_wav(wav_path, workdir, WAV_CHUNK_SECONDS,
+                              OVERLAP_SECONDS if timestamps else 0)]
 
         whole = _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
         duration = wav_seconds(wav_path)
@@ -268,7 +282,7 @@ class FileTranscriber(QObject):
             if seconds >= duration:
                 seconds = 0.0
         if not seconds:
-            return [(whole, 0.0)]
+            return [(whole, 0.0, duration)]
 
         # Only a timestamped run can tell what it has already heard, so only it
         # can afford the overlap that keeps a cue off the cut.
@@ -276,7 +290,8 @@ class FileTranscriber(QObject):
         overlap = (DIARIZE_OVERLAP_SECONDS if speakers
                    else OVERLAP_SECONDS if timestamps else 0)
         pieces = split_wav(wav_path, workdir, seconds, overlap)
-        return [(_to_mp3(piece, workdir, f"chunk-{index:03d}.mp3", self._abort), offset)
+        return [(_to_mp3(piece, workdir, f"chunk-{index:03d}.mp3", self._abort), offset,
+                 wav_seconds(piece))
                 for index, (piece, offset) in enumerate(pieces)]
 
     def _cleanup(self, text, timestamps, conf=None, speakers=False):
@@ -516,11 +531,12 @@ def longest_chunk(target, ceiling):
     """The most seconds of audio one request to `target` may carry, at most
     `ceiling`.
 
-    Shorter only for a server of one's own that is not on this machine,
-    where a tunnel may stand in between, whichever its model: everywhere
-    else the long chunk stays, since every cut is a place a word can be lost.
+    Shorter for a server of one's own, whichever its model and wherever its
+    address points: a tunnel may stand in between, and a tunnel's near end
+    can listen on this machine too. Everywhere else the long chunk stays,
+    since every cut is a place a word can be lost.
     """
-    if target.provider == "custom" and not hub.on_this_machine(target.base_url):
+    if target.provider == "custom":
         return min(ceiling, CUSTOM_CHUNK_SECONDS)
     return ceiling
 
@@ -581,10 +597,42 @@ def restore_time(when, kept):
     return last.original + last.seconds
 
 
-def restore_times(segments, kept):
-    """[(start, end, text)] moved back onto the recording's own clock."""
-    return [(restore_time(start, kept), restore_time(end, kept), text)
-            for start, end, text in segments]
+def restore_times(segments, kept, pad=0.0):
+    """[(start, end, text)] moved back onto the recording's own clock.
+
+    `pad` is the quiet each piece was kept with on either side of its
+    speech. A start a model puts in the quiet a piece ends on is the next
+    piece's speech heard a moment early, and an end in the quiet a piece
+    begins with is the last one's heard a moment late: moved as they are,
+    either crossed the whole pause that was cut out between them.
+    """
+    out = []
+    for start, end, text in segments:
+        start = _restore_start(start, kept, pad)
+        out.append((start, max(start, _restore_end(end, kept, pad)), text))
+    return out
+
+
+def _restore_start(when, kept, pad):
+    for piece, following in zip(kept, kept[1:]):
+        joint = piece.trimmed + piece.seconds
+        if joint - pad <= when < joint:
+            return following.original
+    return restore_time(when, kept)
+
+
+def _restore_end(when, kept, pad):
+    for before, piece in zip(kept, kept[1:]):
+        if piece.trimmed < when <= piece.trimmed + pad:
+            return before.original + before.seconds
+    return restore_time(when, kept)
+
+
+def _with_lengths(chunks):
+    """(path, offset, length in seconds) for each WAV chunk `chunks` yields."""
+    with contextlib.closing(chunks):
+        for path, offset in chunks:
+            yield path, offset, wav_seconds(path)
 
 
 def split_wav(wav_path, workdir, seconds=WAV_CHUNK_SECONDS, overlap=OVERLAP_SECONDS):
@@ -655,7 +703,97 @@ def iter_wav_chunks(wav_path, workdir, seconds=WAV_CHUNK_SECONDS,
             position += step
 
 
-def stitch(collected, incoming, offset):
+def untimed(answer):
+    """Whether a chunk's answer is its text alone, without times.
+
+    api.transcribe_segments hands that back as one cue of no length at the
+    chunk's start; one word with a start and no length anywhere else is a
+    time like any other, and is lined up like one.
+    """
+    return len(answer) == 1 and answer[0][0] == answer[0][1] == 0.0
+
+
+def within(cues, seconds):
+    """A chunk's cues, kept to what a chunk `seconds` long can have heard.
+
+    A model may write a cue past the end of what it was sent: half a minute
+    past it, measured on a home server's turbo. Left in, it stood for the
+    chunk's last cue at the next seam, and the next chunk gave way to it
+    there and lost what it had heard. One begun within a second of the end
+    is the last word put a moment late, and stays, at the end. The callers
+    leave the last chunk alone: nothing after it hears that part again.
+    """
+    return [(min(start, seconds), min(end, seconds), *rest)
+            for start, end, *rest in cues if start < seconds + SEAM_SLACK_SECONDS]
+
+
+def _plain(word):
+    return re.sub(r"\W+", "", word.casefold())
+
+
+def _untold(text, kept, rest, halved=True):
+    """`text` without the words at its end that `kept` begins by telling.
+
+    `rest` is the cue's speaker where there is one: another voice's words
+    are not this cue's to give up. Fewer than RETOLD_WORDS alike word for
+    word is taken for chance and left alone.
+
+    Two tellings seldom agree word for word, though: the cut may halve this
+    cue's last word (`halved`: it is the cut one), the new chunk may start
+    in the middle of its first one, and either may hear a word otherwise.
+    So where they do not, the end of this cue is taken off from the latest
+    place where RETOLD_ANCHOR of the new telling's opening words begin - if
+    what follows from there reads like the new telling, rather than like
+    three words that happen to be said twice. The RETOLD_AFTER words right
+    after them have to as well, a halved last word left out: one of the
+    three heard otherwise at the cut left only an earlier saying of them,
+    and the rest, mostly the retold part, read alike enough to lose all
+    said between. A cue that loops a few words has a place for every loop,
+    and RETOLD_TRIES of them are as far as it is worth looking.
+    """
+    words = text.split()
+    spoken = [(index, plain) for index, plain in enumerate(map(_plain, words))
+              if plain]
+    plains = [plain for _, plain in spoken]
+    told = [plain for _, _, line, *who in kept if who == rest
+            for plain in map(_plain, line.split()) if plain]
+    told = told[:len(plains) + RETOLD_ANCHOR]
+
+    def cut(at):
+        return " ".join(words[:spoken[at][0]])
+
+    for count in range(min(len(plains), len(told)), RETOLD_WORDS - 1, -1):
+        # Word for word, or but for a halved last word.
+        if plains[-count:] == told[:count] or (
+                halved and count > RETOLD_WORDS
+                and plains[-count:-1] == told[:count - 1]):
+            return cut(len(plains) - count)
+    # Latest first by where the new telling would begin in this cue; for
+    # one beginning, the earliest of its words found, so as little as can
+    # be is said twice.
+    found = sorted(((at, lead) for lead in range(RETOLD_ANCHOR)
+                    for at in range(len(plains) - RETOLD_ANCHOR + 1)
+                    if len(told) >= lead + RETOLD_ANCHOR
+                    and plains[at:at + RETOLD_ANCHOR] == told[lead:lead + RETOLD_ANCHOR]),
+                   key=lambda place: (place[0] - place[1], -place[1]), reverse=True)
+
+    def alike(mine, theirs):
+        return difflib.SequenceMatcher(None, mine, theirs,
+                                       autojunk=False).ratio() >= RETOLD_LIKENESS
+
+    for at, lead in found[:RETOLD_TRIES]:
+        tail = plains[at:]
+        after = tail[RETOLD_ANCHOR:RETOLD_ANCHOR + RETOLD_AFTER]
+        if halved and len(tail) <= RETOLD_ANCHOR + RETOLD_AFTER:
+            after = after[:-1]
+        told_after = told[lead + RETOLD_ANCHOR:lead + RETOLD_ANCHOR + len(after)]
+        if (not after or alike(after, told_after)) \
+                and alike(tail, told[lead:lead + len(tail)]):
+            return cut(at)
+    return text
+
+
+def stitch(collected, incoming, offset, untimed=False, reach=None):
     """Add a chunk's segments to the ones before it, minus what was heard twice.
 
     `incoming` is moved to the recording's time already, and `offset` is
@@ -670,21 +808,29 @@ def stitch(collected, incoming, offset):
     where this chunk is sure to have it: it began within a second of the
     seam, which is the same telling put a moment apart, and none of this
     chunk's dropped cues reaches into it; or it is the cut last cue and
-    this chunk kept every cue it had from there on. Any other
+    this chunk kept every cue it had from there on. One begun before this
+    chunk stays whatever else, and so does one begun within a second after
+    its start when this chunk began in the middle of somebody speaking: a
+    start reported a moment late may be a word it began too late to hear.
+    Any other
     such cue stays, cut off at the seam. Two chunks put the same pause
     tenths of a second apart, a server that answers in thirty-second
     blocks puts the seam in the middle of one, and one side of a meeting
     may speak and go quiet; giving way by where a cue ends lost whole
-    sentences there. What a seam costs now is words said twice: the part
-    of a cue that stays past the seam is told again by this chunk.
+    sentences there. The part of a cue that stays past the seam is told
+    again by this chunk, and the words at its end this chunk begins with
+    are taken off it, so they are said once.
+
+    `untimed` is an answer of text alone (see untimed()): nothing to line
+    it up by, and dropping it lost the whole chunk. `reach` is where the
+    chunk before ended: its last cue can have had a word halved by the cut
+    only if it ran on to there (None: take it that it did).
     """
     if not collected:
         return list(incoming)
-    if len(incoming) == 1 and incoming[0][1] <= incoming[0][0]:
-        # Text without times, which api.transcribe_segments hands back as one
-        # cue of no length: nothing to line it up by, and dropping it lost the
-        # whole chunk. It goes after what came before, the times kept from
-        # running backwards.
+    if untimed and incoming:
+        # It goes after what came before, the times kept from running
+        # backwards.
         after = collected[-1][1]
         start, end, *rest = incoming[0]
         return collected + [(max(start, after), max(end, after), *rest)]
@@ -701,8 +847,14 @@ def stitch(collected, incoming, offset):
     # that they reach into may have its only kept telling there.
     told = max((segment[1] for segment in incoming[:first]), default=None)
 
+    # Its first cue at its very start: this chunk began in the middle of
+    # somebody speaking, and may have missed the first word of it.
+    midway = incoming[0][0] < offset + MIDWAY_SECONDS
+
     def stays(start, end, cut):
         if end <= seam or start < offset:
+            return True
+        if midway and start < offset + SEAM_SLACK_SECONDS:
             return True
         if start >= seam - SEAM_SLACK_SECONDS:
             return told is not None and told > start
@@ -710,10 +862,25 @@ def stitch(collected, incoming, offset):
         # is whole only when it dropped none of its own cues for it.
         return not cut or first > 0
 
-    head = [(start, min(end, seam), *rest) for start, end, *rest in earlier
-            if stays(start, end, cut=False)]
-    if stays(last[0], last[1], cut=True):
-        head.append((last[0], min(last[1], seam), *last[2:]))
+    head = []
+    for (start, end, text, *rest), cut in ([(cue, False) for cue in earlier]
+                                           + [(last, True)]):
+        if not stays(start, end, cut):
+            continue
+        if end > seam:
+            halved = cut and (reach is None or end >= reach - SEAM_SLACK_SECONDS)
+            untold = _untold(text, kept, rest, halved=halved)
+            # Told again, but by a second saying of it, where this chunk's
+            # own telling of this cue is among the cues it dropped (one
+            # begun with it): no fewer words stay than that telling has.
+            twin = max((len(other[2].split()) for other in incoming[:first]
+                        if abs(other[0] - start) < SEAM_SLACK_SECONDS), default=0)
+            if len(untold.split()) >= twin:
+                text = untold
+            if not text:
+                continue
+        # A start past the seam stays at it, so the cues still run forwards.
+        head.append((min(start, seam), min(end, seam), text, *rest))
     return head + kept
 
 

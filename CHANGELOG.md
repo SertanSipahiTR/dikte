@@ -7,6 +7,43 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.1] — 2026-11-05
+
+### Fixed
+- Updating over a running Dikte no longer leaves a broken installation. The
+  setup could not close Dikte, went on to remove part of the old version
+  under it, and then gave up, so neither version would start. It now asks
+  Dikte to quit (a recording in progress is kept), waits for it, and stops
+  before touching a file if it is still running. A silent update starts
+  Dikte again afterwards.
+- Long meetings and timestamped files say less twice at the seams: words a
+  turn and the next piece both heard are kept once, even where the two
+  heard a word differently or the cut took half of one. On speaker-labelled
+  files about one word in twelve came out twice; in a simulation with
+  ordinary mishearing that is now about one in sixty-five, and a phrase a
+  speaker says twice across a seam keeps both sayings. On an 18-minute
+  test the word error rate went from 6.2% to 5.5%, a little better than
+  the same speech sent a minute at a time.
+- A cue a model writes past the end of the piece it was sent is dropped,
+  unless it is the last piece, so it no longer costs the next piece what it
+  heard there.
+- A sentence whose start a model reports a moment after a piece begins
+  keeps its first word.
+- In meetings, a cue a model starts a moment early no longer jumps back over
+  a whole cut-out pause.
+- A piece that comes back as a single one-word cue is lined up by its time
+  rather than treated as text without times and repeated.
+- The File page's "Tell the speakers apart" switch follows a Save in
+  Settings right away; it used to wait for a restart.
+- `dikte config set` turns away a value a choice does not offer, such as a
+  misspelt provider, instead of saving it and quietly falling back to the
+  default.
+
+### Changed
+- Custom server: every address gets the four-minute pieces, this machine's
+  included. A tunnel's near end can listen on this machine too, and it gives
+  up after 100 seconds whatever the address says.
+
 ## [1.9.0] — 2026-11-05
 
 ### Added

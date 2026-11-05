@@ -110,6 +110,13 @@ class FileTab(Tab):
         self.file_speakers.toggled.connect(self.remember)
 
     def load(self):
+        self.sync()
+        self.file_path = ""
+
+    def sync(self):
+        """The switches as the saved settings have them, the chosen file left
+        alone: a Save elsewhere may have moved files to a provider that tells
+        the speakers apart, or away from one."""
         conf = self.conf
         with QSignalBlocker(self.file_timestamps), QSignalBlocker(self.file_cleanup), \
                 QSignalBlocker(self.file_speakers):
@@ -117,7 +124,6 @@ class FileTab(Tab):
             self.file_cleanup.setChecked(conf["file_cleanup"])
             self.file_speakers.setChecked(conf["file_speakers"])
         self.file_speakers.setVisible(bool(api.diarize_model(conf.meeting_target())))
-        self.file_path = ""
 
     def entered(self):
         return {

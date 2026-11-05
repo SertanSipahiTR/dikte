@@ -439,6 +439,9 @@ UI_THEMES = ("system", "nord", "dark", "light", "dracula")
 # What noticing a Teams meeting may do: nothing, ask, or start by itself.
 TEAMS_MODES = ("off", "ask", "auto")
 
+# Where the recording overlay sits.
+OVERLAY_CORNERS = ("bottom-left", "bottom-right", "top-left", "top-right")
+
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
     "ui_theme": "system",           # UI_THEMES

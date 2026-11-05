@@ -378,6 +378,25 @@ class TheSetupProgram(unittest.TestCase):
         self.assertIn("CloseApplications=yes", self.script)
         self.assertIn("RestartApplications=yes", self.script)
 
+    def test_a_dikte_that_will_not_close_stops_the_setup_before_any_file_goes(self):
+        """Restart Manager could not close a running Dikte, and a silent
+        update went on to empty _internal under it and then gave up: neither
+        version was left to start. Dikte is asked through its own quit and
+        waited for; one still running stops the setup before a file goes."""
+        prepare = self.script.split("function PrepareToInstall(", 1)[1]
+        prepare = prepare.split("\nend;", 1)[0]
+        self.assertIn("'quit'", prepare)
+        self.assertIn("CheckForMutexes(DikteMutex())", prepare)
+        self.assertIn("Result := '", prepare)
+
+    def test_setup_waits_on_the_mutex_dikte_holds(self):
+        """ipc.claim_single_instance: Local\\dikte-<the account name>."""
+        self.assertIn("'Local\\dikte-' + AccountName()", self.script)
+
+    def test_a_silent_update_starts_the_dikte_it_closed_again(self):
+        launch = self.script.split("[Run]", 1)[1].split("[Code]", 1)[0]
+        self.assertIn("Check: ReopenAfterSilentUpdate", launch)
+
     def test_an_update_replaces_the_old_layout_whole(self):
         """A file an older version named under _internal that this one no
         longer does would sit beside the new ones for the life of the

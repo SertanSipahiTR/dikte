@@ -8,6 +8,7 @@ made up a stamp nobody recorded.
 
 import contextlib
 import os
+import time
 import unittest
 import wave
 from unittest import mock
@@ -181,6 +182,31 @@ class TrimSilence(DikteTest):
         self.assertAlmostEqual(moved[1][1], 5.9, places=2)
         self.assertEqual([text for _, _, text in moved], ["bir", "iki"])
 
+    def test_a_start_heard_in_the_quiet_before_a_cut_belongs_to_the_next_piece(self):
+        """Each piece keeps a little quiet on either side. A cue a model starts
+        a moment early lands in the quiet the piece before ends on, and putting
+        it there moved its start back over the whole pause that was cut out."""
+        kept = [ft.Kept(0.0, 0.0, 1.0), ft.Kept(1.0, 5.0, 1.0)]
+        moved = ft.restore_times([(0.85, 1.6, "iki")], kept, pad=0.3)
+        self.assertAlmostEqual(moved[0][0], 5.0, places=2)
+        self.assertAlmostEqual(moved[0][1], 5.6, places=2)
+
+    def test_an_end_heard_in_the_quiet_after_a_cut_belongs_to_the_piece_before(self):
+        kept = [ft.Kept(0.0, 0.0, 1.0), ft.Kept(1.0, 5.0, 1.0)]
+        moved = ft.restore_times([(0.1, 1.2, "bir")], kept, pad=0.3)
+        self.assertAlmostEqual(moved[0][0], 0.1, places=2)
+        self.assertAlmostEqual(moved[0][1], 1.0, places=2)
+
+    def test_without_a_pad_the_times_move_as_they_did(self):
+        kept = [ft.Kept(0.0, 0.0, 1.0), ft.Kept(1.0, 5.0, 1.0)]
+        moved = ft.restore_times([(0.85, 1.6, "iki")], kept)
+        self.assertAlmostEqual(moved[0][0], 0.85, places=2)
+
+    def test_a_cue_wholly_in_the_quiet_between_two_pieces_still_runs_forwards(self):
+        kept = [ft.Kept(0.0, 0.0, 1.0), ft.Kept(1.0, 5.0, 1.0)]
+        start, end, _ = ft.restore_times([(0.9, 1.1, "hm")], kept, pad=0.3)[0]
+        self.assertLessEqual(start, end)
+
     def test_the_audio_that_survives_is_the_loud_part(self):
         """Not only the right length - the right seconds."""
         path = self.wav(silence(1.0), tone(1.0), silence(1.0))
@@ -324,7 +350,7 @@ class Stitch(unittest.TestCase):
         incoming = [(210.2, 215.1, "üçte yapalım")]
         self.assertEqual(ft.stitch(collected, incoming, 210.0), [
             (150.0, 180.0, "önce"),
-            (200.0, 210.2, "Toplantıyı yarın saat üçte yapalım"),
+            (200.0, 210.2, "Toplantıyı yarın saat"),
             (210.2, 215.1, "üçte yapalım")])
 
     def test_a_last_cue_that_ends_before_the_new_telling_stays(self):
@@ -349,10 +375,210 @@ class Stitch(unittest.TestCase):
         """A server that answers with the text alone: there is nothing to
         line it up by, and dropping it lost the whole chunk."""
         collected = [(0.0, 214.0, "long"), (215.0, 240.0, "cut")]
-        stitched = ft.stitch(collected, [(210.0, 210.0, "all of chunk two")], 210.0)
+        stitched = ft.stitch(collected, [(210.0, 210.0, "all of chunk two")], 210.0,
+                             untimed=True)
         self.assertEqual([cue[2] for cue in stitched], ["long", "cut", "all of chunk two"])
         for before, after in zip(stitched, stitched[1:]):
             self.assertLessEqual(before[0], after[0])
+
+    def test_a_timed_chunk_of_one_moment_is_lined_up_like_any_other(self):
+        """One word with a start and no length is still a time: taken for
+        text alone, it went after the chunk before and was said twice."""
+        collected = [(0.0, 214.0, "long"), (215.0, 240.0, "cut")]
+        self.assertEqual(ft.stitch(collected, [(230.0, 230.0, "cut")], 210.0),
+                         [(0.0, 214.0, "long"), (230.0, 230.0, "cut")])
+
+    def test_a_cue_reported_just_past_the_new_chunk_s_start_keeps_its_first_word(self):
+        """It really began a moment before the new chunk did, which heard it
+        without its first word; the chunk before has that word alone."""
+        collected = [(1650.0, 1679.0, "a"), (1680.01, 1700.0, "w1 w2 w3 w4 cut")]
+        incoming = [(1680.0, 1705.0, "w2 w3 w4 cut whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 1680.0), [
+            (1650.0, 1679.0, "a"), (1680.0, 1680.0, "w1"),
+            (1680.0, 1705.0, "w2 w3 w4 cut whole")])
+
+    def test_words_a_long_turn_and_the_new_chunk_both_tell_are_said_once(self):
+        """A turn begun before the new chunk stays, and the new chunk tells
+        its end again: two minutes of one voice was the overlap said twice."""
+        collected = [(100.0, 238.0, "a b c d e f g", 0), (238.0, 240.0, "h", 0)]
+        incoming = [(180.0, 239.0, "d e f g", 0), (239.0, 250.0, "h i", 0)]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0), [
+            (100.0, 180.0, "a b c", 0), (180.0, 239.0, "d e f g", 0),
+            (239.0, 250.0, "h i", 0)])
+
+    def test_a_retold_tail_is_found_whatever_its_case_and_marks(self):
+        collected = [(100.0, 238.0, "Bir iki, üç dört."), (238.0, 240.0, "beş")]
+        incoming = [(180.0, 239.0, "üç Dört"), (239.0, 250.0, "beş altı")]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "Bir iki,"))
+
+    def test_a_turn_whose_last_word_the_cut_took_off_is_said_once(self):
+        """The cut halves the last word of a turn that runs across it, so
+        the end of the turn never reads like the new telling word for word."""
+        collected = [(100.0, 240.0, "a b c d e f g h bu", 0)]
+        incoming = [(180.0, 300.0, "e f g h budget i j", 0)]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "a b c d", 0))
+
+    def test_a_word_heard_otherwise_in_the_retold_part_still_finds_it(self):
+        collected = [(100.0, 238.0, "a b c d e f g h i"), (238.0, 240.0, "j")]
+        incoming = [(180.0, 239.0, "d e f x h i"), (239.0, 250.0, "j k")]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "a b c"))
+
+    def test_a_word_heard_otherwise_among_the_opening_ones_finds_no_earlier_saying(self):
+        """Found in a simulation over English text: with one of the new
+        telling's three opening words heard otherwise at the cut, they were
+        found only where the turn had said them before, and all it said
+        between was lost. Said twice is better than lost."""
+        turn = ("so the budget is fine for now and I think that we should wait"
+                " and see how it goes and then I think thad we should move on"
+                " to the next item on the agenda which is the hiring plan for"
+                " the spring and the new offi")
+        collected = [(100.0, 240.0, turn, 0)]
+        incoming = [(225.0, 260.0, "I think that we should move on to the next item"
+                     " on the agenda which is the hiring plan for the spring and the"
+                     " new office after that", 0)]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 225.0, turn, 0))
+
+    def test_a_phrase_said_again_at_the_cut_keeps_its_first_saying(self):
+        """The same at the end of a cue, as one says a thing twice to set it
+        right: few words follow there, and they were not looked at."""
+        turn = "so the plan is I think that I think thad we go"
+        self.assertEqual(ft.stitch([(100.0, 240.0, turn, 0)],
+                                   [(230.0, 260.0, "I think that we go now and then on", 0)],
+                                   180.0)[0],
+                         (100.0, 230.0, turn, 0))
+
+    def test_a_new_chunk_begun_inside_a_phrase_said_twice_finds_the_second(self):
+        """Its opening words, with the cue's halved last word let off, are
+        the cue's end word for word; the three after them were the first
+        saying, and its first word was lost."""
+        self.assertEqual(ft.stitch([(100.0, 240.0, "so please send the file se", 0)],
+                                   [(230.0, 260.0, "the file send the file today", 0)],
+                                   180.0)[0],
+                         (100.0, 230.0, "so please send", 0))
+
+    def test_a_cue_the_cut_did_not_reach_keeps_its_last_word(self):
+        """Its end was put past the seam, but no cut halved its last word:
+        that word is speech, and the next cue says the two before it again."""
+        collected = [(200.0, 223.0, "okay"), (225.0, 233.5, "we talked about it and then left"),
+                     (233.5, 240.0, "and then we ca")]
+        incoming = [(223.5, 228.2, "okay we talked about it and then left"),
+                    (233.4, 241.0, "and then we came back")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["okay", "we talked about it and then left", "and then we came back"])
+
+    def test_a_cue_the_cut_did_not_reach_keeps_a_phrase_it_set_right(self):
+        """The few words after the opening three at its end are looked at
+        too: none of them was halved."""
+        collected = [(200.0, 223.0, "okay"), (225.0, 233.5, "please send the file now"),
+                     (233.5, 240.0, "send the file to")]
+        incoming = [(223.5, 228.2, "okay please send the file now"),
+                    (233.4, 241.0, "send the file today")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["okay", "please send the file now", "send the file today"])
+
+    def test_a_last_cue_ended_before_its_chunk_did_keeps_its_last_word(self):
+        """Found by a review: the chunk before ran to 240 s, and its last
+        cue ended at 238, so no cut halved "left"."""
+        self.assertEqual(ft.stitch([(225.0, 238.0, "we talked about it and then we left")],
+                                   [(215.0, 224.9, "earlier"),
+                                    (233.0, 241.0, "and then we came back")],
+                                   210.0, reach=240.0), [
+            (225.0, 233.0, "we talked about it and then we left"),
+            (233.0, 241.0, "and then we came back")])
+
+    def test_a_cut_cue_s_whole_words_after_the_opening_three_are_looked_at(self):
+        """Its last word is halved and left out; the one before it is whole,
+        and told otherwise."""
+        self.assertEqual(ft.stitch([(225.0, 240.0, "we talked about it and then we left ea")],
+                                   [(215.0, 224.9, "earlier"),
+                                    (233.0, 241.0, "and then we came back early")],
+                                   210.0, reach=240.0)[0],
+                         (225.0, 233.0, "we talked about it and then we left ea"))
+
+    def test_a_retelling_found_only_past_the_places_tried_keeps_the_cue(self):
+        """A cue that says the same three words every few is looked at only
+        so far back: said twice is better than looked for at every one."""
+        told = [word for group in range(9)
+                for word in ["a", "b", "c", *(f"w{group}{index}" for index in range(6))]]
+        old = " ".join(["p", "q", "r", *told[:-2], "misheard", "halv"])
+        self.assertEqual(ft._untold(old, [(0.0, 1.0, " ".join(told + ["more"]))], []), old)
+
+    def test_a_looping_cue_is_stitched_in_good_time(self):
+        """A cue that loops three words before going on, told again by a
+        chunk that loops them the whole way, took 35 s a seam at 2400 words."""
+        old = " ".join(["a", "b", "c"] * 400 + [f"w{index}" for index in range(1200)])
+        new = " ".join(["a", "b", "c"] * 800)
+        began = time.perf_counter()
+        ft.stitch([(100.0, 240.0, old)], [(180.0, 300.0, new)], 180.0)
+        self.assertLess(time.perf_counter() - began, 3.0)
+
+    def test_the_new_telling_s_cut_first_word_does_not_hide_the_rest(self):
+        """The new chunk starts in the middle of a word."""
+        collected = [(100.0, 238.0, "a b c delta e f g"), (238.0, 240.0, "h")]
+        incoming = [(180.0, 239.0, "ta e f g"), (239.0, 250.0, "h i")]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "a b c delta"))
+
+    def test_three_words_alike_followed_by_others_are_not_a_retelling(self):
+        collected = [(100.0, 238.0, "d e f p q r s t u"), (238.0, 240.0, "x")]
+        incoming = [(180.0, 239.0, "d e f g h"), (239.0, 250.0, "x y")]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "d e f p q r s t u"))
+
+    def test_a_phrase_said_twice_keeps_both_when_the_new_first_copy_was_dropped(self):
+        """The new chunk's own copy of the first one ended before the cut
+        cue began and was not kept: the copy it kept is the second one."""
+        collected = [(200.0, 227.5, "so we are done"), (228.0, 236.5, "Thank you."),
+                     (236.5, 240.0, "and good")]
+        incoming = [(227.9, 229.1, "Thank you."), (233.0, 236.6, "Thank you."),
+                    (236.6, 241.0, "and goodbye")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["so we are done", "Thank you.", "Thank you.", "and goodbye"])
+
+    def test_a_phrase_said_twice_keeps_both_when_it_ends_a_longer_cue(self):
+        """The same, the phrase at the end of a cue: taking it off left the
+        cue shorter than the new chunk's dropped telling of it."""
+        collected = [(200.0, 225.5, "so we are done"), (226.0, 236.5, "okay then thank you"),
+                     (236.5, 240.0, "and good")]
+        incoming = [(225.9, 229.1, "okay then thank you"), (233.0, 236.6, "thank you"),
+                    (236.6, 241.0, "and goodbye")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["so we are done", "okay then thank you", "thank you", "and goodbye"])
+
+    def test_a_dropped_cue_just_reaching_into_a_retold_one_does_not_keep_it(self):
+        """Measured on a home server's turbo: the cue before ended half a
+        second into the retold one and is no telling of it."""
+        collected = [(432.8, 440.7, "Çocuklar koruyucu bakıma alınır."),
+                     (440.7, 449.7, "Özellikle yazın popüler bir akşam yemeği, ekmeği..."),
+                     (449.7, 450.0, "Altyazı M.K.")]
+        incoming = [(420.0, 426.7, "Hindistan yedi kale kaybetti."),
+                    (432.8, 441.2, "Çocuklar koruyucu bakıma alınır."),
+                    (447.1, 457.7, "Özellikle yazın popüler bir akşam yemeği, ekmek, zeytinyağı")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 420.0)], [
+            "Çocuklar koruyucu bakıma alınır.",
+            "Özellikle yazın popüler bir akşam yemeği, ekmek, zeytinyağı"])
+
+    def test_one_word_alike_is_not_taken_for_a_retelling(self):
+        collected = [(100.0, 238.0, "a b c"), (238.0, 240.0, "x")]
+        incoming = [(180.0, 239.0, "c d"), (239.0, 250.0, "x y")]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "a b c"))
+
+    def test_another_voice_s_words_are_not_taken_off_a_turn(self):
+        collected = [(100.0, 238.0, "a b c d", 0), (238.0, 240.0, "x", 1)]
+        incoming = [(180.0, 239.0, "c d", 1), (239.0, 250.0, "x y", 1)]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 180.0, "a b c d", 0))
+
+    def test_a_cue_the_new_chunk_tells_whole_gives_way(self):
+        collected = [(0.0, 3.0, "p"), (5.0, 9.0, "two long words"), (9.0, 10.0, "cut")]
+        incoming = [(8.0, 11.0, "two long words, cut whole")]
+        self.assertEqual(ft.stitch(collected, incoming, 4.5), [
+            (0.0, 3.0, "p"), (8.0, 11.0, "two long words, cut whole")])
 
     def test_a_cut_cue_the_new_chunk_began_in_a_cue_it_did_not_keep_stays(self):
         """The new chunk put the cut cue's opening words in a cue ending a
@@ -415,7 +641,7 @@ class Stitch(unittest.TestCase):
         incoming = [(1482.4, 1483.7, "A B C"), (1483.7, 1488.6, "D E F G"),
                     (1488.6, 1500.0, "H")]
         self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 1470.0)],
-                         ["A B C D E", "D E F G", "H"])
+                         ["A B C", "D E F G", "H"])
 
     def test_an_earlier_cue_begun_well_before_stays_when_every_new_cue_is_kept(self):
         collected = [(0.0, 3.0, "a"), (5.0, 9.0, "two long"), (9.0, 10.0, "cut")]
@@ -443,6 +669,38 @@ class Stitch(unittest.TestCase):
     def test_a_chunk_that_heard_only_what_was_already_heard_adds_nothing(self):
         collected = [(0.0, 4.0, "one"), (4.0, 5.0, "two")]
         self.assertEqual(ft.stitch(collected, [(1.0, 2.0, "one")], 1.0), collected)
+
+
+class Untimed(unittest.TestCase):
+    def test_text_alone_is_one_cue_of_no_length_at_the_start(self):
+        self.assertTrue(ft.untimed([(0.0, 0.0, "the whole thing")]))
+        self.assertTrue(ft.untimed([(0.0, 0.0, "the whole thing", None)]))
+
+    def test_a_moment_anywhere_else_is_a_time(self):
+        self.assertFalse(ft.untimed([(3.0, 3.0, "yes")]))
+        self.assertFalse(ft.untimed([(0.0, 0.0, "a"), (1.0, 2.0, "b")]))
+        self.assertFalse(ft.untimed([]))
+
+
+class Within(unittest.TestCase):
+    """A chunk's cues, kept to what a chunk that long can have heard."""
+
+    def test_a_cue_past_the_end_goes_and_one_running_past_is_cut(self):
+        self.assertEqual(ft.within([(0.0, 5.0, "a"), (238.0, 245.0, "b"),
+                                    (269.7, 280.0, "ghost")], 240.0),
+                         [(0.0, 5.0, "a"), (238.0, 240.0, "b")])
+
+    def test_a_last_word_put_a_moment_late_stays_at_the_end(self):
+        self.assertEqual(ft.within([(240.3, 240.6, "son")], 240.0),
+                         [(240.0, 240.0, "son")])
+        self.assertEqual(ft.within([(241.0, 242.0, "ghost")], 240.0), [])
+
+    def test_the_speaker_stays_with_the_cue(self):
+        self.assertEqual(ft.within([(238.0, 245.0, "b", 1)], 240.0),
+                         [(238.0, 240.0, "b", 1)])
+
+    def test_text_alone_is_left_as_it_is(self):
+        self.assertEqual(ft.within([(0.0, 0.0, "all")], 240.0), [(0.0, 0.0, "all")])
 
 class ChunkSeconds(DikteTest):
     def file(self, size):
@@ -504,8 +762,74 @@ class Chunks(DikteTest):
         """Nothing is uploaded, so the encoder would cost quality for nothing."""
         with mock.patch.object(ft, "_to_mp3") as encode:
             chunks = self.worker._chunks(self.wav, self.root, self.target("local"), True)
-        self.assertEqual(chunks, [(self.wav, 0.0)])
+        self.assertEqual(chunks, [(self.wav, 0.0, 3.0)])
         encode.assert_not_called()
+
+    def test_a_cue_a_chunk_could_not_have_heard_takes_nothing_from_the_next(self):
+        """A model wrote a cue past the end of its chunk. Left in, it stood
+        for the chunk's last cue, and the next chunk gave way to it."""
+        wav = make_wav(self.path("long-local.wav"), silence(5))
+        worker = ft.FileTranscriber(self.config(transcribe_provider="local"))
+        done = []
+        worker.finished.connect(lambda text, segments: done.append(segments))
+        answer = [(0.2, 0.4, "word"), (3.2, 3.6, "ghost")]
+        with mock.patch.object(ft, "WAV_CHUNK_SECONDS", 2), \
+                mock.patch.object(ft, "OVERLAP_SECONDS", 1), \
+                mock.patch.object(ft, "_to_wav", return_value=wav), \
+                mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                mock.patch.object(api, "transcribe_segments", return_value=answer):
+            worker._work(wav, True, False)
+        self.assertEqual([(round(start, 1), text) for start, _, text in done[0]],
+                         [(0.2, "word"), (1.2, "word"), (2.2, "word"), (3.2, "word"),
+                          (6.2, "ghost")])
+
+    def test_each_chunk_is_stitched_knowing_where_the_one_before_ended(self):
+        """Only a last cue that reached that far can have had a word halved."""
+        wav = make_wav(self.path("long-local.wav"), silence(5))
+        worker = ft.FileTranscriber(self.config(transcribe_provider="local"))
+        with mock.patch.object(ft, "WAV_CHUNK_SECONDS", 2), \
+                mock.patch.object(ft, "OVERLAP_SECONDS", 1), \
+                mock.patch.object(ft, "_to_wav", return_value=wav), \
+                mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                mock.patch.object(ft, "stitch", wraps=ft.stitch) as stitched, \
+                mock.patch.object(api, "transcribe_segments",
+                                  return_value=[(0.2, 0.4, "word")]):
+            worker._work(wav, True, False)
+        self.assertEqual([(call.args[2], call.kwargs.get("reach"))
+                          for call in stitched.call_args_list],
+                         [(0.0, None), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)])
+
+    def test_the_last_chunk_keeps_a_cue_put_late_since_nothing_hears_it_again(self):
+        wav = make_wav(self.path("short.wav"), silence(2))
+        worker = ft.FileTranscriber(self.config(transcribe_provider="local"))
+        done = []
+        worker.finished.connect(lambda text, segments: done.append(segments))
+        answer = [(0.2, 0.4, "word"), (3.5, 4.0, "late last words")]
+        with mock.patch.object(ft, "_to_wav", return_value=wav), \
+                mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                mock.patch.object(api, "transcribe_segments", return_value=answer):
+            worker._work(wav, True, False)
+        self.assertEqual([text for _, _, text in done[0]], ["word", "late last words"])
+
+    def test_a_hosted_chunk_says_how_long_it_is(self):
+        wav = make_wav(self.path("long.wav"), silence(120))
+
+        def encode(path, workdir, name, *args):
+            size = ft.UPLOAD_LIMIT * 2 if name == "audio.mp3" else 1024
+            out = os.path.join(workdir, name)
+            with open(out, "wb") as fh:
+                fh.write(b"\x00" * size)
+            return out
+
+        with mock.patch.object(ft, "_to_mp3", side_effect=encode):
+            chunks = self.worker._chunks(wav, self.root, self.target("openrouter"), True)
+        for (_, offset, seconds), following in zip(chunks, chunks[1:] + [None]):
+            self.assertGreater(seconds, 0.0)
+            if following is None:
+                self.assertAlmostEqual(offset + seconds, 120.0, places=1)
+            else:
+                self.assertAlmostEqual(offset + seconds,
+                                       following[1] + ft.OVERLAP_SECONDS, places=1)
 
     def test_a_long_local_file_is_streamed_in_bounded_chunks_with_offsets(self):
         wav = make_wav(self.path("long-local.wav"), silence(5))
@@ -571,7 +895,7 @@ class Chunks(DikteTest):
                                          self.target("openrouter"), True)
         self.assertGreater(len(chunks), 1)
         self.assertEqual(chunks[0][1], 0.0)
-        for path, _ in chunks:
+        for path, *_ in chunks:
             self.assertTrue(path.endswith(".mp3"))
 
 
@@ -634,9 +958,9 @@ class Transcriber(DikteTest):
 
     def test_timestamps_come_back_as_segments_and_as_stamped_lines(self):
         done, _, _, _ = self.run_chain(
-            timestamps=True, segments=[(0.0, 1.0, "one"), (2.0, 3.0, "two")])
+            timestamps=True, segments=[(0.0, 0.4, "one"), (0.5, 0.9, "two")])
         text, segments = done[0]
-        self.assertEqual(text, "[00:00] one\n[00:02] two")
+        self.assertEqual(text, "[00:00] one\n[00:00] two")
         self.assertEqual(len(segments), 2)
 
     def test_a_stand_in_model_says_so_once_before_the_chunks(self):

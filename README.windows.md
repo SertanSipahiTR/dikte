@@ -14,7 +14,9 @@ carries its own ffmpeg, so nothing else has to be installed. It is signed with
 a release certificate before public distribution. A locally built unsigned
 copy may trigger SmartScreen or endpoint protection; use it only for local
 testing. Add/Remove Programs uninstalls it and leaves your settings and
-dictations alone. This fork installs under `Dikte-sertansipahitr`, so it does not
+dictations alone. An update asks a running Dikte to quit first, keeping a
+recording in progress, and stops without changing anything if it does not.
+This fork installs under `Dikte-sertansipahitr`, so it does not
 overwrite an upstream installation's autostart or command, while both
 intentionally share the existing Dikte settings and data directories during
 migration. On uninstall, only launchers still owned by this fork are removed.
@@ -85,9 +87,10 @@ can be selected for downloads and new runs; existing models are not moved.
   and the model. The address has to be `https://`; a plain `http://` address
   on the local network is refused, since the key and the audio would cross it
   unencrypted (only `http://127.0.0.1`, `[::1]` and `localhost` are allowed).
-  A server that is not on this machine gets a long recording in
-  four-minute pieces, whatever the model: through a Cloudflare Tunnel,
-  Cloudflare stops waiting for an answer after 100 seconds.
+  A long recording goes to it in four-minute pieces, whatever the model
+  and whatever the address: through a Cloudflare Tunnel, Cloudflare stops
+  waiting for an answer after 100 seconds, and a tunnel's near end can
+  listen on this machine too.
 - **Meetings and files elsewhere**: "Meetings and files" under Settings →
   Speech to text sends meetings and audio files to another provider than
   dictation, for example dictation on your own server and meetings on

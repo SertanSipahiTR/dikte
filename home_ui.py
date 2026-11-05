@@ -440,17 +440,12 @@ class HomeWindow(QWidget):
         learn what the Save chose - a checkbox here showing what was on
         screen instead of what is on disk decides a run against the user."""
         self._apply_theme()
-        # The file tab's two checkboxes are read by the run itself, so they
-        # are synced from the saved config, blocked so the sync is not
-        # mistaken for the user and saved back mid-flight. The tab's chosen
-        # file is deliberately left alone: a load() would clear it under
-        # its own label.
-        file_checkboxes = (self.file_tab.file_cleanup, self.file_tab.file_timestamps)
-        states = (self.conf["file_cleanup"], self.conf["file_timestamps"])
-        for checkbox, state in zip(file_checkboxes, states):
-            checkbox.blockSignals(True)
-            checkbox.setChecked(state)
-            checkbox.blockSignals(False)
+        # The file tab's switches are read by the run itself, so they are
+        # synced from the saved config, and the speaker switch shown or not
+        # for the provider files now go to. The tab's chosen file is
+        # deliberately left alone: a load() would clear it under its own
+        # label.
+        self.file_tab.sync()
         self.history_tab.load()
         self.refresh_results()
         self.refresh()

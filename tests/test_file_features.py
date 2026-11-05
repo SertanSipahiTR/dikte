@@ -51,7 +51,9 @@ class LinkSpeakers(unittest.TestCase):
 class Speakers(DikteTest):
     def setUp(self):
         super().setUp()
-        self.source = make_wav(self.path("input.wav"), tone(1.0))
+        # As long as the cues the fake model hands back: one past the end of
+        # what it was sent is one no model could have heard.
+        self.source = make_wav(self.path("input.wav"), tone(20.0))
         self.conf = self.config(openrouter_api_key="sk-or-test",
                                 transcribe_provider="openrouter",
                                 openrouter_file_model="microsoft/mai-transcribe-2")
@@ -122,7 +124,7 @@ class FileRecovery(DikteTest):
         with mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
                 mock.patch.object(ft, "_to_wav", return_value=self.source), \
                 mock.patch.object(worker, "_chunks", return_value=[
-                    (self.source, 10.0 * i) for i in range(chunks)]), \
+                    (self.source, 10.0 * i, 10.0) for i in range(chunks)]), \
                 mock.patch.object(worker, "_wait") as waits, \
                 mock.patch.object(api, method, side_effect=answers) as call, \
                 mock.patch.object(cleanup, "run", side_effect=clean_call or ["clean"]):
@@ -226,16 +228,17 @@ class ChunkAndSubtitleLimits(DikteTest):
                 self.assertEqual(ft.longest_chunk(self.target(model=model), 900), 240)
                 self.assertEqual(ft.longest_chunk(self.target(model=model), 120), 120)
 
-    def test_the_full_length_where_no_tunnel_is_in_the_way(self):
-        """Every cut is a place a word can be lost: a server on this machine
-        and the hosted providers keep the long chunks."""
-        for target in (self.target(base="http://127.0.0.1:8000/v1"),
-                       self.target(base="http://[::1]:8000/v1"),
-                       self.target(base="http://localhost:8000/v1",
-                                   model="deepdml/faster-whisper-large-v3-turbo-ct2"),
-                       self.target(provider="openrouter")):
-            with self.subTest(target=target.provider + " " + target.base_url):
-                self.assertEqual(ft.longest_chunk(target, 900), 900)
+    def test_a_server_of_one_s_own_on_this_machine_is_cut_short_too(self):
+        """A tunnel's near end listens on this machine as well, and gives up
+        after 100 seconds whatever the address says."""
+        for base in ("http://127.0.0.1:8000/v1", "http://[::1]:8000/v1",
+                     "http://localhost:8000/v1"):
+            with self.subTest(base=base):
+                self.assertEqual(ft.longest_chunk(self.target(base=base), 900), 240)
+
+    def test_the_hosted_providers_keep_the_full_length(self):
+        """Every cut is a place a word can be lost."""
+        self.assertEqual(ft.longest_chunk(self.target(provider="openrouter"), 900), 900)
 
     def test_speaker_chunks_are_five_minutes_with_one_minute_overlap(self):
         path = make_wav(self.path("input.wav"), silence(1))
@@ -278,6 +281,29 @@ class FileTabOptions(DikteTest):
         conf["transcribe_provider"] = "elevenlabs"
         tab.load()
         self.assertTrue(tab.file_speakers.isHidden())
+
+    def test_a_save_elsewhere_shows_the_speaker_switch_without_a_reload(self):
+        """The home window keeps its file tab, and its chosen file, across a
+        Save: the switch has to follow the provider without a load()."""
+        tab, conf = self.make_tab(transcribe_provider="elevenlabs")
+        tab.file_path = "recording.wav"
+        self.assertTrue(tab.file_speakers.isHidden())
+        conf["meeting_transcribe_provider"] = "openrouter"
+        conf["openrouter_file_model"] = "microsoft/mai-transcribe-2"
+        conf["file_speakers"] = True
+        tab.sync()
+        self.assertFalse(tab.file_speakers.isHidden())
+        self.assertTrue(tab.file_speakers.isChecked())
+        self.assertEqual(tab.file_path, "recording.wav")
+
+    def test_the_sync_is_not_taken_for_the_user_ticking_a_box(self):
+        tab, conf = self.make_tab()
+        conf["file_cleanup"] = not conf["file_cleanup"]
+        heard = []
+        tab.file_cleanup.toggled.connect(heard.append)
+        tab.sync()
+        self.assertEqual(tab.file_cleanup.isChecked(), conf["file_cleanup"])
+        self.assertEqual(heard, [])
 
     def test_the_speaker_switch_follows_the_provider_files_go_to(self):
         tab, _ = self.make_tab(transcribe_provider="elevenlabs",

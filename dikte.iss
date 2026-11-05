@@ -45,7 +45,8 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 ; An update over a running Dikte would otherwise fail on the executable it
-; cannot replace. Restart Manager closes it and starts it again afterwards.
+; cannot replace. PrepareToInstall below asks Dikte itself to quit first;
+; Restart Manager is what is left for anything else holding a file.
 CloseApplications=yes
 RestartApplications=yes
 
@@ -64,13 +65,15 @@ Source: "{#Source}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 ; The PyInstaller layout of an older version, replaced whole: a file it
 ; named that this one no longer does would otherwise sit beside the new
 ; ones for the life of the install, after every update - an old Qt DLL or
-; a stale numpy that nothing runs and nothing removes. CloseApplications
+; a stale numpy that nothing runs and nothing removes. PrepareToInstall
 ; has seen to it that nothing of the old version is running by now.
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Run]
 Filename: "{app}\Dikte.exe"; Description: "Start Dikte"; \
     Flags: nowait postinstall skipifsilent
+; A silent update has no checkbox to tick: the Dikte it closed comes back.
+Filename: "{app}\Dikte.exe"; Flags: nowait; Check: ReopenAfterSilentUpdate
 
 [Code]
 { WindowsApps is on the user's PATH. Always provide a fork-specific command;
@@ -81,6 +84,66 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   ForkRunName = 'Dikte-sertansipahitr';
   ShortcutDescription = 'Dikte (sertansipahitr): press the shortcut, talk, and it types';
+  { A quit stops the jobs in flight and keeps what they had, which can take
+    a while behind a meeting being written up; a minute is generous. }
+  QuitWaitMs = 60000;
+
+var
+  ClosedForUpdate: Boolean;
+
+{ The account name the way Python's getpass.getuser() reads it, which is
+  what ipc.py names Dikte's mutex after. }
+function AccountName(): String;
+begin
+  Result := GetEnv('LOGNAME');
+  if Result = '' then Result := GetEnv('USER');
+  if Result = '' then Result := GetEnv('LNAME');
+  if Result = '' then Result := GetEnv('USERNAME');
+  if Result = '' then Result := GetUserNameString();
+end;
+
+{ What ipc.claim_single_instance holds for as long as Dikte runs. }
+function DikteMutex(): String;
+begin
+  Result := 'Local\dikte-' + AccountName();
+end;
+
+{ Restart Manager could not close a running Dikte, and a silent update went
+  on to empty _internal under it and then gave up, leaving neither version
+  able to start. So Dikte is asked through its own quit, which keeps a
+  recording in progress, and waited for. One still running stops the setup
+  here, before a file is touched. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Cli: String;
+  Code, Waited: Integer;
+begin
+  Result := '';
+  if not CheckForMutexes(DikteMutex()) then Exit;
+  Log('Dikte is running; asking it to quit');
+  Cli := ExpandConstant('{app}\dikte-cli.exe');
+  if not FileExists(Cli) then
+    Log('No command line to ask it with: ' + Cli)
+  else if not Exec(Cli, 'quit', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Log('Could not run: ' + Cli);
+  Waited := 0;
+  while CheckForMutexes(DikteMutex()) and (Waited < QuitWaitMs) do begin
+    Sleep(250);
+    Waited := Waited + 250;
+  end;
+  if CheckForMutexes(DikteMutex()) then begin
+    Log('Dikte was still running after the wait; nothing was changed');
+    Result := 'Dikte is still running. Quit it from its tray icon, then run this setup again.';
+  end else begin
+    Log('Dikte quit after ' + IntToStr(Waited) + ' ms');
+    ClosedForUpdate := True;
+  end;
+end;
+
+function ReopenAfterSilentUpdate(): Boolean;
+begin
+  Result := ClosedForUpdate and WizardSilent();
+end;
 
 function ShortcutPath(): String;
 begin
