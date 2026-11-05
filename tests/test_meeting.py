@@ -838,6 +838,20 @@ class WholeChannels(DikteTest):
         whole.assert_not_called()
         self.assertTrue(any("custom server" in line for line in self.progress))
 
+    def test_the_cap_is_read_once_for_where_and_what_is_said(self):
+        """A count that crosses the cap between two reads would send the
+        meeting one way and say the other."""
+        worker = self.worker(custom_base_url="https://stt.example/v1",
+                             elevenlabs_monthly_cap_minutes=1)
+        with mock.patch.object(cfg, "usage_seconds", side_effect=[0.0, 600.0, 600.0]):
+            self.run_meeting(worker)
+        self.assertFalse(any("custom server" in line for line in self.progress))
+
+    def test_an_answer_that_cannot_be_read_is_counted(self):
+        """It was answered, so it was billed, though the pieces went too."""
+        self.run_meeting(theirs=ValueError("start: n/a"))
+        self.assertEqual(cfg.usage_seconds(), 15.0)   # mine, theirs whole, theirs in pieces
+
     def test_the_invite_s_head_count_does_not_cap_the_voices(self):
         """An invite to a team's list or a room is one name for many
         people; a cap of three would fold six voices into three."""

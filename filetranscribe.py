@@ -33,6 +33,7 @@ import api
 import cleanup
 import config as cfg
 import spawn
+import vad
 from i18n import t
 
 UPLOAD_LIMIT = api.MULTIPART_UPLOAD_LIMIT  # what a provider takes lives in api
@@ -160,7 +161,8 @@ class FileTranscriber(QObject):
             self._check()
 
             target = conf.meeting_target()
-            if conf.meeting_capped():
+            if target.provider == "custom" and conf.meeting_provider() == "elevenlabs":
+                # Read off the target, not the count again.
                 self.progress.emit(t("This month's ElevenLabs cap is reached, so "
                                      "this goes to the custom server instead."))
             speakers = speakers and bool(api.diarize_model(target))
@@ -184,10 +186,10 @@ class FileTranscriber(QObject):
             heard_whole = None
             if (speakers and count == 1 and api.whole(target)
                     and chunks[0][2] > DIARIZE_CHUNK_SECONDS):
-                heard_whole = self._whole(target, chunks[0], conf)
+                heard_whole = self._whole(target, chunks[0], conf, wav_path)
                 if heard_whole is None:
                     chunks = self._chunks(wav_path, workdir, target, timestamps,
-                                          speakers, in_one=False)
+                                          speakers, in_one=False, encoded=chunks[0][0])
                     count = len(chunks)
             if count > 1:
                 self.progress.emit(t("Splitting into {count} chunks…", count=count))
@@ -283,14 +285,16 @@ class FileTranscriber(QObject):
             self.finished.emit(partial, cues)
         self.failed.emit(self.error)
 
-    def _whole(self, target, chunk, conf):
+    def _whole(self, target, chunk, conf, wav_path):
         """The voices of a file sent in one request, or None when it has to
         go in pieces after all.
 
         Tried once: a whole file is the longest wait there is, and is paid
         for again each time it is sent, so a failure goes to the pieces
-        rather than round again. A refused key or an empty account stops the
-        file, which the pieces would only be told again one by one.
+        rather than round again. A refused key, an empty account or an
+        answer with nothing in it stops the file, which the pieces would
+        only be told again one by one. Words that stop before half of the
+        speech in `wav_path` go to the pieces too.
         """
         path, _, length = chunk
         self._check()
@@ -300,30 +304,46 @@ class FileTranscriber(QObject):
                 target, path, language=conf["language"],
                 prompt=conf["transcribe_prompt"], timeout=whole_timeout(length),
                 aborter=self._abort)
+        except api.EmptyTranscript:
+            # Nothing heard in all of it: the pieces would only be told the
+            # same, one by one, each paid for.
             cfg.add_usage(target.provider, length)
-            return heard
+            raise
         except (api.ApiError, ValueError, TypeError, KeyError) as exc:
             if isinstance(exc, api.ApiError) and exc.status in (401, 402, 403):
                 raise
+            if not isinstance(exc, api.ApiError):
+                cfg.add_usage(target.provider, length)   # answered, if unreadably
             self.progress.emit(t("Transcribing in one piece did not work "
                                  "({error}); trying again in pieces…", error=exc))
             return None
+        cfg.add_usage(target.provider, length)
+        import meeting   # its level reader; it imports this module, not at load
+        heard_until = max((cue[1] for cue in heard), default=0.0)
+        if (length > meeting.PART_SECONDS
+                and heard_until < speech_end(wav_path, conf) / 2):
+            self.progress.emit(t("Transcribing in one piece did not work "
+                                 "({error}); trying again in pieces…",
+                                 error=t("words came back for only part of it")))
+            return None
+        return heard
 
     def _chunks(self, wav_path, workdir, target, timestamps, speakers=False,
-                in_one=True):
+                in_one=True, encoded=None):
         """[(the file to send, its offset, its length in seconds)], one entry
         where it can be.
 
         A server on this machine is handed the WAV as it is: nothing is being
         uploaded, so the encoder would cost quality and buy nothing. `in_one`
-        False is the pieces a file that failed in one request goes in.
+        False is the pieces a file that failed in one request goes in, and
+        `encoded` the whole of it encoded already.
         """
         if target.provider == "local":
             return [(piece, offset, wav_seconds(piece)) for piece, offset in
                     split_wav(wav_path, workdir, WAV_CHUNK_SECONDS,
                               OVERLAP_SECONDS if timestamps else 0)]
 
-        whole = _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
+        whole = encoded or _to_mp3(wav_path, workdir, "audio.mp3", self._abort)
         duration = wav_seconds(wav_path)
         # Speakers on a provider that takes the whole file: one request
         # numbers the voices once, where chunks each number them afresh and
@@ -449,6 +469,16 @@ def _joined(pieces, segments, timestamps):
     if timestamps:
         pieces = [f"[{format_timestamp(start)}] {line}" for start, _, line in segments]
     return "\n".join(pieces) if timestamps else " ".join(pieces)
+
+
+def speech_end(wav_path, conf):
+    """Where the last speech in a WAV ends, in seconds; 0 when none is
+    found. A recording left running after the talk has its end in quiet."""
+    import meeting   # its level reader; it imports this module, not at load
+    spans = vad.voiced_spans(meeting.rms_series(wav_path),
+                             meeting.LEVEL_FRAMES / meeting.wav_rate(wav_path),
+                             conf["speech_margin_db"], conf["silence_db"])
+    return spans[-1][1] if spans else 0.0
 
 
 def format_timestamp(seconds):

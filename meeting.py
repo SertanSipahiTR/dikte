@@ -262,7 +262,9 @@ class MeetingPipeline(QObject):
         standing_in = api.timestamp_model_note(target)
         if standing_in:
             self._say(standing_in)
-        if conf.meeting_capped():
+        if target.provider == "custom" and conf.meeting_provider() == "elevenlabs":
+            # Read off the target, not the count again: a count that crossed
+            # the cap in between would send it one way and say the other.
             self._say(t("This month's ElevenLabs cap is reached, so this goes "
                         "to the custom server instead."))
 
@@ -353,6 +355,8 @@ class MeetingPipeline(QObject):
             except (api.ApiError, ValueError, TypeError, KeyError) as exc:
                 if isinstance(exc, api.ApiError) and exc.status in (401, 402, 403):
                     raise
+                if not isinstance(exc, api.ApiError):
+                    cfg.add_usage(target.provider, length)   # answered, if unreadably
                 self._say(t("Transcribing {side} in one piece did not work "
                             "({error}); trying again in pieces…",
                             side=side, error=exc))
