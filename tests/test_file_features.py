@@ -59,12 +59,15 @@ class AWholeFileThatFails(DikteTest):
                                 elevenlabs_api_key="sk_e")
 
     def run_file(self, failure):
+        """`failure` is what the whole file's request raises, or its answer."""
         worker = ft.FileTranscriber(self.conf)
         done, failed, sent = [], [], []
+        self.encoded = []
         worker.finished.connect(lambda *args: done.append(args))
         worker.failed.connect(failed.append)
 
         def encode(path, workdir, name, aborter=None):
+            self.encoded.append(name)
             out = os.path.join(workdir, name)
             with open(path, "rb") as src, open(out, "wb") as dst:
                 dst.write(src.read())
@@ -73,7 +76,9 @@ class AWholeFileThatFails(DikteTest):
         def speakers(_target, path, **_kwargs):
             sent.append(os.path.basename(path))
             if os.path.basename(path) == "audio.mp3":
-                raise failure
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
             return [(0.0, 1.0, "parça", "A")]
 
         with mock.patch.object(ft, "_to_wav", side_effect=lambda *a, **k: self.source), \
@@ -109,6 +114,38 @@ class AWholeFileThatFails(DikteTest):
         self.assertEqual(sent, ["audio.mp3"])
         self.assertEqual(done, [])
         self.assertIn("bad key", failed[0])
+
+    def test_the_pieces_are_cut_without_encoding_the_file_again(self):
+        """An hour of audio is a minute of the encoder, spent once."""
+        self.run_file(api.ApiError("timed out", retryable=True))
+        self.assertEqual(self.encoded.count("audio.mp3"), 1)
+
+    def test_an_empty_answer_for_the_whole_file_is_the_answer(self):
+        """Nothing heard in the whole file is not a reason to pay for it
+        again in pieces, only to be told the same."""
+        import config as cfg
+        done, failed, sent = self.run_file(api.EmptyTranscript("Transcript came back empty."))
+        self.assertEqual(sent, ["audio.mp3"])
+        self.assertIn("came back empty", failed[0])
+        self.assertEqual(cfg.usage_seconds(), 20.0)
+
+    def test_an_answer_that_cannot_be_read_is_counted(self):
+        import config as cfg
+        self.run_file(ValueError("start: n/a"))
+        self.assertGreaterEqual(cfg.usage_seconds(), 40.0)   # the whole, then the pieces
+
+    def test_words_for_only_the_start_of_a_long_file_go_in_pieces(self):
+        self.source = make_wav(self.path("long.wav"), tone(150.0))
+        done, failed, sent = self.run_file([(0.0, 5.0, "baş", "A")])
+        self.assertEqual(failed, [])
+        self.assertGreater(len(sent), 1)
+        self.assertIn("parça", done[0][0])
+
+    def test_a_long_file_that_goes_quiet_keeps_its_one_answer(self):
+        self.source = make_wav(self.path("quiet.wav"), tone(10.0) + silence(140.0))
+        done, failed, sent = self.run_file([(0.0, 9.0, "baş", "A")])
+        self.assertEqual(sent, ["audio.mp3"])
+        self.assertIn("baş", done[0][0])
 
 
 class Speakers(DikteTest):

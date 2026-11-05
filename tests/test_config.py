@@ -74,6 +74,22 @@ class Loading(DikteTest):
             conf = cfg.Config()
         self.assertEqual(conf["cleanup_model"], cfg.DEFAULTS["cleanup_model"])
 
+    def test_a_cap_typed_into_the_file_by_hand_is_a_number(self):
+        cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        for stored, read in (("abc", 0), ("5", 5), (-3, 0), (True, 0), (None, 0), (90, 90),
+                             ("60.5", 60), (60.5, 60), (3e9, cfg.MAX_CAP_MINUTES),
+                             ("1e400", 0), (float("nan"), 0)):
+            with self.subTest(stored=stored):
+                cfg.CONFIG_FILE.write_text(
+                    json.dumps({"elevenlabs_monthly_cap_minutes": stored}), encoding="utf-8")
+                self.assertEqual(cfg.Config()["elevenlabs_monthly_cap_minutes"], read)
+
+    def test_a_count_reaches_the_disk_before_it_replaces_the_last(self):
+        """A power cut after the replace must not leave a file of zeros."""
+        with mock.patch.object(cfg.os, "fsync", wraps=cfg.os.fsync) as synced:
+            cfg.add_usage("elevenlabs", 60)
+        self.assertTrue(synced.called)
+
     def test_a_config_that_is_json_but_not_an_object(self):
         cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         cfg.CONFIG_FILE.write_text("[1, 2]", encoding="utf-8")

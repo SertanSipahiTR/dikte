@@ -124,6 +124,8 @@ TR = {
     "Dikte: kept as it was heard": "Dikte: duyulduğu gibi bırakıldı",
     "ElevenLabs this month: {used}": "ElevenLabs bu ay: {used}",
     "ElevenLabs this month: {used} of {cap}": "ElevenLabs bu ay: {used} / {cap}",
+    " (no custom server set up, so meetings stay on ElevenLabs)":
+        " (özel sunucu kurulu değil, toplantılar ElevenLabs'te kalıyor)",
     " min a month": " dk / ay",
     "No cap": "Sınır yok",
     "ElevenLabs cap": "ElevenLabs sınırı",
@@ -143,6 +145,7 @@ TR = {
         "Özet, kararlar ve aksiyonlar, davet edilenlere yeni bir Outlook maili "
         "olarak. Yalnızca açılır, asla gönderilmez.",
     "No minutes have been written for it yet.": "Bunun tutanağı henüz yazılmadı.",
+    "The minutes file is missing: {path}": "Tutanak dosyası bulunamadı: {path}",
     "Opening a draft in Outlook…": "Outlook'ta taslak açılıyor…",
     "A draft is open in Outlook.": "Taslak Outlook'ta açık.",
     "A mail draft needs the classic Outlook on Windows.":
@@ -150,6 +153,8 @@ TR = {
     "Outlook is not running. Open it and try again.":
         "Outlook açık değil. Açıp yeniden dene.",
     "Outlook did not make the draft: {error}": "Outlook taslağı oluşturamadı: {error}",
+    "Outlook opened the draft but could not put the minutes in it: {error}":
+        "Outlook taslağı açtı ama tutanağı içine koyamadı: {error}",
     "{service} rejected the API key (HTTP {code}). Open Settings and check it.":
         "{service} API anahtarını reddetti (HTTP {code}). Ayarlar'ı açıp kontrol et.",
     "{service} says the account is out of credit (HTTP 402).":

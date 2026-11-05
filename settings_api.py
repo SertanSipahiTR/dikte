@@ -223,7 +223,7 @@ class ApiTab(Tab):
 
         # Beside the meetings on ElevenLabs, the only work it ever moves.
         self.elevenlabs_cap = QSpinBox()
-        self.elevenlabs_cap.setRange(0, 100000)
+        self.elevenlabs_cap.setRange(0, cfg.MAX_CAP_MINUTES)
         self.elevenlabs_cap.setSingleStep(60)
         self.elevenlabs_cap.setSuffix(t(" min a month"))
         self.elevenlabs_cap.setSpecialValueText(t("No cap"))
@@ -262,6 +262,7 @@ class ApiTab(Tab):
 
         self.transcribe_provider.currentIndexChanged.connect(self._provider_changed)
         self.meeting_provider.currentIndexChanged.connect(self._meeting_provider_changed)
+        self.elevenlabs_cap.valueChanged.connect(lambda _value: self._meeting_provider_changed())
         outer.addWidget(stt)
 
         orr = QGroupBox(t("Transcript cleanup"))
@@ -749,7 +750,10 @@ class ApiTab(Tab):
         dictation = self.transcribe_provider.currentData() or "local"
         meetings = self.meeting_provider.currentData() or dictation
         self.stt_form.setRowVisible(self.openrouter_file_model, meetings == "openrouter")
-        self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by)
+        # A cap sends meetings to the custom server, so its address is
+        # wanted beside it though neither side uses that server yet.
+        capped = meetings == "elevenlabs" and self.elevenlabs_cap.value() > 0
+        self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by or capped)
         self.stt_form.setRowVisible(self.local_whisper, "local" in heard_by)
         self.stt_form.setRowVisible(self.scribe_keyterms, any(
             api.SPEECH[name].keyterms for name in heard_by if name in api.SPEECH))

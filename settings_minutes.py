@@ -2,7 +2,7 @@
 
 import threading
 
-from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication
 from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
@@ -22,10 +22,24 @@ MEETING_STATUS = {
 }
 
 
-class MinutesTab(Tab):
-    # What became of a mail draft, said from the thread Outlook was asked on.
+class _Drafts(QObject):
+    """The mail draft on its way, if one is: one at a time, or a second click
+    while Outlook is slow to answer opens a second draft. Kept here, not on
+    a tab: the settings window is made anew each time it opens, and the
+    answer goes to whichever tab is open by then."""
+
+    # What became of it, said from the thread Outlook was asked on.
     mailed = pyqtSignal(str)
 
+    def __init__(self):
+        super().__init__()
+        self.pending = False
+
+
+DRAFTS = _Drafts()
+
+
+class MinutesTab(Tab):
     def __init__(self, conf, meetings=None):
         """`meetings` is the pipeline that writes them up, whose progress
         lands here; None where the window is opened without one."""
@@ -69,7 +83,7 @@ class MinutesTab(Tab):
             "Outlook, to the people invited. It is only opened, never sent."))
         self.minutes_mail.clicked.connect(self._mail_minutes)
         self.minutes_mail.setEnabled(False)
-        self.mailed.connect(self.minutes_status.setText)
+        DRAFTS.mailed.connect(self._mailed)
         folder = QPushButton(t("Open the folder"))
         folder.clicked.connect(
             lambda: QDesktopServices.openUrl(
@@ -150,7 +164,7 @@ class MinutesTab(Tab):
         notice = meeting.recording_notice(row or {})
         self.minutes_warning.setText(notice)
         self.minutes_warning.setVisible(bool(notice))
-        self.minutes_mail.setEnabled(bool(row) and row.get("status") == "done")
+        self._enable_mail()
         if not row:
             self.minutes_view.clear()
             self.minutes_retry.setEnabled(False)
@@ -185,10 +199,16 @@ class MinutesTab(Tab):
         try:
             parts = meeting.mail_draft(row, doc_path.read_text(encoding="utf-8"))
         except OSError:
+            if row.get("status") == "done":
+                self.minutes_status.setText(
+                    t("The minutes file is missing: {path}", path=doc_path))
+                return
             parts = None
         if parts is None:
             self.minutes_status.setText(t("No minutes have been written for it yet."))
             return
+        DRAFTS.pending = True
+        self.minutes_mail.setEnabled(False)
         self.minutes_status.setText(t("Opening a draft in Outlook…"))
 
         def draft():
@@ -199,12 +219,25 @@ class MinutesTab(Tab):
                 said = t("A draft is open in Outlook.")
             except outlook.Unavailable as exc:
                 said = str(exc)
-            try:
-                self.mailed.emit(said)
-            except RuntimeError:
-                pass    # the window was closed meanwhile; the draft is open
+            except Exception as exc:
+                # draft_mail says every failure as Unavailable; one that got
+                # past it is said all the same, or the button stays off.
+                said = t("Outlook did not make the draft: {error}", error=exc)
+            DRAFTS.mailed.emit(said)
 
         threading.Thread(target=draft, daemon=True).start()
+
+    def _mailed(self, said):
+        """Outlook answered, with a draft or without one: the next may go."""
+        DRAFTS.pending = False
+        self.minutes_status.setText(said)
+        self._enable_mail()
+
+    def _enable_mail(self):
+        # Only minutes that are written can go, and only one draft at a time.
+        row = self._selected_meeting()
+        self.minutes_mail.setEnabled(bool(row) and row.get("status") == "done"
+                                     and not DRAFTS.pending)
 
     def _delete_minutes(self):
         row = self._selected_meeting()

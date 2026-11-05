@@ -15,8 +15,9 @@ follows [Semantic Versioning](https://semver.org/).
   heard. A number said in words may still be written in digits ("on iki
   buçuk" as 12,5, "üç altmış" as 3,60, "12 milyon 500 bin" as 12.500.000),
   and a number said plainly as one ("yüzde beş", "altmış gün") counts as a
-  figure too. A time stamp at the start of a line is not counted, and a
-  repeat dropped with a false start is not a change.
+  figure too, in English as in Turkish. A time stamp at the start of a
+  line, the numbers of a list the cleanup lays out, and a repeat dropped
+  with a false start are not changes.
 - A meeting on ElevenLabs tells the other side's voices apart: "Karşı
   taraf 1", "Karşı taraf 2" and so on, numbered in the order they first
   speak. One voice stays plain "Karşı taraf", and your own side is always
@@ -40,11 +41,12 @@ follows [Semantic Versioning](https://semver.org/).
   only opened, never sent; an Outlook that is not running says so.
 - The home window shows how much audio ElevenLabs has had this month, as
   counted on this machine (dictation, live dictation, meetings and files;
-  a request it answered, not one that failed). An optional monthly cap
-  beside the ElevenLabs settings sends meetings and audio files to your
-  custom server once it is reached, when one is set up, and says so when it
-  does; dictation is never held to it. The count starts again on the first
-  of the month.
+  what it answered or heard live, not a request that failed). An optional
+  monthly cap beside the ElevenLabs settings sends meetings and audio files
+  to your custom server once it is reached, and says so when it does; with
+  no custom server set up, the home line says meetings stay on ElevenLabs.
+  Dictation is never held to it. The count starts again on the first of
+  the month.
 
 ### Changed
 - A meeting on ElevenLabs sends each side in one piece instead of ten-minute

@@ -730,10 +730,12 @@ class MailingTheMinutes(DikteTest):
     """`dikte meetings mail <which>`: the minutes as a draft in Outlook, the
     way the Minutes tab's button opens it. Never sent."""
 
-    def meeting(self, status="done"):
+    def meeting(self, status="done", document=True):
         base = "20261105-100000"
         cfg.save_meeting({"base": base, "status": status, "title": "Bütçe",
                           "participants": "Ali\nAyşe"})
+        if not document:
+            return
         doc_path, _ = cfg.meeting_paths(base)
         doc_path.parent.mkdir(parents=True, exist_ok=True)
         doc_path.write_text(meeting.build_document(
@@ -761,6 +763,18 @@ class MailingTheMinutes(DikteTest):
         self.assertEqual(code, 1)
         call.assert_not_called()
         self.assertIn("no minutes", err)
+
+    def test_written_minutes_whose_file_is_gone_are_said_to_be_missing(self):
+        """A meeting marked done was answered "no minutes have been written
+        for it yet" beside "status": "done" (found in review)."""
+        self.meeting(document=False)
+        code, out, _, call = self.mail("--json", "1")
+        self.assertEqual(code, 1)
+        call.assert_not_called()
+        doc_path, _ = cfg.meeting_paths("20261105-100000")
+        self.assertEqual(json.loads(out), {
+            "ok": False, "error": f"The minutes file is missing: {doc_path}",
+            "base": "20261105-100000", "status": "done"})
 
     def test_an_outlook_it_cannot_reach_is_said(self):
         self.meeting()

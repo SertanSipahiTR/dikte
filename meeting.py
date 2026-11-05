@@ -262,7 +262,9 @@ class MeetingPipeline(QObject):
         standing_in = api.timestamp_model_note(target)
         if standing_in:
             self._say(standing_in)
-        if conf.meeting_capped():
+        if target.provider == "custom" and conf.meeting_provider() == "elevenlabs":
+            # Read off the target, not the count again: a count that crossed
+            # the cap in between would send it one way and say the other.
             self._say(t("This month's ElevenLabs cap is reached, so this goes "
                         "to the custom server instead."))
 
@@ -353,6 +355,8 @@ class MeetingPipeline(QObject):
             except (api.ApiError, ValueError, TypeError, KeyError) as exc:
                 if isinstance(exc, api.ApiError) and exc.status in (401, 402, 403):
                     raise
+                if not isinstance(exc, api.ApiError):
+                    cfg.add_usage(target.provider, length)   # answered, if unreadably
                 self._say(t("Transcribing {side} in one piece did not work "
                             "({error}); trying again in pieces…",
                             side=side, error=exc))
@@ -785,15 +789,33 @@ MAIL_STYLE = "font-family:Calibri,Arial,sans-serif;font-size:11pt"
 
 def read_minutes(document):
     """The minutes out of a document written by build_document: no title,
-    no date line, no recording notice, no transcript."""
+    no date line, no recording notice, no transcript.
+
+    The three are told by where build_document puts them, one after the
+    other ahead of the minutes, not by their look alone: minutes that begin
+    with a quote or a line in italics keep it.
+    """
     head, _, _ = document.partition(TRANSCRIPT_MARKER)
+
+    def past(lines, count):
+        # Past the first `count` lines and the blank ones after them.
+        lines = lines[count:]
+        while lines and not lines[0].strip():
+            lines = lines[1:]
+        return lines
+
     lines = head.strip().splitlines()
     if lines and lines[0].startswith("# "):
-        lines = lines[1:]
-    while lines and (not lines[0].strip() or lines[0].startswith(">")
-                     or (lines[0].startswith("*") and lines[0].endswith("*")
-                         and not lines[0].startswith("**"))):
-        lines = lines[1:]
+        lines = past(lines, 1)
+    if (lines and lines[0].startswith("*") and lines[0].endswith("*")
+            and not lines[0].startswith("**")):
+        lines = past(lines, 1)
+    # A notice opens with its first line in bold, the whole of it; the rest
+    # of it is quoted. A quote that only begins in bold is the minutes' own.
+    if lines and lines[0].startswith("> **") and lines[0].endswith("**") \
+            and lines[0].count("**") == 2:
+        while lines and lines[0].startswith(">"):
+            lines = lines[1:]
     while lines and lines[-1].strip() in ("", "---"):
         lines = lines[:-1]
     return "\n".join(lines).strip()

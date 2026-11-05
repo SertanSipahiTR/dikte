@@ -157,6 +157,7 @@ class MinutesRecordingWarnings(DikteTest):
         self.conf = self.config()
         self.base = "20260930-120000"
         self.worker = meeting.MeetingPipeline(self.conf)
+        settings_minutes.DRAFTS.pending = False   # one test's draft is not the next's
         self.tab = settings_minutes.MinutesTab(self.conf, self.worker)
         self.addCleanup(self.tab.deleteLater)
         self.addCleanup(self.tab.close)
@@ -216,6 +217,78 @@ class MinutesRecordingWarnings(DikteTest):
         import outlook
         self.mail(side_effect=outlook.Unavailable("Outlook is not running."))
         self.assertEqual(self.tab.minutes_status.text(), "Outlook is not running.")
+
+    def test_a_failure_draft_mail_did_not_word_still_frees_the_button(self):
+        self.written_up()
+        self.mail(side_effect=RuntimeError("boom"))
+        self.assertEqual(self.tab.minutes_status.text(), "Outlook did not make the draft: boom")
+        self.assertTrue(self.tab.minutes_mail.isEnabled())
+
+    def test_one_draft_at_a_time(self):
+        """Outlook can take seconds to answer, and a second click meanwhile
+        opened a second draft (found in review). The button comes back with
+        the answer, a draft or a failure alike."""
+        import outlook
+        self.written_up()
+        pending = []
+
+        class Later:
+            def __init__(self, target, args=(), daemon=None):
+                pending.append(target)
+
+            def start(self):
+                pass
+
+        for answer in ({}, {"side_effect": outlook.Unavailable("Outlook is not running.")}):
+            with mock.patch.object(settings_minutes.outlook, "draft_mail", **answer) as call, \
+                    mock.patch.object(settings_minutes.threading, "Thread", Later):
+                self.tab.minutes_mail.click()
+                self.assertFalse(self.tab.minutes_mail.isEnabled())
+                self.tab.load()     # a reload meanwhile does not bring it back
+                self.tab.minutes_mail.click()
+                self.assertFalse(self.tab.minutes_mail.isEnabled())
+                pending.pop()()
+                self.assertEqual(pending, [])
+                self.assertEqual(call.call_count, 1)
+            self.assertTrue(self.tab.minutes_mail.isEnabled())
+
+    def test_one_draft_at_a_time_across_a_reopened_window(self):
+        """The settings window is made anew each time it opens: a draft still
+        on its way keeps the new tab's button off, and its answer reaches
+        that tab, though the one it was asked from is gone (found in review)."""
+        from PyQt6 import sip
+        self.written_up()
+        pending = []
+
+        class Later:
+            def __init__(self, target, args=(), daemon=None):
+                pending.append(target)
+
+            def start(self):
+                pass
+
+        first = settings_minutes.MinutesTab(self.conf, self.worker)
+        first.load()
+        with mock.patch.object(settings_minutes.outlook, "draft_mail") as call, \
+                mock.patch.object(settings_minutes.threading, "Thread", Later):
+            first.minutes_mail.click()
+            again = settings_minutes.MinutesTab(self.conf, self.worker)
+            self.addCleanup(again.deleteLater)
+            again.load()
+            self.assertFalse(again.minutes_mail.isEnabled())
+            again.minutes_mail.click()
+            sip.delete(first)    # the window it was asked from, closed
+            pending.pop()()
+        self.assertEqual(call.call_count, 1)
+        self.assertTrue(again.minutes_mail.isEnabled())
+        self.assertEqual(again.minutes_status.text(), "A draft is open in Outlook.")
+
+    def test_written_minutes_whose_file_is_gone_are_said_to_be_missing(self):
+        self.written_up()
+        cfg.meeting_paths(self.base)[0].unlink()
+        call = self.mail()
+        call.assert_not_called()
+        self.assertIn("The minutes file is missing", self.tab.minutes_status.text())
 
     def test_minutes_not_written_yet_cannot_be_mailed(self):
         self.written_up(status="transcribed")
@@ -1509,6 +1582,26 @@ class LocalModels(DikteTest):
         self.assertEqual(row.value(), 0)
         row.setValue(600)
         self.assertEqual(window.api.entered()["elevenlabs_monthly_cap_minutes"], 600)
+
+    def test_a_cap_shows_the_custom_server_it_sends_meetings_to(self):
+        """A cap acts only with a custom server set up, so its address is on
+        screen beside it, though neither side uses that server yet."""
+        window = self.window(self.config(transcribe_provider="openai"))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        address = window.api.custom_base_url
+        self.assertFalse(window.api.stt_form.isRowVisible(address))
+        window.api.elevenlabs_cap.setValue(600)
+        self.assertTrue(window.api.stt_form.isRowVisible(address))
+        window.api.elevenlabs_cap.setValue(0)
+        self.assertFalse(window.api.stt_form.isRowVisible(address))
+
+    def test_a_cap_set_keeps_the_meeting_model_typed_before_it(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        window.api.meeting_transcribe_model.setCurrentText("scribe_v2_typed")
+        window.api.elevenlabs_cap.setValue(600)
+        self.assertEqual(window.api.meeting_transcribe_model.currentText(), "scribe_v2_typed")
+        self.assertEqual(window.api.entered()["elevenlabs_transcribe_model"], "scribe_v2_typed")
 
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())

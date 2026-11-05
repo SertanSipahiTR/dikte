@@ -305,6 +305,17 @@ class Keyterms(unittest.TestCase):
                                       "opın frame -> OpenFrame\nacme → Acme Gıda"),
                          ["notlar", "Paraşüt", "doğru", "OpenFrame", "Acme Gıda"])
 
+    def test_a_mark_that_is_part_of_the_term_stays(self):
+        """A bullet or a list number before a term goes; a "#" or a hyphen
+        that belongs to it does not."""
+        self.assertEqual(api.keyterms("C#, F#\n1. KDV\n2) ÖTV\n— SGK\n`Paraşüt`\n"
+                                      "**Acme**\n-ler eki\n* Ankara"),
+                         ["C#", "F#", "KDV", "ÖTV", "SGK", "Paraşüt", "Acme",
+                          "-ler eki", "Ankara"])
+
+    def test_a_mark_left_after_the_term_goes(self):
+        self.assertEqual(api.keyterms("KDV -\nÖTV —\nSGK *"), ["KDV", "ÖTV", "SGK"])
+
     def test_no_more_than_a_hundred(self):
         """Past a hundred terms every request is billed for 20 s at least,
         which is most of a dictation's price again."""

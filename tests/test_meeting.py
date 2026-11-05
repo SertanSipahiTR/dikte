@@ -674,6 +674,21 @@ class TheMinutesAsAMail(DikteTest):
         self.assertIn("<li>bir</li>", html)
         self.assertIn("Notlar", html)
 
+    def test_minutes_that_begin_with_a_quote_or_italics_keep_that_line(self):
+        """Only what build_document writes before the minutes is left out:
+        a first line quoted or in italics is the minutes' own, and was lost
+        (found in review)."""
+        for first in ("> Ali: 'bu çeyrek kapanmaz'", "*Not: ses kısmen eksik.*",
+                      "* Bütçe **onaylandı**", "> **Önemli:** bütçe onaylandı"):
+            for notice in ("", "Recording gaps\nSome audio is missing.\n"
+                               "System audio: 00:30 - 00:35"):
+                with self.subTest(first=first, notice=bool(notice)):
+                    minutes = f"{first}\nGövde."
+                    document = meeting.build_document(
+                        "Bütçe", "2026-11-05 10:00", 600, minutes,
+                        "[00:00] Ben: x", notice)
+                    self.assertEqual(meeting.read_minutes(document), minutes)
+
     def test_a_meeting_with_no_minutes_has_no_mail(self):
         self.assertIsNone(meeting.mail_draft(self.entry(status="transcribed"),
                                              self.document("")))
@@ -837,6 +852,20 @@ class WholeChannels(DikteTest):
             self.run_meeting(worker)
         whole.assert_not_called()
         self.assertTrue(any("custom server" in line for line in self.progress))
+
+    def test_the_cap_is_read_once_for_where_and_what_is_said(self):
+        """A count that crosses the cap between two reads would send the
+        meeting one way and say the other."""
+        worker = self.worker(custom_base_url="https://stt.example/v1",
+                             elevenlabs_monthly_cap_minutes=1)
+        with mock.patch.object(cfg, "usage_seconds", side_effect=[0.0, 600.0, 600.0]):
+            self.run_meeting(worker)
+        self.assertFalse(any("custom server" in line for line in self.progress))
+
+    def test_an_answer_that_cannot_be_read_is_counted(self):
+        """It was answered, so it was billed, though the pieces went too."""
+        self.run_meeting(theirs=ValueError("start: n/a"))
+        self.assertEqual(cfg.usage_seconds(), 15.0)   # mine, theirs whole, theirs in pieces
 
     def test_the_invite_s_head_count_does_not_cap_the_voices(self):
         """An invite to a team's list or a room is one name for many
