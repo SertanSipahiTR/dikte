@@ -347,7 +347,7 @@ class Dikte:
 
         self._apply_settings()
         self.tray.show()
-        self.meeting._resume_queued_minutes()
+        self.meeting.resume_queued_minutes()
 
     # ---- tray ----------------------------------------------------------
 
@@ -1422,7 +1422,7 @@ class Dikte:
         # and a meeting may be capturing the speaker output at the same time.
         if (self.runs.quitting or self.runs.meeting_state == M_RECORDING
                 or self.meeting.meeting_recorder.active
-                or self.meeting._meeting_finishing):
+                or self.meeting.finishing):
             self.cues.cancel()
             return
         if self.runs.recording and name != "start":
@@ -1547,7 +1547,7 @@ class Dikte:
             indicator.screen_name = self.conf["overlay_screen"]
         self.meeting.teams.set_mode(self.conf["teams_meetings"])
         if self.conf["teams_meetings"] == "off":
-            self.meeting._teams_switched_off()
+            self.meeting.teams_switched_off()
         self._apply_local()
         self._build_tray()
         self._refresh_tray()

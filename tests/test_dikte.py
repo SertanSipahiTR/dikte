@@ -2516,9 +2516,11 @@ class EchoSuppression(DikteTest):
                           ("meeting", "meeting")):
             with self.subTest(cmd=cmd):
                 app = self.pressed(name)
-                with mock.patch.object(app.meeting, "toggle_meeting") as toggled:
+                with mock.patch.object(app.meeting, "toggle_meeting") as toggled,                         mock.patch.object(app, "cancel") as cancelled,                         mock.patch.object(app, "toggle_pause") as paused:
                     app.handle({"cmd": cmd}, lambda payload: None)
                 toggled.assert_not_called()
+                cancelled.assert_not_called()
+                paused.assert_not_called()
                 self.assertFalse(app.evdev.running)
 
     def test_the_window_s_cancel_pause_and_meeting_are_never_an_echo(self):
@@ -2538,7 +2540,7 @@ class TheMeetingController(DikteTest):
     """The meetings and Teams are a controller of their own: built with
     the application on the meeting parts, wired to them, reached through
     the entry points the socket, the tray and the home window use, and
-    taken down at the quit in the order the quit has always had."""
+    taken down at the quit in its place among the rest."""
 
     def test_the_application_builds_it_on_the_meeting_parts(self):
         parts = fake_parts()
@@ -2633,16 +2635,27 @@ class TheMeetingController(DikteTest):
                 action.trigger()
             reached.assert_called_once_with()
 
-    def test_the_quit_takes_the_meeting_down_in_its_old_order(self):
-        """Teams let go of first, then a write-up in flight; the dictation
-        after that; then the meeting's recorder stopped, waited for and its
-        file claimed and indexed; and the card and the alert last."""
+    def test_the_quit_takes_the_meeting_down_in_this_order(self):
+        """Teams let go of first, then a write-up in flight; the windows'
+        file jobs; the dictation after that; then the meeting's recorder
+        stopped, waited for and its file claimed and indexed; the card and
+        the alert; and the overlays last."""
         app = built(self.config())
         controller = app.meeting
         order = []
 
         def note(what, result=None):
             return lambda *args, **kwargs: order.append(what) or result
+
+        app.home = mock.Mock()
+        app.home.stop_work.side_effect = note("home jobs")
+        app.home.hide.side_effect = note("home hidden")
+        app.settings_window = mock.Mock()
+        app.settings_window.file.stop.side_effect = note("settings job")
+        app.overlay = mock.Mock()
+        app.overlay.dismiss.side_effect = note("overlay")
+        app.ask_overlay = mock.Mock()
+        app.ask_overlay.dismiss.side_effect = note("ask overlay")
 
         controller.teams.shutdown.side_effect = note("teams")
         controller.meetings.busy = True
@@ -2663,9 +2676,10 @@ class TheMeetingController(DikteTest):
                 mock.patch.object(meeting, "release_base", side_effect=note("released")), \
                 contextlib.redirect_stderr(io.StringIO()):
             app.shutdown()
-        self.assertEqual(order, ["teams", "minutes", "dictation", "meeting stopped",
+        self.assertEqual(order, ["teams", "minutes", "home jobs", "home hidden",
+                                 "settings job", "dictation", "meeting stopped",
                                  ("waited", 8), "landed", "indexed", "released",
-                                 "card", "alert"])
+                                 "card", "alert", "overlay", "ask overlay"])
 
 
 class ErrorsOfTheOtherMachines(DikteTest):

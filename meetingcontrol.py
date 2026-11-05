@@ -452,7 +452,7 @@ class MeetingController:
             t("A meeting is already being recorded, so this one is not."),
             QSystemTrayIcon.MessageIcon.Information, 8000)
 
-    def _teams_switched_off(self):
+    def teams_switched_off(self):
         """Nothing Teams asked for is started now, and a recording it
         started is left running, the user's to stop. Its mute is no longer
         followed, so the microphone is recorded from here on and the minutes
@@ -491,7 +491,7 @@ class MeetingController:
         runs = self.app.runs
         self.meeting_recorder.take_landed()
         if runs.quitting:
-            # shutdown() already claimed and indexed the closed file while
+            # shutdown_late() already claimed and indexed the closed file while
             # Qt's queued stop signal could not be delivered.
             return
         base = pathlib.Path(path).stem
@@ -529,7 +529,7 @@ class MeetingController:
         self._minutes_retry = False
         self._run_next_minutes()
 
-    def _resume_queued_minutes(self):
+    def resume_queued_minutes(self):
         """Recordings that were waiting to be written up when Dikte last
         closed, in the order they were made."""
         for row in cfg.read_meetings():
@@ -732,13 +732,19 @@ class MeetingController:
         )
         self.stop_meeting()
 
+    @property
+    def finishing(self):
+        """A meeting stopped whose recording has not landed yet."""
+        return self._meeting_finishing
+
     # ---- the quit -----------------------------------------------------------
 
     def shutdown_early(self):
         """The quit's first half, ahead of the dictation's: Teams let go of,
         and a write-up in flight stopped, its transcript kept for a retry."""
         # Waited for, briefly, so that its thread lets go of COM before
-        # the process does; a recording it started is closed below.
+        # the process does; a recording it started is closed in
+        # shutdown_late(), with the meeting's recorder.
         self.teams.shutdown()
         # A write-up in flight, whoever started it: the minutes page's
         # "Write it up" runs the worker without the meeting machine moving.
