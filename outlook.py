@@ -145,8 +145,8 @@ def _names(recipients):
 
 
 class Unavailable(Exception):
-    """Outlook could not be reached or would not make the draft; the message
-    says so in words a person can act on."""
+    """Outlook could not be reached, or would not make the draft or fill it;
+    the message says so in words a person can act on."""
 
 
 def draft_mail(to, subject, html):
@@ -167,6 +167,8 @@ def draft_mail(to, subject, html):
             try:
                 import comtypes.client
                 _draft(comtypes.client, to, subject, html)
+            except Unavailable as exc:
+                error = str(exc)
             except OSError:
                 error = t("Outlook is not running. Open it and try again.")
             except Exception as exc:
@@ -197,11 +199,31 @@ def _draft(client, to, subject, html):
         mail.Recipients.ResolveAll()
     except Exception:
         pass    # a name the address book does not know stays as it is written
+    # The user named another way - by address, as "Last, First", with the
+    # company after the name - is told only by the entry it resolved to.
+    # Taken out from the last, so the indexes still to look at stay right.
+    try:
+        mine = app.Session.CurrentUser.AddressEntry.ID
+        recipients = mail.Recipients
+        for n in range(recipients.Count, 0, -1):
+            try:
+                if recipients.Item(n).AddressEntry.ID == mine:
+                    recipients.Remove(n)
+            except Exception:
+                pass    # one Outlook will not say who it is stays in
+    except Exception:
+        pass    # nor is anyone taken out while it will not say who the user is
     mail.Subject = subject
     # Shown first: that is when Outlook puts the signature in, and the
     # minutes go above it.
     mail.Display(False)
-    body = mail.HTMLBody or ""
-    opening = re.search(r"<body[^>]*>", body, re.IGNORECASE)
-    mail.HTMLBody = (body[:opening.end()] + html + body[opening.end():]
-                     if opening else html + body)
+    try:
+        body = mail.HTMLBody or ""
+        opening = re.search(r"<body[^>]*>", body, re.IGNORECASE)
+        mail.HTMLBody = (body[:opening.end()] + html + body[opening.end():]
+                         if opening else html + body)
+    except Exception as exc:
+        # The draft is on the user's screen by now, blank but for the
+        # signature: "no draft" would send them looking for another.
+        raise Unavailable(t("Outlook opened the draft but could not put the "
+                            "minutes in it: {error}", error=exc)) from None

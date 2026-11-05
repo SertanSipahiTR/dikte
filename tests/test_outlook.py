@@ -228,6 +228,35 @@ class FakeMail:
         self.sent = True
 
 
+class FakeTo:
+    """A mail's Recipients once resolved: each one's address entry, as the
+    address book in `book` has it, indexed from 1 and taken out by index. A
+    name the book does not know has no entry Outlook will answer about."""
+
+    def __init__(self, book):
+        self._book = book
+        self.names = []
+
+    def Add(self, name):
+        self.names.append(name)
+
+    def ResolveAll(self):
+        return True
+
+    @property
+    def Count(self):
+        return len(self.names)
+
+    def Item(self, n):
+        name = self.names[n - 1]
+        if name not in self._book:
+            raise RuntimeError("COMError stand-in: no address entry")
+        return SimpleNamespace(Name=name, AddressEntry=SimpleNamespace(ID=self._book[name]))
+
+    def Remove(self, n):
+        del self.names[n - 1]
+
+
 class DraftingAMail(unittest.TestCase):
     """Review focus 4: the minutes as a draft in the running Outlook, shown
     and never sent; an Outlook that is not there is a plain message."""
@@ -251,6 +280,22 @@ class DraftingAMail(unittest.TestCase):
         added = [call.args[0] for call in self.mail.Recipients.Add.call_args_list]
         self.assertEqual(added, ["Ali Veli", "Finans-Ekibi"])
         self.mail.Recipients.ResolveAll.assert_called_once_with()
+
+    def test_me_named_another_way_is_left_out_once_resolved(self):
+        """An invite lists the user by address, as "Last, First" or with the
+        company after the name; only the address book can tell that is the
+        user, and the user stayed in To (found in review)."""
+        me = "/o=ExampleOrg/ou=Exchange/cn=Recipients/cn=mehmet"
+        client = self.client()
+        client.GetActiveObject.return_value.Session.CurrentUser.AddressEntry.ID = me
+        self.mail.Recipients = FakeTo({
+            "mehmet.demir@example.com": me, "Ali Veli": "/cn=ali",
+            "Demir, Mehmet": me, "Mehmet Demir (Acme Gıda)": me})
+        outlook._draft(client, ["mehmet.demir@example.com", "Ali Veli",
+                                "Demir, Mehmet", "Finans-Ekibi",
+                                "Mehmet Demir (Acme Gıda)"], "Bütçe", "")
+        # Finans-Ekibi is one Outlook cannot say who it is: it stays.
+        self.assertEqual(self.mail.Recipients.names, ["Ali Veli", "Finans-Ekibi"])
 
     def test_a_name_that_does_not_resolve_stays_as_text(self):
         client = self.client()
@@ -290,6 +335,26 @@ class DraftingAMail(unittest.TestCase):
         """A COM object released after CoUninitialize may crash the process:
         an Outlook with a dialog open refuses Display, and the draft, the
         application and the recipients must be gone while COM still is."""
+        message, released = self.refused("Display")
+        self.assertIn("a dialog box is open", message)
+        self.assertEqual(sorted(released),
+                         [("application", True), ("mail", True), ("recipients", True)])
+
+    @windows_only
+    def test_a_draft_shown_without_the_minutes_is_said_to_be_open(self):
+        """Once shown, the draft is on the user's screen with the signature
+        in it; a body Outlook then refuses leaves it there blank, which is
+        not "no draft" (found in review). What COM made still goes first."""
+        message, released = self.refused("HTMLBody")
+        self.assertEqual(message, "Outlook opened the draft but could not put "
+                                  "the minutes in it: HTMLBody refused")
+        self.assertEqual(sorted(released),
+                         [("application", True), ("mail", True), ("recipients", True)])
+
+    def refused(self, step):
+        """The message a draft_mail ends in when Outlook refuses `step`, and
+        each COM object it made, with whether COM was still joined when that
+        one was let go."""
         state = {"in_com": False, "released": []}
 
         @contextlib.contextmanager
@@ -315,7 +380,16 @@ class DraftingAMail(unittest.TestCase):
                 self.Recipients.ResolveAll = lambda: None
 
             def Display(self, modal=False):
-                raise RuntimeError("a dialog box is open")
+                if step == "Display":
+                    raise RuntimeError("a dialog box is open")
+
+            @property
+            def HTMLBody(self):
+                return "<html><body><p>-- </p></body></html>"
+
+            @HTMLBody.setter
+            def HTMLBody(self, value):
+                raise RuntimeError("HTMLBody refused")
 
         class App(Held):
             Session = None
@@ -330,10 +404,7 @@ class DraftingAMail(unittest.TestCase):
                     side_effect=lambda *a, **k: App("application")):
                 yield
 
-        message = self.drafted(patched())
-        self.assertIn("a dialog box is open", message)
-        self.assertEqual(sorted(state["released"]),
-                         [("application", True), ("mail", True), ("recipients", True)])
+        return self.drafted(patched()), state["released"]
 
     def drafted(self, patch):
         """The message a draft_mail on a worker thread ended in, as in use."""
