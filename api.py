@@ -114,12 +114,13 @@ def keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS, words=KEYTERM_WOR
     """The glossary as the list of terms Scribe takes: one a line, or
     between commas or semicolons, without the characters it refuses. A term
     too long for it is left out rather than cut, since half a name is
-    another word; one given twice goes once, as it was first written, its
-    capitals read the Turkish way. A glossary written by hand has bullets,
-    heading marks and rules for what a word becomes ("yanlış = doğru"): the
-    word it becomes is the term, and a line with no letter or digit is
-    none."""
-    out, seen = [], set()
+    another word; one given twice goes once, as it was first written and
+    where it was last, its capitals read the Turkish way. Past `limit` the
+    last terms are kept: a meeting's hint ends with the names in it. A
+    glossary written by hand has bullets, heading marks and rules for what
+    a word becomes ("yanlış = doğru"): the word it becomes is the term, and
+    a line with no letter or digit is none."""
+    spelled, order = {}, {}
     for piece in re.split(r"[\n,;]", prompt or ""):
         piece = re.split(r"=|->|→", piece)[-1]
         term = " ".join(piece.translate(_KEYTERM_REFUSED).split()).strip("-–•*#>· ")
@@ -127,13 +128,10 @@ def keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS, words=KEYTERM_WOR
                 or len(term.split()) > words):
             continue
         key = term.replace("I", "ı").replace("İ", "i").casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(term)
-        if len(out) == limit:
-            break
-    return out
+        spelled.setdefault(key, term)
+        order.pop(key, None)
+        order[key] = None
+    return [spelled[key] for key in list(order)[-limit:]]
 
 
 MULTIPART_UPLOAD_LIMIT = 24 * 1024 * 1024   # the APIs take 25; leave the form room

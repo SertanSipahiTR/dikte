@@ -746,7 +746,15 @@ class TheCreditMeter(DikteTest):
 class MeetingSettings(DikteTest):
     def test_the_hint_carries_the_names_and_the_glossary(self):
         conf = self.config(transcribe_prompt="OpenFrame", meeting_self_name="Yusuf")
-        self.assertEqual(conf.meeting_hint(), "Yusuf\nOpenFrame")
+        self.assertEqual(conf.meeting_hint(), "OpenFrame\nYusuf")
+
+    def test_the_names_end_the_hint(self):
+        """A Whisper model keeps the end of a long prompt and drops its start,
+        so after a long glossary the names must still be at the end."""
+        glossary = "\n".join(f"terim{n}" for n in range(60))
+        conf = self.config(transcribe_prompt=glossary, meeting_self_name="Yusuf",
+                           meeting_participants="Ayşe Kaya")
+        self.assertTrue(conf.meeting_hint().endswith("Yusuf\nAyşe Kaya"))
 
     def test_the_hint_with_neither(self):
         self.assertEqual(cfg.Config().meeting_hint(), "")

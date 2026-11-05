@@ -861,12 +861,13 @@ class WholeChannels(DikteTest):
                                           theirs))
 
     def test_both_channels_are_told_the_names_and_the_glossary(self):
-        """The names first: Scribe takes a hundred terms, and a long glossary
-        must not leave the people in the meeting out."""
+        """The names last: a Whisper model keeps a long prompt's end and
+        Scribe its last hundred terms, so a long glossary must not leave the
+        people in the meeting out."""
         worker = self.worker(transcribe_prompt="Paraşüt")
         _, plain, voices = self.run_meeting(worker, participants="Ayşe")
         for call in (plain.call_args, voices.call_args):
-            self.assertEqual(call.kwargs["prompt"], "Ayşe\nParaşüt")
+            self.assertEqual(call.kwargs["prompt"], "Paraşüt\nAyşe")
             self.assertEqual(call.kwargs["language"], "tr")
 
     def test_the_wait_grows_with_the_channel(self):

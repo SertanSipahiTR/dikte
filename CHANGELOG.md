@@ -24,7 +24,7 @@ follows [Semantic Versioning](https://semver.org/).
   name.
 - ElevenLabs listens for your names and terms. The glossary under Cleanup
   rules, and a meeting's invitees, go to it as words to listen for (up to a
-  hundred, the names first), so they come out spelled right, live dictation
+  hundred, the names kept first), so they come out spelled right, live dictation
   included. A request that carries them costs 20% more; a switch beside the
   ElevenLabs settings turns it off.
 - An audio file on ElevenLabs can be told apart by speaker too, and then

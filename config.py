@@ -1099,11 +1099,12 @@ class Config:
         return prompt
 
     def meeting_hint(self, extra=""):
-        """The transcription hint: the names, then the dictation glossary -
-        Scribe takes a hundred terms, and a long glossary must not leave the
-        people in the meeting out."""
-        return "\n".join(x for x in (self.participants(extra),
-                                     self["transcribe_prompt"].strip()) if x)
+        """The transcription hint: the dictation glossary, then the names.
+        A Whisper model keeps the end of a long prompt and Scribe the last
+        hundred terms, so a long glossary does not leave the people in the
+        meeting out."""
+        return "\n".join(x for x in (self["transcribe_prompt"].strip(),
+                                     self.participants(extra)) if x)
 
     def speaker_names(self):
         """(mine, theirs), falling back to the interface language's defaults."""

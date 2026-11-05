@@ -310,13 +310,21 @@ class Keyterms(unittest.TestCase):
         which is most of a dictation's price again."""
         terms = api.keyterms("\n".join(f"term{n}" for n in range(150)))
         self.assertEqual(len(terms), 100)
-        self.assertEqual(terms[0], "term0")
-        self.assertEqual(terms[-1], "term99")
+        self.assertEqual(terms[0], "term50")
+        self.assertEqual(terms[-1], "term149")
+
+    def test_past_a_hundred_the_end_is_kept(self):
+        """A meeting's hint ends with the names in it, and a name also in the
+        glossary goes in where the names are, as first written."""
+        glossary = "\n".join(f"term{n}" for n in range(150))
+        terms = api.keyterms(f"YUSUF\n{glossary}\nYusuf\nAyşe Kaya")
+        self.assertEqual(terms[-2:], ["YUSUF", "Ayşe Kaya"])
+        self.assertEqual(len(terms), 100)
 
     def test_the_limits_can_be_tighter(self):
         """The realtime socket takes fifty terms of twenty characters."""
-        self.assertEqual(api.keyterms("kısa, " + "u" * 21 + ", iki", limit=1, chars=20),
-                         ["kısa"])
+        self.assertEqual(api.keyterms("kısa, " + "u" * 21 + ", iki", limit=2, chars=20),
+                         ["kısa", "iki"])
 
 
 class ScribeSegments(unittest.TestCase):
