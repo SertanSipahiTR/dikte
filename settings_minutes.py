@@ -188,6 +188,10 @@ class MinutesTab(Tab):
         try:
             parts = meeting.mail_draft(row, doc_path.read_text(encoding="utf-8"))
         except OSError:
+            if row.get("status") == "done":
+                self.minutes_status.setText(
+                    t("The minutes file is missing: {path}", path=doc_path))
+                return
             parts = None
         if parts is None:
             self.minutes_status.setText(t("No minutes have been written for it yet."))

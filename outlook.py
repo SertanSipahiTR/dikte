@@ -203,11 +203,14 @@ def _draft(client, to, subject, html):
     # company after the name - is told only by the entry it resolved to.
     # Taken out from the last, so the indexes still to look at stay right.
     try:
-        mine = app.Session.CurrentUser.AddressEntry.ID
+        session = app.Session
+        mine = session.CurrentUser.AddressEntry.ID
         recipients = mail.Recipients
         for n in range(recipients.Count, 0, -1):
             try:
-                if recipients.Item(n).AddressEntry.ID == mine:
+                # Outlook's own comparison: one entry can have two IDs that
+                # are not the same string.
+                if session.CompareEntryIDs(recipients.Item(n).AddressEntry.ID, mine):
                     recipients.Remove(n)
             except Exception:
                 pass    # one Outlook will not say who it is stays in

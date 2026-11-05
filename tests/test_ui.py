@@ -245,6 +245,13 @@ class MinutesRecordingWarnings(DikteTest):
                 self.assertEqual(call.call_count, 1)
             self.assertTrue(self.tab.minutes_mail.isEnabled())
 
+    def test_written_minutes_whose_file_is_gone_are_said_to_be_missing(self):
+        self.written_up()
+        cfg.meeting_paths(self.base)[0].unlink()
+        call = self.mail()
+        call.assert_not_called()
+        self.assertIn("The minutes file is missing", self.tab.minutes_status.text())
+
     def test_minutes_not_written_yet_cannot_be_mailed(self):
         self.written_up(status="transcribed")
         self.assertFalse(self.tab.minutes_mail.isEnabled())

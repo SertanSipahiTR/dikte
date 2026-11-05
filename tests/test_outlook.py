@@ -287,10 +287,14 @@ class DraftingAMail(unittest.TestCase):
         user, and the user stayed in To (found in review)."""
         me = "/o=ExampleOrg/ou=Exchange/cn=Recipients/cn=mehmet"
         client = self.client()
-        client.GetActiveObject.return_value.Session.CurrentUser.AddressEntry.ID = me
+        session = client.GetActiveObject.return_value.Session
+        session.CurrentUser.AddressEntry.ID = me
+        # One entry can have two IDs that are not the same string; Outlook's
+        # own comparison says whether they are the same entry.
+        session.CompareEntryIDs.side_effect = lambda one, two: one.casefold() == two.casefold()
         self.mail.Recipients = FakeTo({
             "mehmet.demir@example.com": me, "Ali Veli": "/cn=ali",
-            "Demir, Mehmet": me, "Mehmet Demir (Acme Gıda)": me})
+            "Demir, Mehmet": me.upper(), "Mehmet Demir (Acme Gıda)": me})
         outlook._draft(client, ["mehmet.demir@example.com", "Ali Veli",
                                 "Demir, Mehmet", "Finans-Ekibi",
                                 "Mehmet Demir (Acme Gıda)"], "Bütçe", "")
