@@ -1,9 +1,12 @@
-"""The Teams meeting that is on now, named from the classic Outlook calendar.
+"""The Teams meeting that is on now, named from the classic Outlook calendar,
+and the minutes of one handed back to Outlook as a mail draft.
 
 A recording that starts in a Teams meeting is better titled by the meeting's
 subject than by a timestamp, and its invitees are the likeliest speakers.
 The calendar knows both. pick_meeting() chooses the entry from plain data and
-runs anywhere; calendar_items() reads the entries and is Windows' alone.
+runs anywhere; calendar_items() reads the entries and is Windows' alone, as
+draft_mail() is, which opens the minutes as a mail to the invitees and only
+ever shows it.
 
 Outlook is only ever joined, never started: a Dikte that launched a mail
 client for a recording would be a surprise. Not running, or not answering,
@@ -14,8 +17,11 @@ interface hands back, and what the caller's datetime.now() is.
 """
 
 import gc
+import re
 import sys
 from datetime import datetime, timedelta
+
+from i18n import t
 
 # A meeting is joined a little before it is due, so an entry counts from
 # this long before its start.
@@ -136,3 +142,63 @@ def _local(value):
 def _names(recipients):
     # Indexed from 1, as Outlook does; iterating a COM collection fails here.
     return [recipients.Item(n).Name for n in range(1, recipients.Count + 1)]
+
+
+class Unavailable(Exception):
+    """Outlook could not be reached or would not make the draft; the message
+    says so in words a person can act on."""
+
+
+def draft_mail(to, subject, html):
+    """A new mail in the running classic Outlook, shown for the user to read,
+    change and send: `to` the names (one is resolved where the address book
+    knows it, and stays as text where not), the user's own left out.
+
+    Only ever shown, never sent. Outlook is joined, not started, as for the
+    calendar. Blocks on Outlook: call it from a worker thread. Raises
+    Unavailable.
+    """
+    if sys.platform != "win32":
+        raise Unavailable(t("A mail draft needs the classic Outlook on Windows."))
+    import teams
+    try:
+        with teams._com():
+            try:
+                import comtypes.client
+                _draft(comtypes.client, to, subject, html)
+            except OSError:
+                raise Unavailable(t("Outlook is not running. Open it and try again."))
+            except Exception as exc:
+                raise Unavailable(t("Outlook did not make the draft: {error}",
+                                    error=exc))
+            finally:
+                gc.collect()
+    except Unavailable:
+        raise
+    except Exception as exc:
+        raise Unavailable(t("Outlook did not make the draft: {error}", error=exc))
+
+
+def _draft(client, to, subject, html):
+    # Every COM object lives in this frame, which is gone before COM is.
+    app = client.GetActiveObject("Outlook.Application", dynamic=True)
+    try:
+        me = (app.Session.CurrentUser.Name or "").casefold()
+    except Exception:
+        me = ""
+    mail = app.CreateItem(0)   # olMailItem
+    for name in to:
+        if name.strip() and name.strip().casefold() != me:
+            mail.Recipients.Add(name.strip())
+    try:
+        mail.Recipients.ResolveAll()
+    except Exception:
+        pass    # a name the address book does not know stays as it is written
+    mail.Subject = subject
+    # Shown first: that is when Outlook puts the signature in, and the
+    # minutes go above it.
+    mail.Display(False)
+    body = mail.HTMLBody or ""
+    opening = re.search(r"<body[^>]*>", body, re.IGNORECASE)
+    mail.HTMLBody = (body[:opening.end()] + html + body[opening.end():]
+                     if opening else html + body)

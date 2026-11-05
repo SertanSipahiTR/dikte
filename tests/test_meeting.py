@@ -617,6 +617,68 @@ class StreamingMeetingChunks(DikteTest):
         self.assertLess(peak[0], source.stat().st_size * 2.5)
 
 
+MINUTES_TR = """## Özet
+Bütçe & vade konuşuldu.
+İkinci paragraf.
+
+## Kararlar
+- **Fiyat** 3,60 TL olacak
+
+## Aksiyonlar
+- **Ali**: teklifi gönderir, cuma
+- **Atanmamış**: <rapor>
+
+## Açık sorular
+- Vade kaç gün?
+
+## Öne çıkan anlar
+- [01:00] fiyat konuşuldu"""
+
+
+class TheMinutesAsAMail(DikteTest):
+    """What goes to the people who were there: the summary, the decisions
+    and the actions. The transcript and the timestamps stay in Dikte."""
+
+    def document(self, minutes=MINUTES_TR):
+        return meeting.build_document("Bütçe toplantısı", "2026-11-05 10:00", 600,
+                                      minutes, "[00:00] Ben: merhaba")
+
+    def entry(self, **fields):
+        return {**meeting.new_entry("20261105-100000", 600), "status": "done",
+                "title": "Bütçe toplantısı", **fields}
+
+    def test_the_invitees_the_subject_and_the_three_sections(self):
+        to, subject, html = meeting.mail_draft(
+            self.entry(subject="Q4 Bütçe", participants="Ali Veli\nAyşe\n"),
+            self.document())
+        self.assertEqual(to, ["Ali Veli", "Ayşe"])
+        self.assertEqual(subject, "Q4 Bütçe")
+        for part in ("<b>Özet</b>", "Bütçe &amp; vade konuşuldu.", "<b>Kararlar</b>",
+                     "<li><b>Fiyat</b> 3,60 TL olacak</li>", "<b>Aksiyonlar</b>",
+                     "<li><b>Ali</b>: teklifi gönderir, cuma</li>", "&lt;rapor&gt;"):
+            self.assertIn(part, html)
+        for left_out in ("Vade kaç gün", "[01:00]", "merhaba", "Transkript",
+                         "2026-11-05 10:00", "# "):
+            self.assertNotIn(left_out, html)
+
+    def test_english_minutes_too(self):
+        minutes = ("## Summary\nWe met.\n\n## Decisions\n- Ship it\n\n## Action items\n"
+                   "- **Me**: write it\n\n## Notable moments\n- [00:10] start")
+        _, subject, html = meeting.mail_draft(self.entry(), self.document(minutes))
+        self.assertEqual(subject, "Bütçe toplantısı")
+        self.assertIn("<li>Ship it</li>", html)
+        self.assertNotIn("[00:10]", html)
+
+    def test_minutes_written_their_own_way_go_whole(self):
+        _, _, html = meeting.mail_draft(self.entry(), self.document("Notlar\n- bir\n- iki"))
+        self.assertIn("<li>bir</li>", html)
+        self.assertIn("Notlar", html)
+
+    def test_a_meeting_with_no_minutes_has_no_mail(self):
+        self.assertIsNone(meeting.mail_draft(self.entry(status="transcribed"),
+                                             self.document("")))
+
+
 class WholeChannels(DikteTest):
     """Scribe takes a whole meeting in one request, so each channel goes up
     once, and the far side comes back told apart by voice.

@@ -207,5 +207,99 @@ class Reading(unittest.TestCase):
         self.assertEqual(result, [[]])
 
 
+class FakeMail:
+    """A new MailItem: the signature Outlook puts in its body, and whether it
+    was shown or sent."""
+
+    def __init__(self):
+        self.Recipients = mock.Mock()
+        self.Subject = ""
+        self.HTMLBody = ""
+        self.shown = self.sent = False
+
+    def Display(self, modal=False):
+        self.shown = True
+        # What a signature looks like once the window is open.
+        self.HTMLBody = ("<html><head></head><body lang=TR>"
+                         "<p>-- </p><p>Mehmet Demir</p></body></html>")
+
+    def Send(self):
+        self.sent = True
+
+
+class DraftingAMail(unittest.TestCase):
+    """Review focus 4: the minutes as a draft in the running Outlook, shown
+    and never sent; an Outlook that is not there is a plain message."""
+
+    def client(self, me="Mehmet Demir"):
+        client = mock.Mock()
+        app = client.GetActiveObject.return_value
+        app.Session.CurrentUser.Name = me
+        self.mail = FakeMail()
+        app.CreateItem.return_value = self.mail
+        return client
+
+    def test_the_draft_is_shown_and_never_sent(self):
+        outlook._draft(self.client(), ["Ali Veli"], "Bütçe", "<p>Özet</p>")
+        self.assertTrue(self.mail.shown)
+        self.assertFalse(self.mail.sent)
+
+    def test_the_invitees_but_me_go_in_the_to_line(self):
+        outlook._draft(self.client(), ["Ali Veli", "mehmet demir", "Finans-Ekibi"],
+                       "Bütçe", "")
+        added = [call.args[0] for call in self.mail.Recipients.Add.call_args_list]
+        self.assertEqual(added, ["Ali Veli", "Finans-Ekibi"])
+        self.mail.Recipients.ResolveAll.assert_called_once_with()
+
+    def test_a_name_that_does_not_resolve_stays_as_text(self):
+        client = self.client()
+        self.mail.Recipients.ResolveAll.side_effect = OSError("not in the book")
+        outlook._draft(client, ["Ali"], "Bütçe", "<p>x</p>")
+        self.assertTrue(self.mail.shown)
+        self.assertEqual(self.mail.Recipients.Add.call_args.args, ("Ali",))
+
+    def test_the_minutes_go_above_the_signature(self):
+        outlook._draft(self.client(), [], "Bütçe", "<p>Özet</p>")
+        self.assertEqual(self.mail.Subject, "Bütçe")
+        self.assertIn("<body lang=TR><p>Özet</p><p>-- </p>", self.mail.HTMLBody)
+
+    def test_a_body_with_no_signature_is_the_minutes(self):
+        client = self.client()
+        self.mail.Display = lambda modal=False: setattr(self.mail, "shown", True)
+        outlook._draft(client, [], "Bütçe", "<p>Özet</p>")
+        self.assertEqual(self.mail.HTMLBody, "<p>Özet</p>")
+
+    @linux_only
+    def test_no_outlook_on_linux(self):
+        with self.assertRaises(outlook.Unavailable):
+            outlook.draft_mail(["Ali"], "Bütçe", "<p>x</p>")
+
+    @windows_only
+    def test_an_outlook_that_is_not_running_is_said_plainly(self):
+        self.assertIn("Outlook is not running", self.drafted(
+            mock.patch("comtypes.client.GetActiveObject", side_effect=OSError)))
+
+    @windows_only
+    def test_a_com_error_is_said_plainly(self):
+        self.assertIn("COM said no", self.drafted(
+            mock.patch.object(outlook, "_draft", side_effect=RuntimeError("COM said no"))))
+
+    def drafted(self, patch):
+        """The message a draft_mail on a worker thread ended in, as in use."""
+        result = []
+
+        def draft():
+            with patch:
+                try:
+                    outlook.draft_mail(["Ali"], "Bütçe", "<p>x</p>")
+                except outlook.Unavailable as exc:
+                    result.append(str(exc))
+
+        thread = threading.Thread(target=draft)
+        thread.start()
+        thread.join()
+        return result[0]
+
+
 if __name__ == "__main__":
     unittest.main()

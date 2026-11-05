@@ -32,6 +32,14 @@ follows [Semantic Versioning](https://semver.org/).
   number from start to end. If the one piece fails, it is sent in pieces
   instead of again in one.
 
+- The minutes go to the people who were there as an Outlook draft. "Draft a
+  mail" on the Minutes tab, or `dikte meetings mail`, opens a new mail in the
+  classic Outlook that is running: the invitees in the To line (a name the
+  address book does not know stays as it is written, and you are left out),
+  the calendar's subject, and the summary, the decisions and the actions
+  above your signature. It is only opened, never sent; an Outlook that is
+  not running says so.
+
 ### Changed
 - A meeting on ElevenLabs sends each side in one piece instead of ten-minute
   pieces, so no word can be lost at a cut. On an 18-minute test it was about

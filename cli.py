@@ -33,6 +33,7 @@ import hotkey
 import hub
 import ipc
 import meeting
+import outlook
 import paste
 from i18n import t
 
@@ -424,6 +425,30 @@ def cmd_meetings_show(opts):
                       "audio": str(wav_path) if wav_path.exists() else None,
                       "text": body},
                body)
+
+
+def cmd_meetings_mail(opts):
+    """The minutes as a draft in the running Outlook, to the people invited:
+    opened for the user to read and send, never sent."""
+    row = _find_meeting(opts.which)
+    if row is None:
+        return fail(opts, f"no such meeting: {opts.which}")
+    doc_path, _wav = cfg.meeting_paths(row["base"])
+    try:
+        document = doc_path.read_text(encoding="utf-8")
+    except OSError:
+        document = ""
+    parts = meeting.mail_draft(row, document)
+    if parts is None:
+        return fail(opts, "no minutes have been written for it yet",
+                    base=row["base"], status=row.get("status", ""))
+    try:
+        outlook.draft_mail(*parts)
+    except outlook.Unavailable as exc:
+        return fail(opts, exc, base=row["base"])
+    to, subject, _html = parts
+    return out(opts, {"ok": True, "base": row["base"], "to": to, "subject": subject},
+               t("A draft is open in Outlook."))
 
 
 def cmd_meetings_retry(opts):
@@ -1061,6 +1086,10 @@ def build_parser():
     show.add_argument("--transcript", action="store_true",
                       help="the transcript rather than the whole document")
     show.set_defaults(func=cmd_meetings_show)
+    mail = leaf(inner, "mail", "the minutes as a mail draft in Outlook, never sent")
+    mail.add_argument("which", nargs="?", default="last",
+                      help="its base, or 1 for the newest")
+    mail.set_defaults(func=cmd_meetings_mail)
     retry = leaf(inner, "retry", "write up a meeting that failed")
     retry.add_argument("which", nargs="?", default="last")
     retry.set_defaults(func=cmd_meetings_retry)

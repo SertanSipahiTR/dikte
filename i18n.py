@@ -122,6 +122,19 @@ TR = {
     "Pasted raw, cleanup failed: {error}": "Ham metin yapıştırıldı, temizleme başarısız: {error}",
     "Dikte: cleanup failed": "Dikte: temizleme başarısız",
     "Dikte: kept as it was heard": "Dikte: duyulduğu gibi bırakıldı",
+    "Draft a mail": "Mail taslağı",
+    "The summary, the decisions and the actions as a new mail in Outlook, to "
+    "the people invited. It is only opened, never sent.":
+        "Özet, kararlar ve aksiyonlar, davet edilenlere yeni bir Outlook maili "
+        "olarak. Yalnızca açılır, asla gönderilmez.",
+    "No minutes have been written for it yet.": "Bunun tutanağı henüz yazılmadı.",
+    "Opening a draft in Outlook…": "Outlook'ta taslak açılıyor…",
+    "A draft is open in Outlook.": "Taslak Outlook'ta açık.",
+    "A mail draft needs the classic Outlook on Windows.":
+        "Mail taslağı için Windows'ta klasik Outlook gerekir.",
+    "Outlook is not running. Open it and try again.":
+        "Outlook açık değil. Açıp yeniden dene.",
+    "Outlook did not make the draft: {error}": "Outlook taslağı oluşturamadı: {error}",
     "{service} rejected the API key (HTTP {code}). Open Settings and check it.":
         "{service} API anahtarını reddetti (HTTP {code}). Ayarlar'ı açıp kontrol et.",
     "{service} says the account is out of credit (HTTP 402).":

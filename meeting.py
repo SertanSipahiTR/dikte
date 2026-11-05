@@ -761,6 +761,78 @@ def read_transcript(document):
     return "\n".join(lines).strip()
 
 
+# The sections of the minutes a mail to the people who were there carries,
+# by the headings the two minutes prompts write. The open questions and the
+# timestamped moments stay in Dikte, with the transcript.
+MAIL_SECTIONS = frozenset({"summary", "decisions", "action items",
+                           "özet", "kararlar", "aksiyonlar"})
+MAIL_STYLE = "font-family:Calibri,Arial,sans-serif;font-size:11pt"
+
+
+def read_minutes(document):
+    """The minutes out of a document written by build_document: no title,
+    no date line, no recording notice, no transcript."""
+    head, _, _ = document.partition(TRANSCRIPT_MARKER)
+    lines = head.strip().splitlines()
+    if lines and lines[0].startswith("# "):
+        lines = lines[1:]
+    while lines and (not lines[0].strip() or lines[0].startswith(">")
+                     or (lines[0].startswith("*") and lines[0].endswith("*")
+                         and not lines[0].startswith("**"))):
+        lines = lines[1:]
+    while lines and lines[-1].strip() in ("", "---"):
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+def mail_draft(entry, document):
+    """(to, subject, html) for a mail of a meeting's minutes, or None while
+    it has none: the invitees, the calendar's subject, and the summary,
+    the decisions and the actions - all of the minutes when they were
+    written under other headings."""
+    minutes = read_minutes(document) if entry.get("status") == "done" else ""
+    if not minutes:
+        return None
+    sections = re.split(r"(?m)^(?=## )", minutes)
+    chosen = [part for part in sections
+              if part.startswith("## ")
+              and part[3:].splitlines()[0].strip().casefold() in MAIL_SECTIONS]
+    body = "\n\n".join(part.strip() for part in chosen) if chosen else minutes
+    to = [name.strip() for name in (entry.get("participants") or "").splitlines()
+          if name.strip()]
+    subject = (entry.get("subject") or entry.get("title")
+               or split_title(document)[0] or t("Meeting"))
+    return to, subject, f'<div style="{MAIL_STYLE}">{_mail_html(body)}</div>'
+
+
+def _mail_html(markdown):
+    """The few marks the minutes are written in, as the HTML a mail shows:
+    headings, bullets, numbered lines and bold."""
+    out, items = [], []
+
+    def inline(text):
+        return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(text, quote=False))
+
+    def flush():
+        if items:
+            out.append("<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>")
+            items.clear()
+
+    for line in markdown.splitlines():
+        line = line.strip()
+        bullet = re.match(r"(?:[-*•]|\d+[.)])\s+", line)
+        if bullet:
+            items.append(inline(line[bullet.end():]))
+            continue
+        flush()
+        if line.startswith("#"):
+            out.append(f"<p><b>{inline(line.lstrip('#').strip())}</b></p>")
+        elif line:
+            out.append(f"<p>{inline(line)}</p>")
+    flush()
+    return "".join(out)
+
+
 def length_label(seconds):
     minutes = int(seconds) // 60
     if minutes < 60:

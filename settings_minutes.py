@@ -1,6 +1,8 @@
 """The Minutes tab: every meeting recorded, and what became of it."""
 
-from PyQt6.QtCore import Qt, QUrl
+import threading
+
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication
 from PyQt6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
@@ -9,6 +11,7 @@ from PyQt6.QtWidgets import (
 
 import config as cfg
 import meeting
+import outlook
 from i18n import t
 from settings_widgets import Tab
 
@@ -20,6 +23,8 @@ MEETING_STATUS = {
 
 
 class MinutesTab(Tab):
+    # What became of a mail draft, said from the thread Outlook was asked on.
+    mailed = pyqtSignal(str)
 
     def __init__(self, conf, meetings=None):
         """`meetings` is the pipeline that writes them up, whose progress
@@ -58,6 +63,13 @@ class MinutesTab(Tab):
         self.minutes_retry = QPushButton(t("Write it up"))
         self.minutes_retry.clicked.connect(self._retry_minutes)
         self.minutes_retry.setEnabled(False)
+        self.minutes_mail = QPushButton(t("Draft a mail"))
+        self.minutes_mail.setToolTip(t(
+            "The summary, the decisions and the actions as a new mail in "
+            "Outlook, to the people invited. It is only opened, never sent."))
+        self.minutes_mail.clicked.connect(self._mail_minutes)
+        self.minutes_mail.setEnabled(False)
+        self.mailed.connect(self.minutes_status.setText)
         folder = QPushButton(t("Open the folder"))
         folder.clicked.connect(
             lambda: QDesktopServices.openUrl(
@@ -71,6 +83,7 @@ class MinutesTab(Tab):
         row = QHBoxLayout()
         row.addWidget(copy)
         row.addWidget(self.minutes_retry)
+        row.addWidget(self.minutes_mail)
         row.addStretch(1)
         row.addWidget(folder)
         row.addWidget(delete)
@@ -137,6 +150,7 @@ class MinutesTab(Tab):
         notice = meeting.recording_notice(row or {})
         self.minutes_warning.setText(notice)
         self.minutes_warning.setVisible(bool(notice))
+        self.minutes_mail.setEnabled(bool(row) and row.get("status") == "done")
         if not row:
             self.minutes_view.clear()
             self.minutes_retry.setEnabled(False)
@@ -162,6 +176,35 @@ class MinutesTab(Tab):
         self.meetings.run(row)
         self.minutes_retry.setEnabled(False)
         self.minutes_status.setText(t("Working…"))
+
+    def _mail_minutes(self):
+        row = self._selected_meeting()
+        if not row:
+            return
+        doc_path, _wav = cfg.meeting_paths(row["base"])
+        try:
+            parts = meeting.mail_draft(row, doc_path.read_text(encoding="utf-8"))
+        except OSError:
+            parts = None
+        if parts is None:
+            self.minutes_status.setText(t("No minutes have been written for it yet."))
+            return
+        self.minutes_status.setText(t("Opening a draft in Outlook…"))
+
+        def draft():
+            # Off the window's thread: Outlook can take seconds to answer,
+            # and COM is joined for this thread alone.
+            try:
+                outlook.draft_mail(*parts)
+                said = t("A draft is open in Outlook.")
+            except outlook.Unavailable as exc:
+                said = str(exc)
+            try:
+                self.mailed.emit(said)
+            except RuntimeError:
+                pass    # the window was closed meanwhile; the draft is open
+
+        threading.Thread(target=draft, daemon=True).start()
 
     def _delete_minutes(self):
         row = self._selected_meeting()
