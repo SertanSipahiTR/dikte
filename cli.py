@@ -437,6 +437,10 @@ def cmd_meetings_mail(opts):
     try:
         document = doc_path.read_text(encoding="utf-8")
     except OSError:
+        if row.get("status") == "done":
+            # Written up once: "not written yet" would contradict the status.
+            return fail(opts, t("The minutes file is missing: {path}", path=doc_path),
+                        base=row["base"], status="done")
         document = ""
     parts = meeting.mail_draft(row, document)
     if parts is None:

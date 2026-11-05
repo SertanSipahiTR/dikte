@@ -789,15 +789,31 @@ MAIL_STYLE = "font-family:Calibri,Arial,sans-serif;font-size:11pt"
 
 def read_minutes(document):
     """The minutes out of a document written by build_document: no title,
-    no date line, no recording notice, no transcript."""
+    no date line, no recording notice, no transcript.
+
+    The three are told by where build_document puts them, one after the
+    other ahead of the minutes, not by their look alone: minutes that begin
+    with a quote or a line in italics keep it.
+    """
     head, _, _ = document.partition(TRANSCRIPT_MARKER)
+
+    def past(lines, count):
+        # Past the first `count` lines and the blank ones after them.
+        lines = lines[count:]
+        while lines and not lines[0].strip():
+            lines = lines[1:]
+        return lines
+
     lines = head.strip().splitlines()
     if lines and lines[0].startswith("# "):
-        lines = lines[1:]
-    while lines and (not lines[0].strip() or lines[0].startswith(">")
-                     or (lines[0].startswith("*") and lines[0].endswith("*")
-                         and not lines[0].startswith("**"))):
-        lines = lines[1:]
+        lines = past(lines, 1)
+    if (lines and lines[0].startswith("*") and lines[0].endswith("*")
+            and not lines[0].startswith("**")):
+        lines = past(lines, 1)
+    # A notice opens with its first line in bold; the rest of it is quoted.
+    if lines and lines[0].startswith("> **"):
+        while lines and lines[0].startswith(">"):
+            lines = lines[1:]
     while lines and lines[-1].strip() in ("", "---"):
         lines = lines[:-1]
     return "\n".join(lines).strip()

@@ -31,6 +31,9 @@ class MinutesTab(Tab):
         lands here; None where the window is opened without one."""
         super().__init__(conf)
         self.meetings = meetings
+        # A mail draft is on its way: one at a time, or a second click while
+        # Outlook is slow to answer opens a second draft.
+        self._drafting = False
         layout = QVBoxLayout(self)
 
         self.minutes_list = QListWidget()
@@ -69,7 +72,7 @@ class MinutesTab(Tab):
             "Outlook, to the people invited. It is only opened, never sent."))
         self.minutes_mail.clicked.connect(self._mail_minutes)
         self.minutes_mail.setEnabled(False)
-        self.mailed.connect(self.minutes_status.setText)
+        self.mailed.connect(self._mailed)
         folder = QPushButton(t("Open the folder"))
         folder.clicked.connect(
             lambda: QDesktopServices.openUrl(
@@ -150,7 +153,7 @@ class MinutesTab(Tab):
         notice = meeting.recording_notice(row or {})
         self.minutes_warning.setText(notice)
         self.minutes_warning.setVisible(bool(notice))
-        self.minutes_mail.setEnabled(bool(row) and row.get("status") == "done")
+        self._enable_mail()
         if not row:
             self.minutes_view.clear()
             self.minutes_retry.setEnabled(False)
@@ -189,6 +192,8 @@ class MinutesTab(Tab):
         if parts is None:
             self.minutes_status.setText(t("No minutes have been written for it yet."))
             return
+        self._drafting = True
+        self.minutes_mail.setEnabled(False)
         self.minutes_status.setText(t("Opening a draft in Outlook…"))
 
         def draft():
@@ -205,6 +210,18 @@ class MinutesTab(Tab):
                 pass    # the window was closed meanwhile; the draft is open
 
         threading.Thread(target=draft, daemon=True).start()
+
+    def _mailed(self, said):
+        """Outlook answered, with a draft or without one: the next may go."""
+        self._drafting = False
+        self.minutes_status.setText(said)
+        self._enable_mail()
+
+    def _enable_mail(self):
+        # Only minutes that are written can go, and only one draft at a time.
+        row = self._selected_meeting()
+        self.minutes_mail.setEnabled(bool(row) and row.get("status") == "done"
+                                     and not self._drafting)
 
     def _delete_minutes(self):
         row = self._selected_meeting()

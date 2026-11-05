@@ -217,6 +217,34 @@ class MinutesRecordingWarnings(DikteTest):
         self.mail(side_effect=outlook.Unavailable("Outlook is not running."))
         self.assertEqual(self.tab.minutes_status.text(), "Outlook is not running.")
 
+    def test_one_draft_at_a_time(self):
+        """Outlook can take seconds to answer, and a second click meanwhile
+        opened a second draft (found in review). The button comes back with
+        the answer, a draft or a failure alike."""
+        import outlook
+        self.written_up()
+        pending = []
+
+        class Later:
+            def __init__(self, target, args=(), daemon=None):
+                pending.append(target)
+
+            def start(self):
+                pass
+
+        for answer in ({}, {"side_effect": outlook.Unavailable("Outlook is not running.")}):
+            with mock.patch.object(settings_minutes.outlook, "draft_mail", **answer) as call, \
+                    mock.patch.object(settings_minutes.threading, "Thread", Later):
+                self.tab.minutes_mail.click()
+                self.assertFalse(self.tab.minutes_mail.isEnabled())
+                self.tab.load()     # a reload meanwhile does not bring it back
+                self.tab.minutes_mail.click()
+                self.assertFalse(self.tab.minutes_mail.isEnabled())
+                pending.pop()()
+                self.assertEqual(pending, [])
+                self.assertEqual(call.call_count, 1)
+            self.assertTrue(self.tab.minutes_mail.isEnabled())
+
     def test_minutes_not_written_yet_cannot_be_mailed(self):
         self.written_up(status="transcribed")
         self.assertFalse(self.tab.minutes_mail.isEnabled())
