@@ -7,6 +7,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.9.1] — 2026-11-05
+
 ### Fixed
 - Updating over a running Dikte no longer leaves a broken installation. The
   setup could not close Dikte, went on to remove part of the old version
@@ -18,9 +20,10 @@ follows [Semantic Versioning](https://semver.org/).
   turn and the next piece both heard are kept once, even where the two
   heard a word differently or the cut took half of one. On speaker-labelled
   files about one word in twelve came out twice; in a simulation with
-  ordinary mishearing that is now about one in seventy-five. On an
-  18-minute test the word error rate went from 6.2% to 5.7%, what the same
-  speech scores sent a minute at a time.
+  ordinary mishearing that is now about one in sixty-five, and a phrase a
+  speaker says twice across a seam keeps both sayings. On an 18-minute
+  test the word error rate went from 6.2% to 5.5%, a little better than
+  the same speech sent a minute at a time.
 - A cue a model writes past the end of the piece it was sent is dropped,
   unless it is the last piece, so it no longer costs the next piece what it
   heard there.

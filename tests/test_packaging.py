@@ -168,8 +168,8 @@ class Version(unittest.TestCase):
         """Semantic versioning, pinned cheaply: major, minor, patch."""
         self.assertRegex(hub.VERSION, r"^\d+\.\d+\.\d+$")
 
-    def test_this_release_is_1_9_0(self):
-        self.assertEqual(hub.VERSION, "1.9.0")
+    def test_this_release_is_1_9_1(self):
+        self.assertEqual(hub.VERSION, "1.9.1")
 
     def test_the_user_agents_name_the_version(self):
         """Two user agents written down twice would drift apart on a bump."""
