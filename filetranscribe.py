@@ -47,6 +47,8 @@ SEAM_SLACK_SECONDS = 1.0     # how far apart two chunks put the start of one cue
 RETOLD_WORDS = 2             # words alike at a seam before they count as said twice
 RETOLD_ANCHOR = 3            # opening words of a retelling looked for where they differ
 RETOLD_LIKENESS = 0.6        # how alike the rest has to read to be the same telling
+RETOLD_AFTER = 6             # words after those that have to read alike as well
+RETOLD_TRIES = 8             # places tried at most, latest first
 MIDWAY_SECONDS = 0.1         # a first cue this near its chunk's start began before it
 WAV_CHUNK_SECONDS = 600      # 19 MB, for the caller that uploads the WAV itself
 CLEANUP_CHUNK_CHARS = 12000  # keep each cleanup call comfortably small
@@ -739,7 +741,11 @@ def _untold(text, kept, rest):
     end of this cue is taken off from the latest place where RETOLD_ANCHOR
     of the new telling's opening words begin - if what follows from there
     reads like the new telling, rather than like three words that happen
-    to be said twice.
+    to be said twice. The RETOLD_AFTER words right after them have to as
+    well: one of the three heard otherwise at the cut left only an earlier
+    saying of them, and the rest, mostly the retold part, read alike enough
+    to lose all said between. A cue that loops a few words has a place for
+    every loop, and RETOLD_TRIES of them are as far as it is worth looking.
     """
     words = text.split()
     spoken = [(index, plain) for index, plain in enumerate(map(_plain, words))
@@ -763,11 +769,16 @@ def _untold(text, kept, rest):
                     if len(told) >= lead + RETOLD_ANCHOR
                     and plains[at:at + RETOLD_ANCHOR] == told[lead:lead + RETOLD_ANCHOR]),
                    key=lambda place: (place[0] - place[1], -place[1]), reverse=True)
-    for at, lead in found:
+    def alike(mine, theirs):
+        return difflib.SequenceMatcher(None, mine, theirs,
+                                       autojunk=False).ratio() >= RETOLD_LIKENESS
+
+    for at, lead in found[:RETOLD_TRIES]:
         tail = plains[at:]
-        alike = difflib.SequenceMatcher(None, tail, told[lead:lead + len(tail)],
-                                        autojunk=False).ratio()
-        if alike >= RETOLD_LIKENESS:
+        after = slice(RETOLD_ANCHOR, RETOLD_ANCHOR + RETOLD_AFTER)
+        if (len(tail) <= RETOLD_ANCHOR + RETOLD_AFTER
+                or alike(tail[after], told[lead:][after])) \
+                and alike(tail, told[lead:lead + len(tail)]):
             return cut(at)
     return text
 
@@ -846,11 +857,12 @@ def stitch(collected, incoming, offset, untimed=False):
             continue
         if end > seam:
             untold = _untold(text, kept, rest)
-            # All of it told again - by a second saying of it, where this
-            # chunk's telling of this one is among the cues it dropped: one
-            # that begins with it.
-            if untold or not any(abs(other[0] - start) < SEAM_SLACK_SECONDS
-                                 for other in incoming[:first]):
+            # Told again, but by a second saying of it, where this chunk's
+            # own telling of this cue is among the cues it dropped (one
+            # begun with it): no fewer words stay than that telling has.
+            twin = max((len(other[2].split()) for other in incoming[:first]
+                        if abs(other[0] - start) < SEAM_SLACK_SECONDS), default=0)
+            if len(untold.split()) >= twin:
                 text = untold
             if not text:
                 continue

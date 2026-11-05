@@ -8,6 +8,7 @@ made up a stamp nobody recorded.
 
 import contextlib
 import os
+import time
 import unittest
 import wave
 from unittest import mock
@@ -425,6 +426,31 @@ class Stitch(unittest.TestCase):
         self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
                          (100.0, 180.0, "a b c"))
 
+    def test_a_word_heard_otherwise_among_the_opening_ones_finds_no_earlier_saying(self):
+        """Found in a simulation over English text: with one of the new
+        telling's three opening words heard otherwise at the cut, they were
+        found only where the turn had said them before, and all it said
+        between was lost. Said twice is better than lost."""
+        turn = ("so the budget is fine for now and I think that we should wait"
+                " and see how it goes and then I think thad we should move on"
+                " to the next item on the agenda which is the hiring plan for"
+                " the spring and the new offi")
+        collected = [(100.0, 240.0, turn, 0)]
+        incoming = [(225.0, 260.0, "I think that we should move on to the next item"
+                     " on the agenda which is the hiring plan for the spring and the"
+                     " new office after that", 0)]
+        self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
+                         (100.0, 225.0, turn, 0))
+
+    def test_a_looping_cue_is_stitched_in_good_time(self):
+        """A cue that loops three words before going on, told again by a
+        chunk that loops them the whole way, took 35 s a seam at 2400 words."""
+        old = " ".join(["a", "b", "c"] * 400 + [f"w{index}" for index in range(1200)])
+        new = " ".join(["a", "b", "c"] * 800)
+        began = time.perf_counter()
+        ft.stitch([(100.0, 240.0, old)], [(180.0, 300.0, new)], 180.0)
+        self.assertLess(time.perf_counter() - began, 3.0)
+
     def test_the_new_telling_s_cut_first_word_does_not_hide_the_rest(self):
         """The new chunk starts in the middle of a word."""
         collected = [(100.0, 238.0, "a b c delta e f g"), (238.0, 240.0, "h")]
@@ -447,6 +473,16 @@ class Stitch(unittest.TestCase):
                     (236.6, 241.0, "and goodbye")]
         self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
                          ["so we are done", "Thank you.", "Thank you.", "and goodbye"])
+
+    def test_a_phrase_said_twice_keeps_both_when_it_ends_a_longer_cue(self):
+        """The same, the phrase at the end of a cue: taking it off left the
+        cue shorter than the new chunk's dropped telling of it."""
+        collected = [(200.0, 225.5, "so we are done"), (226.0, 236.5, "okay then thank you"),
+                     (236.5, 240.0, "and good")]
+        incoming = [(225.9, 229.1, "okay then thank you"), (233.0, 236.6, "thank you"),
+                    (236.6, 241.0, "and goodbye")]
+        self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
+                         ["so we are done", "okay then thank you", "thank you", "and goodbye"])
 
     def test_a_dropped_cue_just_reaching_into_a_retold_one_does_not_keep_it(self):
         """Measured on a home server's turbo: the cue before ended half a
