@@ -294,6 +294,17 @@ class Keyterms(unittest.TestCase):
         self.assertEqual(api.keyterms("OpenFrame, openframe\nOPENFRAME, Paraşüt"),
                          ["OpenFrame", "Paraşüt"])
 
+    def test_turkish_capitals_are_the_same_term(self):
+        self.assertEqual(api.keyterms("IŞIK, ışık, Işık\nİzmir, izmir"), ["IŞIK", "İzmir"])
+
+    def test_marks_and_mappings_are_not_terms(self):
+        """A glossary is written by hand: a bullet, a heading mark, a rule
+        that says what a word should become. The word it becomes is the
+        term; a line with no letter or digit is none."""
+        self.assertEqual(api.keyterms("---\n•\n# notlar\n- Paraşüt\nyanlış = doğru\n"
+                                      "opın frame -> OpenFrame\nacme → Acme Gıda"),
+                         ["notlar", "Paraşüt", "doğru", "OpenFrame", "Acme Gıda"])
+
     def test_no_more_than_a_hundred(self):
         """Past a hundred terms every request is billed for 20 s at least,
         which is most of a dictation's price again."""

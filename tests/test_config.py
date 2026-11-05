@@ -675,9 +675,9 @@ class Participants(DikteTest):
 
 
 class MeetingSettings(DikteTest):
-    def test_the_hint_carries_the_glossary_and_the_names(self):
+    def test_the_hint_carries_the_names_and_the_glossary(self):
         conf = self.config(transcribe_prompt="OpenFrame", meeting_self_name="Yusuf")
-        self.assertEqual(conf.meeting_hint(), "OpenFrame\nYusuf")
+        self.assertEqual(conf.meeting_hint(), "Yusuf\nOpenFrame")
 
     def test_the_hint_with_neither(self):
         self.assertEqual(cfg.Config().meeting_hint(), "")

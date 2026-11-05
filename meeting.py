@@ -45,6 +45,10 @@ TRANSCRIPT_MARKER = "<!-- dikte:transcript -->"
 ECHO_OVERLAP = 0.5
 ECHO_SIMILARITY = 0.72
 
+# A side sent in one request longer than this whose words stop before half
+# of it came back in part, and goes in pieces instead.
+PART_SECONDS = 120
+
 # A pause this long inside one person's turn starts a new line instead.
 TURN_GAP = 8.0
 
@@ -259,9 +263,6 @@ class MeetingPipeline(QObject):
         if standing_in:
             self._say(standing_in)
 
-        # The most voices the far side can have: everybody invited, which
-        # counts the user too, so it is never fewer than were there.
-        voices = len([name for name in participants.splitlines() if name.strip()])
         segments = []
         for path, speaker in ((mine, "mine"), (theirs, "theirs")):
             side = t("you") if speaker == "mine" else t("the others")
@@ -272,7 +273,7 @@ class MeetingPipeline(QObject):
             heard = None
             if api.whole(target):
                 heard = self._whole(path, chunk_dir, speaker, side, target,
-                                    language, hint, voices)
+                                    language, hint)
             if heard is None:
                 heard = [(start, end, text, speaker) for start, end, text in
                          self._chunked(path, chunk_dir, side, target, language, hint)]
@@ -284,7 +285,7 @@ class MeetingPipeline(QObject):
         names = conf.speaker_names()
         return render_turns(merge_turns(segments), *names)
 
-    def _whole(self, path, chunk_dir, speaker, side, target, language, hint, voices):
+    def _whole(self, path, chunk_dir, speaker, side, target, language, hint):
         """[(start, end, text, speaker)] for a channel sent in one request,
         or None when it has to go in pieces after all.
 
@@ -294,7 +295,14 @@ class MeetingPipeline(QObject):
         back with its voices told apart. A request that fails costs the head
         start and not the meeting: the pieces are sent instead, unless the
         key was refused or the credit has run out, which the pieces would
-        only be told again one by one.
+        only be told again one by one. So does an answer that cannot be
+        read, one with no words for a side that had speech enough to be
+        sent (when the silence check heard it had), and one whose words stop
+        before half of what was sent.
+
+        The far side is not told how many voices to expect: an invite's
+        names count a team's list or a room as one, and a cap below the
+        voices there were folds them into each other.
         """
         self._check()
         self._say(t("Transcribing {side}…", side=side))
@@ -311,21 +319,30 @@ class MeetingPipeline(QObject):
             if (encoded == sent or os.path.getsize(encoded)
                     > api.upload_limit(target.provider)):
                 return None
-            wait = filetranscribe.whole_timeout(filetranscribe.wav_seconds(sent))
+            length = filetranscribe.wav_seconds(sent)
+            wait = filetranscribe.whole_timeout(length)
             diarize = speaker == "theirs" and bool(api.diarize_model(target))
             try:
                 if diarize:
                     answer = api.transcribe_speakers(
                         target, encoded, language=language, prompt=hint,
-                        timeout=wait, aborter=self._abort, num_speakers=voices)
+                        timeout=wait, aborter=self._abort)
                 else:
                     answer = api.transcribe_segments(
                         target, encoded, language=language, prompt=hint,
                         timeout=wait, aborter=self._abort)
-            except api.EmptyTranscript:
-                return []
-            except api.ApiError as exc:
-                if exc.status in (401, 402, 403):
+                heard_until = max((cue[1] for cue in answer), default=0.0)
+                if length > PART_SECONDS and heard_until < length / 2:
+                    raise api.ApiError(t("words came back for only part of it"))
+            except api.EmptyTranscript as exc:
+                if not self._conf["skip_silent"]:
+                    return []
+                self._say(t("Transcribing {side} in one piece did not work "
+                            "({error}); trying again in pieces…",
+                            side=side, error=exc))
+                return None
+            except (api.ApiError, ValueError, TypeError, KeyError) as exc:
+                if isinstance(exc, api.ApiError) and exc.status in (401, 402, 403):
                     raise
                 self._say(t("Transcribing {side} in one piece did not work "
                             "({error}); trying again in pieces…",
@@ -573,15 +590,18 @@ def far_voices(cues):
     """The speaker each of a diarized far side's [(start, end, text, voice)]
     is written as: "theirs" while it is one voice, and "theirs:N" once it is
     more, numbered from 1 in the order the voices are first heard. A cue the
-    model gave no voice stays "theirs"."""
+    model gave no voice takes the voice of the nearest cue that has one: a
+    plain "theirs" among numbered ones would read as somebody else."""
     first = {}
     for _, _, _, voice in sorted(cues, key=lambda cue: cue[0]):
         if voice is not None and voice not in first:
             first[voice] = len(first) + 1
     if len(first) < 2:
         return ["theirs"] * len(cues)
-    return [f"theirs:{first[voice]}" if voice in first else "theirs"
-            for *_, voice in cues]
+    numbered = [(cue[0], first[cue[3]]) for cue in cues if cue[3] in first]
+    return [f"theirs:{first[voice]}" if voice in first else
+            f"theirs:{min(numbered, key=lambda pair: abs(pair[0] - start))[1]}"
+            for start, _, _, voice in cues]
 
 
 def merge_turns(segments, gap=TURN_GAP):
@@ -607,21 +627,32 @@ def merge_turns(segments, gap=TURN_GAP):
 
 
 def _is_echo(segment, theirs):
-    """Did the microphone just pick up the other side through the speakers?"""
+    """Did the microphone just pick up the other side through the speakers?
+
+    Against each of their lines, and against all of theirs it overlaps read
+    as one: the far side told apart by voice comes in cues of a few
+    seconds, where the microphone's segment can hold the whole sentence.
+    """
     start, end, text, _ = segment
     span = max(end - start, 0.01)
     mine = _normalise(text)
     if not mine:
         return True
+    near = []
     for their_start, their_end, their_text, _ in theirs:
         if their_start > end:
             break
         overlap = min(end, their_end) - max(start, their_start)
+        if overlap > 0:
+            near.append((overlap, their_text))
         if overlap / span < ECHO_OVERLAP:
             continue
         ratio = difflib.SequenceMatcher(None, mine, _normalise(their_text)).ratio()
         if ratio >= ECHO_SIMILARITY:
             return True
+    if len(near) > 1 and sum(overlap for overlap, _ in near) / span >= ECHO_OVERLAP:
+        joined = _normalise(" ".join(their_text for _, their_text in near))
+        return difflib.SequenceMatcher(None, mine, joined).ratio() >= ECHO_SIMILARITY
     return False
 
 

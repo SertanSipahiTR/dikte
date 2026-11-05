@@ -48,6 +48,62 @@ class LinkSpeakers(unittest.TestCase):
         self.assertEqual([who for *_, who in out], [0, 1])
 
 
+class AWholeFileThatFails(DikteTest):
+    """Review focus 2 on the file path: one request that fails costs the
+    head start, never the file - and is not sent whole again and again."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = make_wav(self.path("input.wav"), tone(20.0))
+        self.conf = self.config(meeting_transcribe_provider="elevenlabs",
+                                elevenlabs_api_key="sk_e")
+
+    def run_file(self, failure):
+        worker = ft.FileTranscriber(self.conf)
+        done, failed, sent = [], [], []
+        worker.finished.connect(lambda *args: done.append(args))
+        worker.failed.connect(failed.append)
+
+        def encode(path, workdir, name, aborter=None):
+            out = os.path.join(workdir, name)
+            with open(path, "rb") as src, open(out, "wb") as dst:
+                dst.write(src.read())
+            return out
+
+        def speakers(_target, path, **_kwargs):
+            sent.append(os.path.basename(path))
+            if os.path.basename(path) == "audio.mp3":
+                raise failure
+            return [(0.0, 1.0, "parça", "A")]
+
+        with mock.patch.object(ft, "_to_wav", side_effect=lambda *a, **k: self.source), \
+                mock.patch.object(ft, "_to_mp3", side_effect=encode), \
+                mock.patch.object(ft, "DIARIZE_CHUNK_SECONDS", 8), \
+                mock.patch.object(ft, "DIARIZE_OVERLAP_SECONDS", 2), \
+                mock.patch.object(ft, "RETRY_WAIT", 0), \
+                mock.patch.object(ft.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+                mock.patch.object(api, "transcribe_speakers", side_effect=speakers):
+            worker._work(self.source, True, False, speakers=True)
+        return done, failed, sent
+
+    def test_it_goes_in_pieces_after_one_try(self):
+        for failure in (api.ApiError("Could not connect: timed out", retryable=True),
+                        api.ApiError("HTTP 503: busy", 503, retryable=True),
+                        ValueError("start: n/a")):
+            with self.subTest(failure=repr(failure)):
+                done, failed, sent = self.run_file(failure)
+                self.assertEqual(failed, [])
+                self.assertEqual(sent.count("audio.mp3"), 1)
+                self.assertGreater(len(sent), 1)
+                self.assertIn("parça", done[0][0])
+
+    def test_a_refused_key_still_stops_it(self):
+        done, failed, sent = self.run_file(api.ApiError("HTTP 401: bad key", 401))
+        self.assertEqual(sent, ["audio.mp3"])
+        self.assertEqual(done, [])
+        self.assertIn("bad key", failed[0])
+
+
 class Speakers(DikteTest):
     def setUp(self):
         super().setUp()
@@ -270,15 +326,31 @@ class ChunkAndSubtitleLimits(DikteTest):
         worker = ft.FileTranscriber(self.config())
         target = api.Target("elevenlabs", "ElevenLabs", "key", api.ELEVENLABS_URL,
                             "scribe_v2")
+        encoded = self.path("audio.mp3")
         for timestamps in (False, True):
             with self.subTest(timestamps=timestamps), \
-                    mock.patch.object(ft, "_to_mp3", side_effect=lambda p, *a: p), \
+                    mock.patch.object(ft, "_to_mp3", return_value=encoded), \
+                    mock.patch.object(ft.os.path, "getsize", return_value=1000), \
                     mock.patch.object(ft, "wav_seconds", return_value=2 * 3600), \
                     mock.patch.object(ft, "split_wav") as cut:
                 chunks = worker._chunks(path, self.root, target, timestamps,
                                         speakers=True)
             cut.assert_not_called()
-            self.assertEqual(chunks, [(path, 0.0, 2 * 3600)])
+            self.assertEqual(chunks, [(encoded, 0.0, 2 * 3600)])
+
+    def test_without_an_encoder_a_file_is_not_sent_whole(self):
+        """The WAV is five times the MP3 and the whole body is held in memory
+        on its way up: three hours of it would be a gigabyte."""
+        path = make_wav(self.path("input.wav"), silence(1))
+        worker = ft.FileTranscriber(self.config())
+        target = api.Target("elevenlabs", "ElevenLabs", "key", api.ELEVENLABS_URL,
+                            "scribe_v2")
+        with mock.patch.object(ft, "_to_mp3", side_effect=lambda p, *a: p), \
+                mock.patch.object(ft, "wav_seconds", return_value=3 * 3600), \
+                mock.patch.object(ft, "split_wav", return_value=[(path, 0.0)]) as cut:
+            worker._chunks(path, self.root, target, True, speakers=True)
+        cut.assert_called_once_with(path, self.root, ft.DIARIZE_CHUNK_SECONDS,
+                                    ft.DIARIZE_OVERLAP_SECONDS)
 
     def test_without_speakers_scribe_keeps_the_usual_chunks(self):
         path = make_wav(self.path("input.wav"), silence(1))

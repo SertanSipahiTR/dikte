@@ -114,15 +114,22 @@ def keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS, words=KEYTERM_WOR
     """The glossary as the list of terms Scribe takes: one a line, or
     between commas or semicolons, without the characters it refuses. A term
     too long for it is left out rather than cut, since half a name is
-    another word; one given twice goes once, as it was first written."""
+    another word; one given twice goes once, as it was first written, its
+    capitals read the Turkish way. A glossary written by hand has bullets,
+    heading marks and rules for what a word becomes ("yanlış = doğru"): the
+    word it becomes is the term, and a line with no letter or digit is
+    none."""
     out, seen = [], set()
     for piece in re.split(r"[\n,;]", prompt or ""):
-        term = " ".join(piece.translate(_KEYTERM_REFUSED).split())
-        if not term or len(term) > chars or len(term.split()) > words:
+        piece = re.split(r"=|->|→", piece)[-1]
+        term = " ".join(piece.translate(_KEYTERM_REFUSED).split()).strip("-–•*#>· ")
+        if (not any(char.isalnum() for char in term) or len(term) > chars
+                or len(term.split()) > words):
             continue
-        if term.casefold() in seen:
+        key = term.replace("I", "ı").replace("İ", "i").casefold()
+        if key in seen:
             continue
-        seen.add(term.casefold())
+        seen.add(key)
         out.append(term)
         if len(out) == limit:
             break

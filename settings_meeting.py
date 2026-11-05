@@ -76,8 +76,9 @@ class MeetingTab(Tab):
         self.meeting_participants.setPlaceholderText(t("One name per line"))
         people_form.addRow(t("Expected"), self.meeting_participants)
         people_note = QLabel(t(
-            "Everyone on the far end shares one label: they reach you as a single "
-            "mixed signal. The names go to the transcription model so they come "
+            "The far end reaches you as a single mixed signal: on ElevenLabs its "
+            "voices are told apart and numbered, elsewhere they share one label. "
+            "The names go to the transcription model so they come "
             "out spelled right, and to the minutes, which may use one for a line "
             "only when the conversation itself makes clear who was speaking."
         ))

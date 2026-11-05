@@ -121,6 +121,7 @@ TR = {
     "Cleanup skipped: {error}": "Temizleme atlandı: {error}",
     "Pasted raw, cleanup failed: {error}": "Ham metin yapıştırıldı, temizleme başarısız: {error}",
     "Dikte: cleanup failed": "Dikte: temizleme başarısız",
+    "Dikte: kept as it was heard": "Dikte: duyulduğu gibi bırakıldı",
     "{service} rejected the API key (HTTP {code}). Open Settings and check it.":
         "{service} API anahtarını reddetti (HTTP {code}). Ayarlar'ı açıp kontrol et.",
     "{service} says the account is out of credit (HTTP 402).":
@@ -1029,6 +1030,9 @@ TR = {
     "pieces…":
         "{side} tek parça halinde yazıya çevrilemedi ({error}); parça parça "
         "deneniyor…",
+    "words came back for only part of it": "yalnızca bir kısmının sözleri geldi",
+    "Transcribing in one piece did not work ({error}); trying again in pieces…":
+        "Tek parça halinde yazıya çevrilemedi ({error}); parça parça deneniyor…",
     "you": "sen",
     "the others": "karşı taraf",
     "Cleaning up {index}/{count}…": "Temizleniyor {index}/{count}…",
@@ -1068,12 +1072,14 @@ TR = {
     "The other end": "Karşı taraf",
     "Expected": "Beklenen kişiler",
     "One name per line": "Her satıra bir isim",
-    "Everyone on the far end shares one label: they reach you as a single mixed "
-    "signal. The names go to the transcription model so they come out spelled "
-    "right, and to the minutes, which may use one for a line only when the "
-    "conversation itself makes clear who was speaking.":
-        "Karşı taraftaki herkes tek bir etiketi paylaşır; sana tek bir karışım "
-        "olarak gelirler. İsimler, doğru yazılsınlar diye transkripsiyon modeline "
+    "The far end reaches you as a single mixed signal: on ElevenLabs its voices "
+    "are told apart and numbered, elsewhere they share one label. The names go "
+    "to the transcription model so they come out spelled right, and to the "
+    "minutes, which may use one for a line only when the conversation itself "
+    "makes clear who was speaking.":
+        "Karşı taraf sana tek bir karışım olarak gelir: ElevenLabs'te sesler "
+        "ayrılıp numaralanır, diğerlerinde hepsi tek etiketi paylaşır. İsimler, "
+        "doğru yazılsınlar diye transkripsiyon modeline "
         "ve tutanağa gider; tutanak bir satıra ancak konuşmanın kendisi kimin "
         "konuştuğunu açık ediyorsa isim yazar.",
     "The model the minutes run on when the cleanup runs on OpenRouter, "

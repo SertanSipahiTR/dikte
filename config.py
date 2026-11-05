@@ -306,10 +306,11 @@ heading.
 RULES
 - Write only what was said. Do not add advice, context or conclusions of your
   own, and do not fill a gap with something plausible
-- The remote side may be several people under one label. Give a line a personal
-  name only when the transcript itself makes it clear who was speaking, because
-  they were addressed by name or introduced themselves. Otherwise leave the
-  label alone
+- The remote side may be several people under one label, or told apart by
+  voice and numbered ("Other side 1", "Other side 2"): a number tells voices
+  apart and is not a name. Give a line a personal name only when the transcript
+  itself makes it clear who was speaking, because they were addressed by name or
+  introduced themselves. Otherwise leave the label alone
 - When something was said but came through unclearly, write that it is unclear
   instead of guessing
 - Do not reproduce the transcript; it is kept alongside your text anyway
@@ -350,10 +351,11 @@ Boş kalan bölümü hiç yazma; bir başlığın altına asla "yok" yazma.
 KURALLAR
 - Yalnızca konuşulanı yaz. Kendi tavsiyeni, yorumunu ya da çıkarımını ekleme,
   boşluğu kulağa doğru gelen bir şeyle doldurma
-- Karşı taraf tek bir etiketin altında birden fazla kişi olabilir. Bir satıra
-  ancak transkriptin kendisi kimin konuştuğunu açık ediyorsa (adıyla hitap
-  edilmişse ya da kendini tanıtmışsa) kişi adı yaz. Aksi halde etiketi olduğu
-  gibi bırak
+- Karşı taraf tek bir etiketin altında birden fazla kişi olabilir ya da sesine
+  göre ayrılıp numaralanmış olabilir ("Karşı taraf 1", "Karşı taraf 2"): numara
+  sesleri ayırır, isim değildir. Bir satıra ancak transkriptin kendisi kimin
+  konuştuğunu açık ediyorsa (adıyla hitap edilmişse ya da kendini tanıtmışsa)
+  kişi adı yaz. Aksi halde etiketi olduğu gibi bırak
 - Bir şey söylendiği halde anlaşılmaz geldiyse, tahmin etmek yerine belirsiz
   olduğunu yaz
 - Transkripti tekrar yazma; zaten senin metninin yanında duruyor
@@ -1077,9 +1079,11 @@ class Config:
         return prompt
 
     def meeting_hint(self, extra=""):
-        """The transcription hint: the dictation glossary plus the names."""
-        return "\n".join(x for x in (self["transcribe_prompt"].strip(),
-                                     self.participants(extra)) if x)
+        """The transcription hint: the names, then the dictation glossary -
+        Scribe takes a hundred terms, and a long glossary must not leave the
+        people in the meeting out."""
+        return "\n".join(x for x in (self.participants(extra),
+                                     self["transcribe_prompt"].strip()) if x)
 
     def speaker_names(self):
         """(mine, theirs), falling back to the interface language's defaults."""

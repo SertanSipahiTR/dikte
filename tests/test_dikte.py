@@ -1445,6 +1445,27 @@ class ARecordingFromStartToEnd(DikteTest):
                                     "raw": "raw words", "warning": ""}])
         app.overlay.show_done.assert_called_once()
 
+    def test_a_failed_cleanup_says_so(self):
+        app = self.instance()
+        with mock.patch.object(app, "_cue") as cue:
+            app._on_finished("raw", "raw", "rate limited")
+        cue.assert_called_once_with("failed")
+        self.assertIn("cleanup failed", app.overlay.show_warning.call_args.args[0])
+        self.assertEqual(app.tray.showMessage.call_args.args[0], "Dikte: cleanup failed")
+
+    def test_a_changed_figure_is_not_called_a_failed_cleanup(self):
+        """The cleanup ran and answered; what it wrote was not used, and the
+        text pasted is what was said."""
+        app = self.instance()
+        warning = dikte.worker.figure_warning(["3,75", "3,60"])
+        with mock.patch.object(app, "_cue") as cue:
+            app._on_finished("fiyat 3,60", "fiyat 3,60", warning)
+        cue.assert_called_once_with("done")
+        self.assertEqual(app.overlay.show_warning.call_args.args[0], warning)
+        title = app.tray.showMessage.call_args.args[0]
+        self.assertNotIn("failed", title)
+        self.assertEqual(title, "Dikte: kept as it was heard")
+
     def test_a_cancel_dismisses_the_indicator_of_the_run_it_threw_away(self):
         app = self.instance()
         replies = []
@@ -1624,8 +1645,17 @@ class TranscribingAsItIsSpoken(DikteTest):
     def test_a_start_opens_the_socket_and_taps_the_recorder(self):
         app = self.instance(language="tr")
         app.start()
-        app.live.start.assert_called_once_with("sk_x", "tr", app.conf["elevenlabs_base_url"])
+        app.live.start.assert_called_once_with("sk_x", "tr", app.conf["elevenlabs_base_url"],
+                                               prompt="")
         self.assertIs(app.recorder.chunk_sink, app.live.feed)
+
+    def test_the_socket_is_told_the_glossary_while_the_terms_are_on(self):
+        app = self.instance(transcribe_prompt="Paraşüt, Acme")
+        app.start()
+        self.assertEqual(app.live.start.call_args.kwargs["prompt"], "Paraşüt, Acme")
+        app = self.instance(transcribe_prompt="Paraşüt, Acme", scribe_keyterms=False)
+        app.start()
+        self.assertEqual(app.live.start.call_args.kwargs["prompt"], "")
 
     def test_the_profile_s_language_is_the_one_the_socket_is_told(self):
         app = self.instance(language="tr",

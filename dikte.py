@@ -914,7 +914,9 @@ class Dikte:
                 language = ((self._profile or {}).get("language") or ""
                             ).strip().lower() or self.conf["language"]
                 self.live.start(self.conf.api_key("elevenlabs_api_key"), language,
-                                self.conf["elevenlabs_base_url"])
+                                self.conf["elevenlabs_base_url"],
+                                prompt=(self.conf["transcribe_prompt"]
+                                        if self.conf["scribe_keyterms"] else ""))
             return True
         self.runs.live_on = False
         self.recorder.chunk_sink = None
@@ -1234,8 +1236,18 @@ class Dikte:
             self.overlay.show_busy(message)
 
     def _on_finished(self, _raw, text, warning):
-        self._cue("failed" if warning else "done")
-        if warning:
+        kept = bool(warning) and worker.is_figure_warning(warning)
+        self._cue("failed" if warning and not kept else "done")
+        if kept:
+            # The cleanup answered and changed a figure, so what was heard
+            # went in instead: worth seeing, and no failure.
+            if self.runs.state != RECORDING:
+                self.overlay.show_warning(warning)
+            self.tray.showMessage(
+                t("Dikte: kept as it was heard"), warning,
+                QSystemTrayIcon.MessageIcon.Warning, 10000,
+            )
+        elif warning:
             # The text was still pasted, but cleanup did not run. Say so loudly:
             # a rejected key otherwise looks exactly like working dictation.
             if self.runs.state != RECORDING:

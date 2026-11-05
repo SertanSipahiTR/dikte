@@ -725,17 +725,67 @@ class WholeChannels(DikteTest):
         self.assertNotIn("Me:", text)
         self.assertIn("Other side 2: we should ship it on Friday", text)
 
-    def test_the_invite_s_head_count_is_the_most_voices_there_can_be(self):
-        _, _, voices = self.run_meeting(participants="Ali Veli\nAyşe\n\nZeynep")
-        self.assertEqual(voices.call_args.kwargs["num_speakers"], 3)
-        _, _, voices = self.run_meeting()
+    def test_the_invite_s_head_count_does_not_cap_the_voices(self):
+        """An invite to a team's list or a room is one name for many
+        people; a cap of three would fold six voices into three."""
+        _, _, voices = self.run_meeting(participants="Ali Veli\nFinans-Ekibi\nZeynep")
         self.assertFalse(voices.call_args.kwargs.get("num_speakers"))
 
-    def test_both_channels_are_told_the_glossary_and_the_names(self):
+    def test_an_empty_answer_for_a_side_with_speech_goes_in_pieces(self):
+        """Ten minutes said nothing is believable; a whole side said nothing,
+        when it was sent because it was heard to have speech, is a failed
+        answer. Without that check an empty side is taken at its word."""
+        text, _, _ = self.run_meeting(self.worker(skip_silent=True),
+                                      theirs=api.EmptyTranscript("no words"))
+        self.assertIn("Other side: parça onlar", text)
+
+    def test_an_answer_that_cannot_be_read_goes_in_pieces(self):
+        for failure in (ValueError("start: n/a"), KeyError("words"), TypeError("None")):
+            with self.subTest(failure=repr(failure)):
+                text, _, _ = self.run_meeting(theirs=failure)
+                self.assertIn("Other side: parça onlar", text)
+
+    def test_a_side_heard_only_in_part_goes_in_pieces(self):
+        """Words for the first minute of a ten-minute side: the rest was not
+        heard, and the pieces hear it."""
+        with mock.patch.object(ft, "wav_seconds", return_value=600.0):
+            text, _, _ = self.run_meeting(theirs=[(1.0, 60.0, "selam", "speaker_0")])
+        self.assertIn("Other side: parça onlar", text)
+        self.assertNotIn("selam", text)
+
+    def test_a_line_with_no_voice_among_numbered_ones_takes_the_nearest(self):
+        """A plain "Other side" between "Other side 1" and "Other side 2"
+        reads as a third person who was never there."""
+        self.assertEqual(meeting.far_voices([
+            (0.0, 1.0, "a", "speaker_0"), (1.0, 2.0, "b", None),
+            (5.0, 6.0, "c", "speaker_1"), (6.2, 6.5, "d", None)]),
+            ["theirs:1", "theirs:1", "theirs:2", "theirs:2"])
+        self.assertEqual(meeting.far_voices([
+            (0.0, 1.0, "a", None), (1.0, 2.0, "b", "speaker_1"),
+            (2.0, 3.0, "c", "speaker_0")]),
+            ["theirs:1", "theirs:1", "theirs:2"])
+
+    def test_my_echo_split_across_two_far_voices_cues_is_dropped(self):
+        """The far side is cut into cues of a few seconds, the microphone's
+        segment is not: the echo is one sentence against two cues."""
+        sentence = ("we have looked at the numbers for the third quarter and the "
+                    "margin on the new line is better than we planned for in may")
+        words = sentence.split()
+        half = len(words) // 2
+        theirs = [(0.05, 4.72, " ".join(words[:half]), "theirs"),
+                  (4.75, 7.61, " ".join(words[half:]), "theirs")]
+        self.assertTrue(meeting._is_echo((0.0, 7.56, sentence, "mine"), theirs))
+        self.assertFalse(meeting._is_echo((0.0, 7.56, "something else entirely said "
+                                           "by me while they were talking", "mine"),
+                                          theirs))
+
+    def test_both_channels_are_told_the_names_and_the_glossary(self):
+        """The names first: Scribe takes a hundred terms, and a long glossary
+        must not leave the people in the meeting out."""
         worker = self.worker(transcribe_prompt="Paraşüt")
         _, plain, voices = self.run_meeting(worker, participants="Ayşe")
         for call in (plain.call_args, voices.call_args):
-            self.assertEqual(call.kwargs["prompt"], "Paraşüt\nAyşe")
+            self.assertEqual(call.kwargs["prompt"], "Ayşe\nParaşüt")
             self.assertEqual(call.kwargs["language"], "tr")
 
     def test_the_wait_grows_with_the_channel(self):

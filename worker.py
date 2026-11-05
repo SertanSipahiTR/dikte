@@ -202,6 +202,18 @@ def paste_key(profile, conf):
     return shortcut or conf["paste_shortcut"]
 
 
+def figure_warning(moved):
+    """What a dictation whose cleanup changed a figure says: the cleanup ran,
+    and the text is the one heard, so this is no failed cleanup."""
+    return t("The cleanup changed a figure ({figures}), "
+             "so the text is kept as it was heard.",
+             figures=" · ".join(moved[:3]))
+
+
+def is_figure_warning(warning):
+    return warning.startswith(figure_warning(["\0"]).split("\0")[0])
+
+
 class Pipeline(QObject):
     stage = pyqtSignal(str)          # human-readable progress line
     finished = pyqtSignal(str, str, str)  # raw transcript, final text, warning
@@ -486,9 +498,7 @@ class Pipeline(QObject):
                     text, moved = cleanup.checked(text, conf, instruction,
                                                   heard=raw)
                     if moved:
-                        warning = t("The cleanup changed a figure ({figures}), "
-                                    "so the text is kept as it was heard.",
-                                    figures=" · ".join(moved[:3]))
+                        warning = figure_warning(moved)
                         print(f"dikte: the cleanup changed {len(moved)} "
                               "figure(s); kept the transcript", file=sys.stderr)
                 except api.ApiError as exc:

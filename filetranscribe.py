@@ -177,6 +177,14 @@ class FileTranscriber(QObject):
             else:
                 chunks = self._chunks(wav_path, workdir, target, timestamps, speakers)
                 count = len(chunks)
+            heard_whole = None
+            if (speakers and count == 1 and api.whole(target)
+                    and chunks[0][2] > DIARIZE_CHUNK_SECONDS):
+                heard_whole = self._whole(target, chunks[0], conf)
+                if heard_whole is None:
+                    chunks = self._chunks(wav_path, workdir, target, timestamps,
+                                          speakers, in_one=False)
+                    count = len(chunks)
             if count > 1:
                 self.progress.emit(t("Splitting into {count} chunks…", count=count))
 
@@ -194,10 +202,11 @@ class FileTranscriber(QObject):
                 length = length if index < count else float("inf")
                 try:
                     if speakers:
-                        heard = self._attempt(lambda: api.transcribe_speakers(
-                            target, chunk_path, language=conf["language"],
-                            prompt=conf["transcribe_prompt"], timeout=wait,
-                            aborter=self._abort), stage)
+                        heard = heard_whole if heard_whole is not None else \
+                            self._attempt(lambda: api.transcribe_speakers(
+                                target, chunk_path, language=conf["language"],
+                                prompt=conf["transcribe_prompt"], timeout=wait,
+                                aborter=self._abort), stage)
                         plain = untimed(heard)
                         heard = link_speakers(heard_before, [
                             (start + offset, end + offset, line, who)
@@ -265,12 +274,38 @@ class FileTranscriber(QObject):
             self.finished.emit(partial, cues)
         self.failed.emit(self.error)
 
-    def _chunks(self, wav_path, workdir, target, timestamps, speakers=False):
+    def _whole(self, target, chunk, conf):
+        """The voices of a file sent in one request, or None when it has to
+        go in pieces after all.
+
+        Tried once: a whole file is the longest wait there is, and is paid
+        for again each time it is sent, so a failure goes to the pieces
+        rather than round again. A refused key or an empty account stops the
+        file, which the pieces would only be told again one by one.
+        """
+        path, _, length = chunk
+        self._check()
+        self.progress.emit(t("Transcribing…"))
+        try:
+            return api.transcribe_speakers(
+                target, path, language=conf["language"],
+                prompt=conf["transcribe_prompt"], timeout=whole_timeout(length),
+                aborter=self._abort)
+        except (api.ApiError, ValueError, TypeError, KeyError) as exc:
+            if isinstance(exc, api.ApiError) and exc.status in (401, 402, 403):
+                raise
+            self.progress.emit(t("Transcribing in one piece did not work "
+                                 "({error}); trying again in pieces…", error=exc))
+            return None
+
+    def _chunks(self, wav_path, workdir, target, timestamps, speakers=False,
+                in_one=True):
         """[(the file to send, its offset, its length in seconds)], one entry
         where it can be.
 
         A server on this machine is handed the WAV as it is: nothing is being
-        uploaded, so the encoder would cost quality and buy nothing.
+        uploaded, so the encoder would cost quality and buy nothing. `in_one`
+        False is the pieces a file that failed in one request goes in.
         """
         if target.provider == "local":
             return [(piece, offset, wav_seconds(piece)) for piece, offset in
@@ -282,7 +317,9 @@ class FileTranscriber(QObject):
         # Speakers on a provider that takes the whole file: one request
         # numbers the voices once, where chunks each number them afresh and
         # link_speakers has to guess who is who across every cut.
-        if (speakers and api.whole(target)
+        # Not without an encoder: the WAV is five times the size, and the
+        # whole body is held in memory on its way up.
+        if (in_one and speakers and api.whole(target) and whole != wav_path
                 and os.path.getsize(whole) <= api.upload_limit(target.provider)):
             return [(whole, 0.0, duration)]
         seconds = chunk_seconds(whole, duration, target.provider)
