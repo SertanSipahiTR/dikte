@@ -454,6 +454,9 @@ TEAMS_MODES = ("off", "ask", "auto")
 # Where the recording overlay sits.
 OVERLAY_CORNERS = ("bottom-left", "bottom-right", "top-left", "top-right")
 
+# The most the ElevenLabs cap box holds: over 1,600 hours a month.
+MAX_CAP_MINUTES = 100_000
+
 DEFAULTS = {
     "ui_language": "auto",          # auto | tr | en
     "ui_theme": "system",           # UI_THEMES
@@ -781,13 +784,17 @@ class Config:
                 self.data[key] = DEFAULTS[key]
         # A cap typed into the file by hand: a number, or none at all.
         cap = self.data["elevenlabs_monthly_cap_minutes"]
-        if isinstance(cap, bool) or not isinstance(cap, (int, float)) \
-                or not math.isfinite(cap):
+        if isinstance(cap, bool):
+            cap = 0
+        elif not isinstance(cap, (int, float)):
             try:
-                cap = int(str(cap).strip())
+                cap = float(str(cap).strip())
             except ValueError:
                 cap = 0
-        self.data["elevenlabs_monthly_cap_minutes"] = max(0, cap)
+        # Whole minutes, as the box shows them, and no more than it holds: a
+        # number past it would keep the settings window from opening.
+        cap = int(cap) if math.isfinite(cap) else 0
+        self.data["elevenlabs_monthly_cap_minutes"] = min(max(0, cap), MAX_CAP_MINUTES)
         try:
             ggml.models_dir(self.data["models_dir"])
         except (ValueError, TypeError, OSError):

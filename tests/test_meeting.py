@@ -679,7 +679,7 @@ class TheMinutesAsAMail(DikteTest):
         a first line quoted or in italics is the minutes' own, and was lost
         (found in review)."""
         for first in ("> Ali: 'bu çeyrek kapanmaz'", "*Not: ses kısmen eksik.*",
-                      "* Bütçe **onaylandı**"):
+                      "* Bütçe **onaylandı**", "> **Önemli:** bütçe onaylandı"):
             for notice in ("", "Recording gaps\nSome audio is missing.\n"
                                "System audio: 00:30 - 00:35"):
                 with self.subTest(first=first, notice=bool(notice)):

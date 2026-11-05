@@ -313,6 +313,9 @@ class Keyterms(unittest.TestCase):
                          ["C#", "F#", "KDV", "ÖTV", "SGK", "Paraşüt", "Acme",
                           "-ler eki", "Ankara"])
 
+    def test_a_mark_left_after_the_term_goes(self):
+        self.assertEqual(api.keyterms("KDV -\nÖTV —\nSGK *"), ["KDV", "ÖTV", "SGK"])
+
     def test_no_more_than_a_hundred(self):
         """Past a hundred terms every request is billed for 20 s at least,
         which is most of a dictation's price again."""

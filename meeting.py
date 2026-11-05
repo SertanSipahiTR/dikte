@@ -810,8 +810,10 @@ def read_minutes(document):
     if (lines and lines[0].startswith("*") and lines[0].endswith("*")
             and not lines[0].startswith("**")):
         lines = past(lines, 1)
-    # A notice opens with its first line in bold; the rest of it is quoted.
-    if lines and lines[0].startswith("> **"):
+    # A notice opens with its first line in bold, the whole of it; the rest
+    # of it is quoted. A quote that only begins in bold is the minutes' own.
+    if lines and lines[0].startswith("> **") and lines[0].endswith("**") \
+            and lines[0].count("**") == 2:
         while lines and lines[0].startswith(">"):
             lines = lines[1:]
     while lines and lines[-1].strip() in ("", "---"):

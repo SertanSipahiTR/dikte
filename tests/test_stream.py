@@ -85,6 +85,12 @@ class FakeScribe:
 class Live(unittest.TestCase):
     def setUp(self):
         QApplication.instance() or QApplication([])
+        # Nothing a session counts is left to land in a later test's usage
+        # file: the count runs on a thread of its own. Patched first, so it
+        # is undone after the session below is cancelled.
+        count = mock.patch.object(stream.cfg, "add_usage")
+        count.start()
+        self.addCleanup(count.stop)
         self.scribe = FakeScribe()
         self.addCleanup(self.scribe.close)
         self.live = stream.LiveTranscriber()
@@ -367,6 +373,19 @@ class Live(unittest.TestCase):
         recording was then sent again the usual way."""
         self.assertEqual(self.counted(lambda: self.scribe.sockets[0].close()), 1.0)
         self.assertTrue(self.failures)
+
+    def test_a_count_that_cannot_start_still_ends_the_session(self):
+        self.scribe.on_message = lambda fake, socket, message: fake.say(
+            socket, {"message_type": "committed_transcript", "text": "x"})
+        self.start()
+        self.live.feed(bytes(32000))
+        self.assertTrue(spin(lambda: len(self.scribe.chunks) == 1))
+        with mock.patch.object(stream.threading, "Thread",
+                               side_effect=RuntimeError("can't start new thread")):
+            self.live.finish()
+            self.assertTrue(spin(lambda: self.done))
+        self.assertEqual(self.done, ["x"])
+        self.assertFalse(self.live.busy)
 
     def test_it_is_busy_from_the_start_to_the_answer(self):
         self.assertFalse(self.live.busy)

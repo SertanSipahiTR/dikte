@@ -330,5 +330,34 @@ class Odd(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
 
 
+class MinorsReview(unittest.TestCase):
+    """What the readings added for the minors must not let through."""
+
+    def test_a_written_pair_swapped_is_caught(self):
+        self.assertTrue(figures.changed("Borç oranı 2/3", "Borç oranı 3/2"))
+        self.assertTrue(figures.changed("Ödeme 5/11 tarihinde", "Ödeme 11/5 tarihinde"))
+        self.assertTrue(figures.changed("Invoice dated 3/4.", "Invoice dated 4/3."))
+
+    def test_a_said_pair_written_with_a_slash_still_passes(self):
+        self.assertEqual(figures.changed("yirmi dört yedi açık", "7/24 açık"), [])
+        self.assertEqual(figures.changed("dörtte bir", "1/4"), [])
+
+    def test_a_share_is_a_percent_not_a_bare_figure(self):
+        self.assertTrue(figures.changed("Faiz dörtte bir puan arttı", "Faiz 25 puan arttı"))
+        self.assertTrue(figures.changed("Saat dörtte iki kişi geldi, indirim on oldu.",
+                                        "Saat dörtte iki kişi geldi, indirim 50 oldu."))
+        self.assertEqual(figures.changed("dörtte bir", "%25"), [])
+        self.assertEqual(figures.changed("dörtte bir", "25%"), [])
+        self.assertEqual(figures.changed("dörtte bir", "yüzde 25"), [])
+        self.assertEqual(figures.changed("dörtte üç", "0,75"), [])
+
+    def test_two_short_groups_are_not_one_figure(self):
+        self.assertTrue(figures.changed("Toplantıya 20 25 kişi", "Toplantıya 2025 kişi"))
+        self.assertTrue(figures.changed("Sayfa 12 15 arası", "Sayfa 1215 arası"))
+        self.assertEqual(figures.changed("0532 123 45 67", "0532 123 4567"), [])
+        self.assertEqual(figures.changed("0532 123 4567", "0532 123 45 67"), [])
+        self.assertEqual(figures.changed("12 500 TL", "12.500 TL"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

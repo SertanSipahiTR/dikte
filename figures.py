@@ -54,6 +54,12 @@ EN_SCALES = {"thousand": 10 ** 3, "million": 10 ** 6, "billion": 10 ** 9,
 JOINERS = frozenset({"and", "-"})
 # What marks the number after it as a share: "yüzde on iki" is 12, said.
 MARKERS = frozenset({"yüzde", "binde"})
+
+# Readings that line up only with their own kind: a pair said in the other
+# order with one written with a slash ("yirmi dört yedi", 7/24), a share said
+# with a percent ("dörtte bir", %25). Read as plain figures they would back
+# two written ones swapped (2/3 for 3/2), or a bare 25.
+SWAPPED, PERCENT = "/", "%"
 CURRENCIES = frozenset({"lira", "tl", "₺", "dolar", "euro", "avro", "$", "€"})
 # A said number before one of these is a quantity, not a turn of phrase.
 QUANTITIES = CURRENCIES | {"kuruş", "gün", "hafta", "ay", "yıl", "sene",
@@ -474,9 +480,25 @@ def _quantity(word):
                for unit in QUANTITIES)
 
 
+def _digit_runs(units):
+    """The figures that are one of three or more groups of digits in a row,
+    the way a phone number is written ("0532 123 45 67")."""
+    grouped, run = set(), []
+    for unit in units + [None]:
+        if unit is not None and unit.written and unit.text.isdigit() \
+                and run and unit.first == run[-1].last + 1:
+            run.append(unit)
+            continue
+        if len(run) > 2:
+            grouped.update(map(id, run))
+        run = [unit] if unit is not None and unit.written and unit.text.isdigit() else []
+    return grouped
+
+
 def _joined(units, tokens):
     """The ways two figures in a row read as one, a said repeat dropped, and
     which said numbers are firm."""
+    grouped = _digit_runs(units)
     kept = []
     for unit in units:
         before = kept[-1] if kept else None
@@ -497,21 +519,30 @@ def _joined(units, tokens):
                         and before.phrase == unit.phrase and second >= 10)):
                 # "iki lira elli", "üç altmış": 2,50 and 3,60
                 before.readings.append(((first + second / 100,), 2))
-            if not between and not before.written and not unit.written and \
-                    _stem(tokens[before.last])[1] in ("de", "da", "te", "ta"):
-                before.readings.append(((second, first), 2))  # "üçte bir" is 1/3
-                if first and (second * 100) % first == 0:
-                    # "dörtte bir" is %25 and 0,25 too
-                    before.readings.append(((second * 100 / first,), 2))
-                    before.readings.append(((second / first,), 2))
+            if not between and not before.written and not unit.written:
+                # Said in the order a slash is not: "yirmi dört yedi" is 7/24
+                before.readings.append(((SWAPPED, first, second), 2))
+                if _stem(tokens[before.last])[1] in ("de", "da", "te", "ta"):
+                    before.readings.append(((second, first), 2))  # "üçte bir" is 1/3
+                    if first and (second * 100) % first == 0:
+                        # "dörtte bir" is %25 and 0,25 too
+                        before.readings.append(((PERCENT, second * 100 / first), 2))
+                        before.readings.append(((second / first,), 2))
             if between == ["/"] and before.written and unit.written:
-                before.readings.append(((second, first), 2))  # 7/24, said "yirmi dört yedi"
+                before.readings.append(((SWAPPED, second, first), 2))
             if not between and before.written and unit.written \
                     and before.text.isdigit() and unit.text.isdigit() \
-                    and len(before.text) > 1 and len(unit.text) > 1:
-                # "45 67" written as 4567, "12 500" as 12.500
+                    and len(before.text) > 1 and len(unit.text) > 1 \
+                    and (len(unit.text) == 3 or id(unit) in grouped):
+                # "12 500" written as 12.500, "0532 123 45 67" as 0532 123 4567;
+                # "20 25 kişi" is twenty to twenty-five, not 2025
                 before.readings.append(((Decimal(before.text + unit.text),), 2))
         kept.append(unit)
+    for unit in kept:
+        if unit.value is not None and (
+                (unit.first and tokens[unit.first - 1] in ("%", "yüzde"))
+                or (unit.last + 1 < len(tokens) and tokens[unit.last + 1] == "%")):
+            unit.readings.append(((PERCENT, unit.value), 1))
     for unit in kept:
         if not unit.written and not unit.firm and unit.last + 1 < len(tokens):
             unit.firm = (_quantity(tokens[unit.last + 1])

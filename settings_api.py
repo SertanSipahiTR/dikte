@@ -223,7 +223,7 @@ class ApiTab(Tab):
 
         # Beside the meetings on ElevenLabs, the only work it ever moves.
         self.elevenlabs_cap = QSpinBox()
-        self.elevenlabs_cap.setRange(0, 100000)
+        self.elevenlabs_cap.setRange(0, cfg.MAX_CAP_MINUTES)
         self.elevenlabs_cap.setSingleStep(60)
         self.elevenlabs_cap.setSuffix(t(" min a month"))
         self.elevenlabs_cap.setSpecialValueText(t("No cap"))
@@ -262,7 +262,7 @@ class ApiTab(Tab):
 
         self.transcribe_provider.currentIndexChanged.connect(self._provider_changed)
         self.meeting_provider.currentIndexChanged.connect(self._meeting_provider_changed)
-        self.elevenlabs_cap.valueChanged.connect(lambda _value: self._show_shared_rows())
+        self.elevenlabs_cap.valueChanged.connect(lambda _value: self._meeting_provider_changed())
         outer.addWidget(stt)
 
         orr = QGroupBox(t("Transcript cleanup"))

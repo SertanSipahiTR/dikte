@@ -16,6 +16,7 @@ way. What is lost is the head start, never the dictation.
 
 import base64
 import json
+import sys
 import threading
 from urllib.parse import urlencode
 
@@ -260,13 +261,6 @@ class LiveTranscriber(QObject):
         self.failed.emit(message)
 
     def _close(self):
-        if self._streamed:
-            # ElevenLabs bills the sound the socket carried, whether the
-            # session settled or failed and the recording went the usual
-            # way. Counted off this thread: the count waits on a file lock.
-            seconds, self._streamed = self._streamed / (RATE * 2), 0
-            threading.Thread(target=cfg.add_usage, args=("elevenlabs", seconds),
-                             daemon=True).start()
         self.busy = False
         self._finishing = False
         self._deadline.stop()
@@ -283,3 +277,16 @@ class LiveTranscriber(QObject):
                     pass
             socket.close()
             socket.deleteLater()
+        if self._streamed:
+            # ElevenLabs bills the sound the socket carried, whether the
+            # session settled or failed and the recording went the usual
+            # way. Counted off this thread: the count waits on a file lock.
+            # Last, and never in the way: the run waiting on this session
+            # matters more than its count.
+            seconds, self._streamed = self._streamed / (RATE * 2), 0
+            try:
+                threading.Thread(target=cfg.add_usage, args=("elevenlabs", seconds),
+                                 daemon=True).start()
+            except RuntimeError as exc:
+                print(f"Dikte: the live seconds were not counted: {exc}",
+                      file=sys.stderr)

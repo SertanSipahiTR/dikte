@@ -76,7 +76,9 @@ class Loading(DikteTest):
 
     def test_a_cap_typed_into_the_file_by_hand_is_a_number(self):
         cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        for stored, read in (("abc", 0), ("5", 5), (-3, 0), (True, 0), (None, 0), (90, 90)):
+        for stored, read in (("abc", 0), ("5", 5), (-3, 0), (True, 0), (None, 0), (90, 90),
+                             ("60.5", 60), (60.5, 60), (3e9, cfg.MAX_CAP_MINUTES),
+                             ("1e400", 0), (float("nan"), 0)):
             with self.subTest(stored=stored):
                 cfg.CONFIG_FILE.write_text(
                     json.dumps({"elevenlabs_monthly_cap_minutes": stored}), encoding="utf-8")
