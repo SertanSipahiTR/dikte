@@ -480,6 +480,25 @@ class Stitch(unittest.TestCase):
         self.assertEqual([cue[2] for cue in ft.stitch(collected, incoming, 210.0)],
                          ["okay", "please send the file now", "send the file today"])
 
+    def test_a_last_cue_ended_before_its_chunk_did_keeps_its_last_word(self):
+        """Found by a review: the chunk before ran to 240 s, and its last
+        cue ended at 238, so no cut halved "left"."""
+        self.assertEqual(ft.stitch([(225.0, 238.0, "we talked about it and then we left")],
+                                   [(215.0, 224.9, "earlier"),
+                                    (233.0, 241.0, "and then we came back")],
+                                   210.0, reach=240.0), [
+            (225.0, 233.0, "we talked about it and then we left"),
+            (233.0, 241.0, "and then we came back")])
+
+    def test_a_cut_cue_s_whole_words_after_the_opening_three_are_looked_at(self):
+        """Its last word is halved and left out; the one before it is whole,
+        and told otherwise."""
+        self.assertEqual(ft.stitch([(225.0, 240.0, "we talked about it and then we left ea")],
+                                   [(215.0, 224.9, "earlier"),
+                                    (233.0, 241.0, "and then we came back early")],
+                                   210.0, reach=240.0)[0],
+                         (225.0, 233.0, "we talked about it and then we left ea"))
+
     def test_a_retelling_found_only_past_the_places_tried_keeps_the_cue(self):
         """A cue that says the same three words every few is looked at only
         so far back: said twice is better than looked for at every one."""
@@ -763,6 +782,22 @@ class Chunks(DikteTest):
         self.assertEqual([(round(start, 1), text) for start, _, text in done[0]],
                          [(0.2, "word"), (1.2, "word"), (2.2, "word"), (3.2, "word"),
                           (6.2, "ghost")])
+
+    def test_each_chunk_is_stitched_knowing_where_the_one_before_ended(self):
+        """Only a last cue that reached that far can have had a word halved."""
+        wav = make_wav(self.path("long-local.wav"), silence(5))
+        worker = ft.FileTranscriber(self.config(transcribe_provider="local"))
+        with mock.patch.object(ft, "WAV_CHUNK_SECONDS", 2), \
+                mock.patch.object(ft, "OVERLAP_SECONDS", 1), \
+                mock.patch.object(ft, "_to_wav", return_value=wav), \
+                mock.patch.object(ft.shutil, "which", return_value="ffmpeg"), \
+                mock.patch.object(ft, "stitch", wraps=ft.stitch) as stitched, \
+                mock.patch.object(api, "transcribe_segments",
+                                  return_value=[(0.2, 0.4, "word")]):
+            worker._work(wav, True, False)
+        self.assertEqual([(call.args[2], call.kwargs.get("reach"))
+                          for call in stitched.call_args_list],
+                         [(0.0, None), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)])
 
     def test_the_last_chunk_keeps_a_cue_put_late_since_nothing_hears_it_again(self):
         wav = make_wav(self.path("short.wav"), silence(2))

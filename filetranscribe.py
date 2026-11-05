@@ -177,6 +177,7 @@ class FileTranscriber(QObject):
 
             heard_before = []
             voices = 0
+            reach = None
             for index, (chunk_path, offset, length) in enumerate(chunks, start=1):
                 self._check()
                 stage = (t("Transcribing chunk {index}/{count}…",
@@ -198,7 +199,8 @@ class FileTranscriber(QObject):
                         ], voices)
                         heard_before = heard
                         voices = max([voices] + [who + 1 for *_, who in heard])
-                        segments = stitch(segments, heard, offset, untimed=plain)
+                        segments = stitch(segments, heard, offset, untimed=plain,
+                                          reach=reach)
                     elif timestamps:
                         heard = self._attempt(lambda: api.transcribe_segments(
                             target, chunk_path, language=conf["language"],
@@ -207,7 +209,7 @@ class FileTranscriber(QObject):
                         segments = stitch(segments, [
                             (start + offset, end + offset, line)
                             for start, end, line in within(heard, length)
-                        ], offset, untimed=untimed(heard))
+                        ], offset, untimed=untimed(heard), reach=reach)
                     else:
                         pieces.append(self._attempt(lambda: api.transcribe(
                             target,
@@ -220,6 +222,7 @@ class FileTranscriber(QObject):
                 finally:
                     if target.provider == "local" and chunk_path != wav_path:
                         os.unlink(chunk_path)
+                reach = offset + length
 
             text, cues = _result(pieces, segments, timestamps, speakers)
 
@@ -784,15 +787,13 @@ def _untold(text, kept, rest, halved=True):
         if halved and len(tail) <= RETOLD_ANCHOR + RETOLD_AFTER:
             after = after[:-1]
         told_after = told[lead + RETOLD_ANCHOR:lead + RETOLD_ANCHOR + len(after)]
-        # A word or two can be all of a whole cue's end; a halved one's
-        # are too few to tell a word heard otherwise from another telling.
-        if (len(after) < (RETOLD_ANCHOR if halved else 1) or alike(after, told_after)) \
+        if (not after or alike(after, told_after)) \
                 and alike(tail, told[lead:lead + len(tail)]):
             return cut(at)
     return text
 
 
-def stitch(collected, incoming, offset, untimed=False):
+def stitch(collected, incoming, offset, untimed=False, reach=None):
     """Add a chunk's segments to the ones before it, minus what was heard twice.
 
     `incoming` is moved to the recording's time already, and `offset` is
@@ -821,7 +822,9 @@ def stitch(collected, incoming, offset, untimed=False):
     are taken off it, so they are said once.
 
     `untimed` is an answer of text alone (see untimed()): nothing to line
-    it up by, and dropping it lost the whole chunk.
+    it up by, and dropping it lost the whole chunk. `reach` is where the
+    chunk before ended: its last cue can have had a word halved by the cut
+    only if it ran on to there (None: take it that it did).
     """
     if not collected:
         return list(incoming)
@@ -865,7 +868,8 @@ def stitch(collected, incoming, offset, untimed=False):
         if not stays(start, end, cut):
             continue
         if end > seam:
-            untold = _untold(text, kept, rest, halved=cut)
+            halved = cut and (reach is None or end >= reach - SEAM_SLACK_SECONDS)
+            untold = _untold(text, kept, rest, halved=halved)
             # Told again, but by a second saying of it, where this chunk's
             # own telling of this cue is among the cues it dropped (one
             # begun with it): no fewer words stay than that telling has.

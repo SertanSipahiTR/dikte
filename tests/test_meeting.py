@@ -501,6 +501,24 @@ class StreamingMeetingChunks(DikteTest):
         # Only the last chunk of each side keeps it: nothing hears that part again.
         self.assertLessEqual(haunted.count("ghost"), 2)
 
+    def test_each_chunk_is_stitched_knowing_where_the_one_before_ended(self):
+        """Only a last cue that reached that far can have had a word halved."""
+        source = pathlib.Path(make_wav(self.path("meeting.wav"),
+                             stereo(speech(5), speech(5)), channels=2))
+        workdir = self.path("work")
+        workdir.mkdir()
+        worker = meeting.MeetingPipeline(self.config(
+            skip_silent=False, transcribe_provider="custom",
+            custom_base_url="https://stt.example/v1"))
+        with mock.patch.object(ft, "CUSTOM_CHUNK_SECONDS", 2), \
+                mock.patch.object(ft, "stitch", wraps=ft.stitch) as stitched, \
+                mock.patch.object(api, "transcribe_segments",
+                                  return_value=[(0.2, 0.4, "hello")]):
+            worker._transcribe(str(source), str(workdir))
+        side = [(call.args[2], call.kwargs.get("reach"))
+                for call in stitched.call_args_list][:4]
+        self.assertEqual(side, [(0.0, None), (1.0, 2.0), (2.0, 3.0), (3.0, 4.0)])
+
     def test_trimmed_times_go_back_knowing_the_quiet_each_piece_kept(self):
         source = pathlib.Path(make_wav(self.path("meeting.wav"),
                              stereo(speech(5), speech(5)), channels=2))
