@@ -1510,6 +1510,18 @@ class LocalModels(DikteTest):
         row.setValue(600)
         self.assertEqual(window.api.entered()["elevenlabs_monthly_cap_minutes"], 600)
 
+    def test_a_cap_shows_the_custom_server_it_sends_meetings_to(self):
+        """A cap acts only with a custom server set up, so its address is on
+        screen beside it, though neither side uses that server yet."""
+        window = self.window(self.config(transcribe_provider="openai"))
+        select_data(window.api.meeting_provider, "elevenlabs")
+        address = window.api.custom_base_url
+        self.assertFalse(window.api.stt_form.isRowVisible(address))
+        window.api.elevenlabs_cap.setValue(600)
+        self.assertTrue(window.api.stt_form.isRowVisible(address))
+        window.api.elevenlabs_cap.setValue(0)
+        self.assertFalse(window.api.stt_form.isRowVisible(address))
+
     def test_only_the_chosen_cleaner_is_on_screen(self):
         window = self.window(cfg.Config())
         self.assertTrue(window.api.cleanup_form.isRowVisible(window.api.cleanup_model_row))

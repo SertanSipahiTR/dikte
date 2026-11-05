@@ -124,6 +124,8 @@ TR = {
     "Dikte: kept as it was heard": "Dikte: duyulduğu gibi bırakıldı",
     "ElevenLabs this month: {used}": "ElevenLabs bu ay: {used}",
     "ElevenLabs this month: {used} of {cap}": "ElevenLabs bu ay: {used} / {cap}",
+    " (no custom server set up, so meetings stay on ElevenLabs)":
+        " (özel sunucu kurulu değil, toplantılar ElevenLabs'te kalıyor)",
     " min a month": " dk / ay",
     "No cap": "Sınır yok",
     "ElevenLabs cap": "ElevenLabs sınırı",

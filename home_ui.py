@@ -147,8 +147,13 @@ def credit_line(conf):
         return ""
     cap = conf["elevenlabs_monthly_cap_minutes"]
     if isinstance(cap, (int, float)) and cap > 0:
-        return t("ElevenLabs this month: {used} of {cap}",
+        line = t("ElevenLabs this month: {used} of {cap}",
                  used=meeting.length_label(seconds), cap=meeting.length_label(cap * 60))
+        if (seconds >= cap * 60 and conf.meeting_provider() == "elevenlabs"
+                and not conf.meeting_capped()):
+            # Past the cap, and still on ElevenLabs: not the cap failing.
+            line += t(" (no custom server set up, so meetings stay on ElevenLabs)")
+        return line
     return t("ElevenLabs this month: {used}", used=meeting.length_label(seconds))
 
 

@@ -779,6 +779,15 @@ class Config:
         for key in ("start_in_tray", "audio_cues", "file_speakers"):
             if not isinstance(self.data[key], bool):
                 self.data[key] = DEFAULTS[key]
+        # A cap typed into the file by hand: a number, or none at all.
+        cap = self.data["elevenlabs_monthly_cap_minutes"]
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) \
+                or not math.isfinite(cap):
+            try:
+                cap = int(str(cap).strip())
+            except ValueError:
+                cap = 0
+        self.data["elevenlabs_monthly_cap_minutes"] = max(0, cap)
         try:
             ggml.models_dir(self.data["models_dir"])
         except (ValueError, TypeError, OSError):
@@ -1583,9 +1592,13 @@ def _count_usage(seconds, now):
         # Not restricted on its own, as the history is: it is one number, in
         # a directory that is private already, and a restriction costs a
         # process on Windows before every paste.
-        tmp.write_text(json.dumps({"month": month,
-                                   "elevenlabs_seconds": round(total + seconds, 1)}),
-                       encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"month": month,
+                                 "elevenlabs_seconds": round(total + seconds, 1)}))
+            # On the disk before it replaces the last count: a power cut
+            # after the replace must not leave a file of zeros, read as none.
+            fh.flush()
+            os.fsync(fh.fileno())
         for attempt in range(10):
             try:
                 os.replace(tmp, USAGE_FILE)

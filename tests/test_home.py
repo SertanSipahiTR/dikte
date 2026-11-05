@@ -268,6 +268,21 @@ class TheHome(DikteTest):
         self.assertIn("ElevenLabs this month: 10 min of 10 h 0 min",
                       window.capture_models.text())
 
+    def test_a_cap_passed_with_nowhere_to_go_says_so(self):
+        """Past the cap with no custom server ready, meetings stay on
+        ElevenLabs; the line must not read as if the cap were acting."""
+        cfg.add_usage("elevenlabs", 7200)
+        app, window = self.home(self.config(
+            meeting_transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e",
+            elevenlabs_monthly_cap_minutes=60))
+        window.refresh()
+        self.assertIn("no custom server", window.capture_models.text())
+        app, window = self.home(self.config(
+            meeting_transcribe_provider="elevenlabs", elevenlabs_api_key="sk_e",
+            elevenlabs_monthly_cap_minutes=60, custom_base_url="https://stt.example/v1"))
+        window.refresh()
+        self.assertNotIn("no custom server", window.capture_models.text())
+
     def test_no_elevenlabs_no_line(self):
         app, window = self.home(self.config(
             transcribe_provider="groq", groq_api_key="a-key"))
