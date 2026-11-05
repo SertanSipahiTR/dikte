@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -303,8 +304,12 @@ class FileTranscriber(QObject):
         stage = t("Cleaning up…")
         for block in split_text(text, by_line):
             self._check()
-            out.append(self._attempt(
-                lambda: cleanup.run(block, conf, prompt, aborter=self._abort), stage))
+            cleaned, moved = self._attempt(
+                lambda: cleanup.checked(block, conf, prompt, aborter=self._abort), stage)
+            if moved:
+                print(f"dikte: the cleanup changed {len(moved)} figure(s); "
+                      "kept the block as heard", file=sys.stderr)
+            out.append(cleaned)
         return ("\n" if by_line else "\n\n").join(out)
 
 

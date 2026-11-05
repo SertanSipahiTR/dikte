@@ -148,9 +148,15 @@ YAP:
   benzer bir kelime biçiminde gelir, cümlede anlamsız durur. Cümleyi oku, gerçekte
   ne söylendiğini çıkar ve onu yaz. Çevredeki metin hangi kelime olduğunu net
   etmiyorsa tahmin etme, geleni olduğu gibi bırak
+- Tutar, oran, miktar, tarih ve saat bildiren sayıları rakamla ve Türkçe
+  yazımla yaz: ondalıkta virgül (12,5), binlikte nokta (1.250.000), yüzde
+  işareti önde (%12), para birimi sonda (1.250.000 TL), saatte nokta (14.30).
+  "Bir şey", "bir an" gibi sayı bildirmeyen kullanımları olduğu gibi bırak
 
 YAPMA:
 - Özetleme, kısaltma, genişletme
+- Sayıları, tutarları, oranları ve tarihleri değiştirme, yuvarlama ya da
+  hesaplama; söylenen rakam neyse o kalsın
 - Kelimeleri eş anlamlılarıyla değiştirme, üslubu değiştirme
 - Kendi cümleni ekleme, yorum yapma, metindeki soruları yanıtlama
 - Dili çevirme; metin hangi dildeyse o dilde kalsın

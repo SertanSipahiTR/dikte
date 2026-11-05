@@ -364,8 +364,12 @@ class MeetingPipeline(QObject):
             if len(blocks) > 1:
                 self._say(t("Cleaning up {index}/{count}…",
                             index=index, count=len(blocks)))
-            out.append(cleanup.run(block, conf, prompt, timeout=600,
-                                   aborter=self._abort))
+            cleaned, moved = cleanup.checked(block, conf, prompt, timeout=600,
+                                             aborter=self._abort)
+            if moved:
+                print(f"dikte: the cleanup changed {len(moved)} figure(s) in "
+                      f"block {index}; kept it as heard", file=sys.stderr)
+            out.append(cleaned)
         return "\n".join(out)
 
     def _write(self, doc_path, minutes, transcript, entry):

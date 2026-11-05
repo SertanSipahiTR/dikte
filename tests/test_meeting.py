@@ -9,6 +9,7 @@ after the transcription and must not pay for it twice.
 import array
 import contextlib
 import getpass
+import io
 import os
 import pathlib
 import subprocess
@@ -1164,6 +1165,21 @@ class Pipeline(DikteTest):
         transcribe.assert_not_called()
         self.assertEqual(minutes.call_args[0][0], stored)
         self.assertEqual(cfg.read_meetings()[0]["status"], "done")
+
+    def test_a_cleaned_block_that_changed_a_figure_stays_as_heard(self):
+        transcript = "[00:01] Ben: fiyat 3,60 TL\n[00:05] Karşı taraf: tamam"
+        with mock.patch.object(cleanup, "run",
+                               return_value="[00:01] Ben: Fiyat 3,75 TL.\n"
+                                            "[00:05] Karşı taraf: Tamam."), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(meeting.MeetingPipeline(self.conf)._cleanup(transcript),
+                             transcript)
+
+    def test_a_cleaned_block_that_kept_its_figures_is_used(self):
+        cleaned = "[00:01] Ben: Fiyat 3,60 TL.\n[00:05] Karşı taraf: Tamam."
+        with mock.patch.object(cleanup, "run", return_value=cleaned):
+            self.assertEqual(meeting.MeetingPipeline(self.conf)._cleanup(
+                "[00:01] Ben: fiyat 3,60 TL\n[00:05] Karşı taraf: tamam"), cleaned)
 
     def test_the_document_holds_the_cleaned_transcript_once_cleanup_ran(self):
         """A document holding cleaned text says the cleanup was paid for

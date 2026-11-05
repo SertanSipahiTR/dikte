@@ -22,6 +22,7 @@ import tempfile
 
 import api
 import assistant
+import figures
 import ggml
 import spawn
 from i18n import t
@@ -239,6 +240,18 @@ def run(text, conf, system_prompt, timeout=180, aborter=None):
     """
     return CLEANERS[provider(conf)].run(text, conf, system_prompt, timeout,
                                         aborter)
+
+
+def checked(text, conf, system_prompt, timeout=180, aborter=None):
+    """run(), and the transcript back as it came when the cleanup changed a
+    figure in it: (text, the figures it changed - see figures.changed).
+
+    For a cleanup of a transcript only. The minutes summarise, and leave
+    figures out by design.
+    """
+    cleaned = run(text, conf, system_prompt, timeout=timeout, aborter=aborter)
+    moved = figures.changed(text, cleaned)
+    return (text, moved) if moved else (cleaned, [])
 
 
 def _openrouter(text, conf, system_prompt, timeout, aborter=None):

@@ -134,6 +134,8 @@ TR = {
     "No speech detected": "Ses algılanmadı",
     "No speech detected ({level} dB)": "Ses algılanmadı ({level} dB)",
     "Discarded a stock phrase: “{text}”": "Kalıp cümle atıldı: “{text}”",
+    "The cleanup changed a figure ({figures}), so the text is kept as it was heard.":
+        "Temizlik bir rakamı değiştirdi ({figures}); metin duyulduğu gibi bırakıldı.",
     "Discard stock phrases models invent for near-silent audio":
         "Sessize yakın seste modelin uydurduğu kalıp cümleleri at",
     "Whisper answers silence with things like “Thanks for watching”.":

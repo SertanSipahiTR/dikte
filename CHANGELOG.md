@@ -7,6 +7,18 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- A cleanup that changes a figure is not used. When the cleaned text has an
+  amount, a rate or a date that the transcript does not, or loses one it
+  had, the dictation is pasted as it was heard and says which figure it
+  was; a meeting or file transcript keeps that block as it was heard. A
+  number said in words still may be written in digits ("on iki buçuk" as
+  12,5), and a time stamp at the start of a line is not counted.
+
+### Changed
+- The Turkish cleanup writes figures the Turkish way (12,5; 1.250.000 TL;
+  %12; 14.30) and is told never to change, round or work out a figure.
+
 ## [1.9.1] — 2026-11-05
 
 ### Fixed

@@ -604,6 +604,13 @@ class CleanupPrompt(DikteTest):
         self.write_config({"ui_language": "tr"})
         self.assertEqual(cfg.Config().cleanup_prompt(), cfg.CLEANUP_PROMPT_TR)
 
+    def test_the_turkish_one_writes_figures_the_turkish_way(self):
+        """A comma for the decimals, dots for the thousands, the percent sign
+        in front, the currency after - and no figure changed."""
+        for example in ("12,5", "1.250.000", "%12", "1.250.000 TL", "14.30"):
+            self.assertIn(example, cfg.CLEANUP_PROMPT_TR)
+        self.assertIn("yuvarlama", cfg.CLEANUP_PROMPT_TR)
+
     def test_a_prompt_of_your_own(self):
         conf = self.config(cleanup_prompt="  Only fix punctuation.  ")
         self.assertEqual(conf.cleanup_prompt(), "Only fix punctuation.")

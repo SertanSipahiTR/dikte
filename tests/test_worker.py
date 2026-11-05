@@ -692,6 +692,22 @@ print(worker.Pipeline(None)._keep(str(source)), flush=True)
         self.assertTrue(run["done"][0][2])
         self.assertEqual(cfg.read_history()[0]["cleanup_error"], "bad key")
 
+    def test_a_cleanup_that_changed_a_figure_pastes_what_was_heard(self):
+        """A changed amount reads well and is wrong, and nothing else would
+        notice it in a finance email."""
+        run = self.run_chain(transcript="fiyat 3,60 TL olacak",
+                             cleaned="Fiyat 3,75 TL olacak.")
+        _raw, text, warning = run["done"][0]
+        self.assertEqual(text, "fiyat 3,60 TL olacak")
+        self.assertIn("3,75", warning)
+        run["copy"].assert_called_once_with("fiyat 3,60 TL olacak")
+        self.assertIn("3,75", cfg.read_history()[0]["cleanup_error"])
+
+    def test_a_cleanup_that_wrote_said_figures_in_digits_is_kept(self):
+        run = self.run_chain(transcript="yüzde on iki buçuk", cleaned="%12,5")
+        _raw, text, warning = run["done"][0]
+        self.assertEqual((text, warning), ("%12,5", ""))
+
     def test_a_failed_transcription_ends_the_run(self):
         pipeline = worker.Pipeline(self.conf)
         failures = []

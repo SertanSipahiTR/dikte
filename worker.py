@@ -483,7 +483,13 @@ class Pipeline(QObject):
                 if rules:
                     instruction += "\n\n" + rules
                 try:
-                    text = cleanup.run(text, conf, instruction)
+                    text, moved = cleanup.checked(text, conf, instruction)
+                    if moved:
+                        warning = t("The cleanup changed a figure ({figures}), "
+                                    "so the text is kept as it was heard.",
+                                    figures=", ".join(moved[:3]))
+                        print(f"dikte: the cleanup changed {len(moved)} "
+                              "figure(s); kept the transcript", file=sys.stderr)
                 except api.ApiError as exc:
                     # Keep the transcript - the local pass has already been
                     # applied to it - but never let the failure pass unseen:
