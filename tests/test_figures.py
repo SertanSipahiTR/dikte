@@ -193,6 +193,66 @@ class Misses(unittest.TestCase):
         self.assertEqual(figures.changed("0532 123 45 67", "532 123 45 67"), ["532", "0532"])
 
 
+class Rereview(unittest.TestCase):
+    """The holes the second look at the guard found."""
+
+    def test_a_figure_copied_over_another_is_caught(self):
+        """A dropped repeat is excused; a copy put in place of another is not."""
+        self.assertEqual(figures.changed(
+            "Birinci kalem 100 lira, ikinci kalem 100 lira, kargo 250 lira",
+            "Birinci kalem 100 TL, ikinci kalem 250 TL, kargo 250 TL."), ["250"])
+        self.assertEqual(figures.changed("fiyat 3,60, indirimli 3,75, toplam 3,60",
+                                         "Fiyat 3,75, indirimli 3,75, toplam 3,60."),
+                         ["3,75"])
+        self.assertEqual(figures.changed("Fatura 100 lira, kargo 250 lira",
+                                         "Fatura 100 TL, KDV 100 TL, kargo 250 TL."),
+                         ["100"])
+        self.assertEqual(figures.changed("10 koli gelsin, 20 koli değil 10 koli",
+                                         "10 koli gelsin; 20 koli değil, 20 koli."),
+                         ["20"])
+
+    def test_a_list_is_not_a_stutter(self):
+        self.assertEqual(figures.changed("koli adetleri 10, 10, 20",
+                                         "Koli adetleri: 10, 20, 20."), ["20"])
+
+    def test_a_stamp_without_a_speaker(self):
+        self.assertEqual(figures.changed("[00:05] gündemde 3 madde var",
+                                         "[00:05] Gündemde 3 madde var:"), [])
+        self.assertEqual(figures.changed("[00:05] toplam 250 koli: yarın gelir",
+                                         "[00:05] Toplam 2.500 koli: yarın gelir."),
+                         ["2.500", "250"])
+
+    def test_a_speaker_label_is_not_a_figure(self):
+        self.assertEqual(figures.changed("[00:05] Konuşmacı 2: tamam", "Tamam."), [])
+        self.assertEqual(figures.changed("[01:02:03] Ayşe-Nur Yılmaz 2: tamam", "Tamam."), [])
+
+    def test_a_list_said_with_spoken_commas(self):
+        self.assertEqual(figures.changed("vade on virgül yirmi virgül otuz gün",
+                                         "Vade 10, 20, 30 gün."), [])
+        self.assertEqual(figures.changed("bir virgül iki virgül üç", "1, 2, 3"), [])
+        self.assertEqual(figures.changed("beş virgül on virgül on beş koli",
+                                         "5, 10, 15 koli"), [])
+
+    def test_digits_and_a_spoken_half(self):
+        self.assertEqual(figures.changed("2 buçuk ton", "2,5 ton"), [])
+        self.assertEqual(figures.changed("3 buçuk milyon lira", "3,5 milyon TL"), [])
+        self.assertEqual(figures.changed("saat 2 buçukta", "Saat 2.30'da."), [])
+        self.assertEqual(figures.changed("1,5 kilo", "1 buçuk kilo"), [])
+
+    def test_a_range_said_in_words(self):
+        self.assertEqual(figures.changed("iki yüz üç yüz lira arası", "200-300 TL arası"), [])
+        self.assertEqual(figures.changed("bin iki bin koli", "1.000-2.000 koli"), [])
+        self.assertEqual(figures.changed("on bin yirmi bin", "10.000-20.000"), [])
+        self.assertEqual(figures.changed("dört beş yüz lira", "400-500 TL"), [])
+        self.assertEqual(figures.changed(" ".join(["dokuz yüz"] * 15) + " koli",
+                                         " ".join(["900"] * 15) + " koli"), [])
+
+    def test_an_hour_written_with_its_minutes(self):
+        self.assertEqual(figures.changed("saat 9'da", "Saat 09:00'da."), [])
+        self.assertEqual(figures.changed("saat on dörtte", "Saat 14:00'te."), [])
+        self.assertEqual(figures.changed("meet at 9", "Meet at 9:00."), [])
+
+
 class Odd(unittest.TestCase):
     def test_digits_the_tokenizer_does_not_read(self):
         self.assertEqual(figures.changed("on üzeri iki", "10²"), [])

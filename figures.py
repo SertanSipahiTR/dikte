@@ -61,8 +61,12 @@ TOKEN = re.compile(r"\d+(?:[.,:]\d+)*|[^\W\d_]+|\S")
 DIGITS = re.compile(r"\d+(?:[.,:]\d+)*")
 # A line's time stamp in a meeting or file transcript, and the speaker's
 # label after it: where the line goes and whose voice it is ("Karşı taraf
-# 2"), not a figure anybody said.
-STAMP = re.compile(r"\[\d{1,2}(?::\d{2}){1,2}\](?:[ \t]*[^:\n\[\]]{1,60}?:(?!\d))?")
+# 2"), not a figure anybody said. A label is a few words and the voice's
+# number; a file transcript has stamps and no labels, and a line of it that
+# says "toplam 250 koli:" keeps its figure.
+_NAME = r"[^\W\d_](?:[^\W\d_]|[.'’()-])*"
+STAMP = re.compile(r"\[\d{1,2}(?::\d{2}){1,2}\]"
+                   rf"(?:[ \t]*{_NAME}(?:[ \t]+{_NAME}){{0,4}}(?:[ \t]+\d{{1,2}})?:(?!\d))?")
 SEPARATOR = re.compile(r"[.,:]")
 
 # How many figures in a row may stand for one figure on the other side:
@@ -153,18 +157,19 @@ def _numbers(words):
     (value, its first word, its last word).
 
     A smaller part followed by one as large or larger starts a new number:
-    "on dört otuz" is 14 and 30, the way a time is said.
+    "on dört otuz" is 14 and 30, the way a time is said, and "iki yüz üç
+    yüz" and "bin iki bin" are a range, 200 and 300, 1000 and 2000.
     """
     out = []
     total = group = Decimal(0)
-    last = start = scale = None
+    last = start = scale = begun = None
 
     def flush(end):
-        nonlocal total, group, last, start, scale
+        nonlocal total, group, last, start, scale, begun
         if start is not None:
             out.append((total + group, start, end))
         total = group = Decimal(0)
-        last = start = scale = None
+        last = start = scale = begun = None
 
     for at, (kind, value, *_) in enumerate(words):
         if kind == "unit":
@@ -178,11 +183,21 @@ def _numbers(words):
         elif kind == "hundred":
             if last in ("tens", "hundred", "half"):
                 flush(at - 1)
+            elif last == "unit" and group >= 100:
+                unit = words[at - 1][1]
+                out.append((total + group - unit, start, at - 2))
+                total, group, start, scale, begun = Decimal(0), unit, at - 1, None, at - 1
             group = (group or 1) * 100
         elif kind == "scale":
+            if scale is not None and value >= scale:
+                if begun is None:
+                    flush(at - 1)
+                else:
+                    out.append((total, start, begun - 1))
+                    total, start = Decimal(0), begun
             total += (group or 1) * value
             group = Decimal(0)
-            scale = value
+            scale, begun = value, None
         elif kind == "half":
             if start is None:
                 continue
@@ -192,6 +207,8 @@ def _numbers(words):
                 group += HALF
         if start is None:
             start = at
+        if begun is None and kind in ("unit", "tens", "hundred"):
+            begun = at  # where the part a scale word will take starts
         last = kind
     flush(len(words) - 1)
     return out
@@ -205,10 +222,14 @@ def _spoken(phrase):
     if "point" not in kinds:
         return _numbers(phrase)
     at = kinds.index("point")
+    if "point" in kinds[at + 1:]:
+        # "on virgül yirmi virgül otuz": a list said with its commas.
+        second = at + 1 + kinds[at + 1:].index("point")
+        return _spoken(phrase[:second]) + [
+            (value, first + second + 1, last + second + 1)
+            for value, first, last in _spoken(phrase[second + 1:])]
     whole = _numbers(phrase[:at])
     fraction = phrase[at + 1:]
-    if "point" in kinds[at + 1:]:
-        fraction = fraction[:kinds[at + 1:].index("point")]
     scaled = next((index for index, word in enumerate(fraction)
                    if word[0] == "scale"), None)
     if scaled is not None:
@@ -217,7 +238,8 @@ def _spoken(phrase):
         return whole
     if all(kind == "unit" and value == int(value) for kind, value, *_ in fraction):
         # "sıfır virgül iki beş" is 0,25: the digits one by one.
-        digits, end, rest = "".join(str(int(word[1])) for word in fraction),             at + len(fraction), []
+        digits, end, rest = ("".join(str(int(word[1])) for word in fraction),
+                             at + len(fraction), [])
     else:
         zeros = 0
         while zeros < len(fraction) and fraction[zeros][:2] == ("unit", 0):
@@ -255,6 +277,8 @@ def _written(token):
         if len(groups) == 2:  # 3.75, or 14.30 for a time
             return [(Decimal(f"{groups[0]}.{groups[1]}"),),
                     (Decimal(groups[0]), Decimal(groups[1]))]
+    if marks == [":"] and groups[1] == "00":  # 09:00 is nine o'clock
+        return [(Decimal(groups[0]), Decimal(0)), (Decimal(groups[0]),)]
     if marks[-1] == "," and set(marks[:-1]) <= {"."} and thousands:
         return [(Decimal(f"{''.join(groups[:-1])}.{groups[-1]}"),)]  # 1.250,50
     if set(marks) == {","} and len(groups[-1]) == 3 and thousands:
@@ -295,6 +319,20 @@ def _digits(tokens, at, units):
     """The figure in digits at `at`, with the scale words after it ("12
     milyon 500 bin" is one figure); where the next token starts."""
     ways = _written(tokens[at])
+    half = _word(tokens[at + 1]) if at + 1 < len(tokens) and tokens[at + 1][0].isalpha() \
+        else None
+    if half and half[0] == "half" and tokens[at].isdigit():
+        # "2 buçuk ton" is 2,5, "3 buçuk milyon" 3.500.000, "2 buçukta" 2.30
+        value, end = Decimal(tokens[at]) + HALF, at + 1
+        scale = None if half[2] else _scale(tokens, at + 2)
+        if scale:
+            value, end = value * scale, at + 2
+        readings = [((value,), 1)]
+        if not scale and value < 24:
+            readings.append(((value - HALF, Decimal(30)), 1))
+        units.append(Unit(" ".join(tokens[at:end + 1]), readings, True, at, end,
+                          scale=scale))
+        return end + 1
     scale = _scale(tokens, at + 1)
     single = [way[0] for way in ways if len(way) == 1]
     if scale is None or not single:
@@ -324,11 +362,18 @@ def _units(text):
         if not phrase:
             return
         phrases += 1
-        for number, (value, first, last) in enumerate(_spoken(phrase)):
+        numbers = _spoken(phrase)
+        for number, (value, first, last) in enumerate(numbers):
             start, end = phrase[first][2], phrase[last][2]
             readings = [((value,), 1)]
             if value % 1 == HALF and value < 24:
                 readings.append(((Decimal(int(value)), Decimal(30)), 1))  # 14.30
+            after = numbers[number + 1] if number + 1 < len(numbers) else None
+            if after and after[1] == last + 1 and value < 100 and value % 1 == 0 \
+                    and phrase[after[2]][0] in ("hundred", "scale") \
+                    and after[0] > value * phrase[after[2]][1]:
+                # "dört beş yüz" is four or five hundred
+                readings.append(((value * phrase[after[2]][1],), 1))
             unit = Unit(" ".join(tokens[start:end + 1]), readings, False,
                         start, end, phrase=phrases)
             unit.firm = last > first or (number == 0 and start == marked + 1)
@@ -381,8 +426,7 @@ def _joined(units, tokens):
     for unit in units:
         before = kept[-1] if kept else None
         between = tokens[before.last + 1:unit.first] if before else []
-        if before and before.text == unit.text and not any(
-                token[0].isalnum() for token in between):
+        if before and before.text == unit.text and not between:
             continue  # "3,60 3,60", "on iki on iki": said twice, meant once
         if before and before.value is not None and unit.value is not None:
             first, second = before.value, unit.value
@@ -398,7 +442,8 @@ def _joined(units, tokens):
                         and before.phrase == unit.phrase and second >= 10)):
                 # "iki lira elli", "üç altmış": 2,50 and 3,60
                 before.readings.append(((first + second / 100,), 2))
-            if not between and not before.written and not unit.written and                     _stem(tokens[before.last])[1] in ("de", "da", "te", "ta"):
+            if not between and not before.written and not unit.written and \
+                    _stem(tokens[before.last])[1] in ("de", "da", "te", "ta"):
                 before.readings.append(((second, first), 2))  # "üçte bir" is 1/3
         kept.append(unit)
     for unit in kept:
@@ -434,7 +479,7 @@ def _paths(units, wanted):
     return out
 
 
-def _unbacked(side, checked, other):
+def _unbacked(side, checked, other, excuse):
     """The figures of `side` that are `checked` and line up with nothing in
     `other`.
 
@@ -442,9 +487,11 @@ def _unbacked(side, checked, other):
     compared, with as many checked figures matched as can be: a stretch of
     one row matches a stretch of the other when they read as the same
     numbers. A figure is matched once, so two that swapped places are left
-    over. One left over that reads the same as a figure of `other` that did
-    line up is a repeat the cleanup dropped, the way it drops a false start
-    ("Ama 13 Tem-- bu Temmuz olmuyor"): every figure said is still there.
+    over. With `excuse`, one left over that reads the same as a figure of
+    `other` that did line up is a repeat the cleanup dropped, the way it
+    drops a false start ("Ama 13 Tem-- bu Temmuz olmuyor"): every figure said
+    is still there. Only what was lost is excused so: a figure the cleanup
+    added is a copy put where another figure was, or one nobody said.
     """
     if not side:
         return []
@@ -511,7 +558,7 @@ def _unbacked(side, checked, other):
             else:
                 raise AssertionError("figures: the rows no longer line up")
     kept = {numbers for index in theirs_matched
-            for numbers, _ in other[index].readings}
+            for numbers, _ in other[index].readings} if excuse else set()
     return [unit for index, unit in enumerate(side)
             if checked[index] and index not in matched
             and not any(numbers in kept for numbers, _ in unit.readings)]
@@ -521,6 +568,7 @@ def changed(raw, clean):
     """The figures `clean` has that `raw` does not, then the ones it lost,
     as they are written."""
     heard, cleaned = _units(raw), _units(clean)
-    added = _unbacked(cleaned, [unit.written for unit in cleaned], heard)
-    lost = _unbacked(heard, [unit.written or unit.firm for unit in heard], cleaned)
+    added = _unbacked(cleaned, [unit.written for unit in cleaned], heard, False)
+    lost = _unbacked(heard, [unit.written or unit.firm for unit in heard], cleaned,
+                     True)
     return [unit.text for unit in added + lost]
