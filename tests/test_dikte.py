@@ -1466,6 +1466,15 @@ class ARecordingFromStartToEnd(DikteTest):
         self.assertNotIn("failed", title)
         self.assertEqual(title, "Dikte: kept as it was heard")
 
+    def test_a_retry_that_kept_a_figure_is_not_called_failed(self):
+        app = self.instance()
+        warning = dikte.worker.figure_warning(["3,75", "3,60"])
+        with mock.patch.object(app, "_cue") as cue:
+            app._on_retry_finished("fiyat 3,60", "fiyat 3,60", warning)
+        cue.assert_called_once_with("done")
+        self.assertEqual(app.tray.showMessage.call_args.args[:2],
+                         ("Dikte: kept as it was heard", warning))
+
     def test_a_cancel_dismisses_the_indicator_of_the_run_it_threw_away(self):
         app = self.instance()
         replies = []
@@ -2546,7 +2555,9 @@ class EchoSuppression(DikteTest):
                           ("meeting", "meeting")):
             with self.subTest(cmd=cmd):
                 app = self.pressed(name)
-                with mock.patch.object(app.meeting, "toggle_meeting") as toggled,                         mock.patch.object(app, "cancel") as cancelled,                         mock.patch.object(app, "toggle_pause") as paused:
+                with mock.patch.object(app.meeting, "toggle_meeting") as toggled, \
+                        mock.patch.object(app, "cancel") as cancelled, \
+                        mock.patch.object(app, "toggle_pause") as paused:
                     app.handle({"cmd": cmd}, lambda payload: None)
                 toggled.assert_not_called()
                 cancelled.assert_not_called()

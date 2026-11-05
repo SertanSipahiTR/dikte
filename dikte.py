@@ -1457,11 +1457,12 @@ class Dikte:
 
     def _on_retry_finished(self, raw, text, warning):
         self._refresh_history()
-        self._cue("failed" if warning else "done")
+        kept = bool(warning) and worker.is_figure_warning(warning)
+        self._cue("failed" if warning and not kept else "done")
         if not self.runs.recording:
             self.overlay.show_done(t("Copied: {preview}", preview=_preview(text)))
-        self.tray.showMessage("Dikte", warning or t("Copied: {preview}",
-                                                  preview=_preview(text)),
+        self.tray.showMessage(t("Dikte: kept as it was heard") if kept else "Dikte",
+                              warning or t("Copied: {preview}", preview=_preview(text)),
                               QSystemTrayIcon.MessageIcon.Warning if warning
                               else QSystemTrayIcon.MessageIcon.Information, 5000)
 
