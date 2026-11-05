@@ -442,6 +442,32 @@ class Stitch(unittest.TestCase):
         self.assertEqual(ft.stitch(collected, incoming, 180.0)[0],
                          (100.0, 225.0, turn, 0))
 
+    def test_a_phrase_said_again_at_the_cut_keeps_its_first_saying(self):
+        """The same at the end of a cue, as one says a thing twice to set it
+        right: few words follow there, and they were not looked at."""
+        turn = "so the plan is I think that I think thad we go"
+        self.assertEqual(ft.stitch([(100.0, 240.0, turn, 0)],
+                                   [(230.0, 260.0, "I think that we go now and then on", 0)],
+                                   180.0)[0],
+                         (100.0, 230.0, turn, 0))
+
+    def test_a_new_chunk_begun_inside_a_phrase_said_twice_finds_the_second(self):
+        """Its opening words, with the cue's halved last word let off, are
+        the cue's end word for word; the three after them were the first
+        saying, and its first word was lost."""
+        self.assertEqual(ft.stitch([(100.0, 240.0, "so please send the file se", 0)],
+                                   [(230.0, 260.0, "the file send the file today", 0)],
+                                   180.0)[0],
+                         (100.0, 230.0, "so please send", 0))
+
+    def test_a_retelling_found_only_past_the_places_tried_keeps_the_cue(self):
+        """A cue that says the same three words every few is looked at only
+        so far back: said twice is better than looked for at every one."""
+        told = [word for group in range(9)
+                for word in ["a", "b", "c", *(f"w{group}{index}" for index in range(6))]]
+        old = " ".join(["p", "q", "r", *told[:-2], "misheard", "halv"])
+        self.assertEqual(ft._untold(old, [(0.0, 1.0, " ".join(told + ["more"]))], []), old)
+
     def test_a_looping_cue_is_stitched_in_good_time(self):
         """A cue that loops three words before going on, told again by a
         chunk that loops them the whole way, took 35 s a seam at 2400 words."""

@@ -742,9 +742,9 @@ def _untold(text, kept, rest):
     of the new telling's opening words begin - if what follows from there
     reads like the new telling, rather than like three words that happen
     to be said twice. The RETOLD_AFTER words right after them have to as
-    well: one of the three heard otherwise at the cut left only an earlier
-    saying of them, and the rest, mostly the retold part, read alike enough
-    to lose all said between. A cue that loops a few words has a place for
+    well, the last one left out at the cue's end: one of the three heard
+    otherwise at the cut left only an earlier saying of them, and the rest,
+    mostly the retold part, read alike enough to lose all said between. A cue that loops a few words has a place for
     every loop, and RETOLD_TRIES of them are as far as it is worth looking.
     """
     words = text.split()
@@ -759,7 +759,10 @@ def _untold(text, kept, rest):
         return " ".join(words[:spoken[at][0]])
 
     for count in range(min(len(plains), len(told)), RETOLD_WORDS - 1, -1):
-        if plains[-count:] == told[:count]:
+        # Word for word, or but for this cue's last word, which the cut
+        # may have halved.
+        if plains[-count:] == told[:count] or (
+                count > RETOLD_WORDS and plains[-count:-1] == told[:count - 1]):
             return cut(len(plains) - count)
     # Latest first by where the new telling would begin in this cue; for
     # one beginning, the earliest of its words found, so as little as can
@@ -775,9 +778,11 @@ def _untold(text, kept, rest):
 
     for at, lead in found[:RETOLD_TRIES]:
         tail = plains[at:]
-        after = slice(RETOLD_ANCHOR, RETOLD_ANCHOR + RETOLD_AFTER)
-        if (len(tail) <= RETOLD_ANCHOR + RETOLD_AFTER
-                or alike(tail[after], told[lead:][after])) \
+        after = tail[RETOLD_ANCHOR:RETOLD_ANCHOR + RETOLD_AFTER]
+        if len(tail) <= RETOLD_ANCHOR + RETOLD_AFTER:
+            after = after[:-1]       # the cue's last word, which the cut may halve
+        told_after = told[lead + RETOLD_ANCHOR:lead + RETOLD_ANCHOR + len(after)]
+        if (len(after) < RETOLD_ANCHOR or alike(after, told_after)) \
                 and alike(tail, told[lead:lead + len(tail)]):
             return cut(at)
     return text
