@@ -381,8 +381,16 @@ def _opened(req, timeout, aborter):
         yield resp
 
 
-def explain(exc, service):
+def explain(exc, service, provider=""):
     """Turn an HTTP status into something the user can act on."""
+    if exc.status == 401 and provider == "custom" and access.headers():
+        # Behind Cloudflare Access a 401 is Access's own, given before the
+        # server is reached: the token is wrong or its year has run out. The
+        # server's verdict on its key is a 403.
+        return ApiError(t("{service} turned the Cloudflare Access token away "
+                          "(HTTP 401): it has expired or is wrong. Open Settings "
+                          "and check it.", service=service),
+                        exc.status, retryable=exc.retryable)
     if exc.status in (401, 403):
         return ApiError(t("{service} rejected the API key (HTTP {code}). Open "
                           "Settings and check it.", service=service, code=exc.status),
@@ -751,7 +759,7 @@ def _hosted_transcribe(target, audio_path, language, prompt, response_format,
                                      response_format, granularity, timeout,
                                      aborter, hint, extra)
     except ApiError as exc:
-        raise explain(exc, target.service) from None
+        raise explain(exc, target.service, target.provider) from None
 
 
 def custom_base(base_url, service):
@@ -1650,7 +1658,7 @@ def custom_models(api_key, base_url, service):
     except ApiError as exc:
         if exc.status == 404:
             return []
-        raise explain(exc, service) from None
+        raise explain(exc, service, "custom") from None
     models = [m for m in _model_catalog(data) if m.get("id")]
     if any("task" in m for m in models):
         models = [m for m in models

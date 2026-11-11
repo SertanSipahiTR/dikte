@@ -2366,6 +2366,53 @@ class CustomServer(DikteTest):
         self.assertIn("rejected the API key", str(caught.exception))
         self.assertIn("Custom server", str(caught.exception))
 
+    def test_a_401_behind_access_says_check_the_access_token(self):
+        """Measured on the user's server: Access answers a token that is wrong
+        or expired with a 401 before the server is reached, and the server
+        answers a wrong key with a 403. Sent to the key, a user whose
+        year-long token ran out would check the one thing that is fine."""
+        import access
+        access.save("abc.access", "s3cret")
+        self.addCleanup(access.save, "", "")
+        def turned_away():
+            return http_error(401, "<!doctype html><title>Cloudflare Access</title>")
+        with fake_urlopen(turned_away()):
+            with self.assertRaises(api.ApiError) as transcribing:
+                api.transcribe(CUSTOM, self.wav)
+        with fake_urlopen(turned_away()):
+            with self.assertRaises(api.ApiError) as checking:
+                api.key_status("custom", "k", "https://stt.example/v1", "Custom server")
+        for caught in (transcribing, checking):
+            self.assertIn("Access token", str(caught.exception))
+            self.assertNotIn("API key", str(caught.exception))
+            # The status stays, so a meeting still stops rather than trying
+            # again in pieces that would be turned away the same way.
+            self.assertEqual(caught.exception.status, 401)
+
+    def test_a_403_behind_access_is_still_the_key(self):
+        import access
+        access.save("abc.access", "s3cret")
+        self.addCleanup(access.save, "", "")
+        with fake_urlopen(http_error(403, '{"detail":"Forbidden"}')):
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(CUSTOM, self.wav)
+        self.assertIn("rejected the API key", str(caught.exception))
+
+    def test_a_401_with_no_access_token_is_the_key(self):
+        """A server not behind Access says 401 for a wrong key, as OpenAI's
+        shape does."""
+        with fake_urlopen(http_error(401, '{"error": {"message": "bad key"}}')):
+            with self.assertRaises(api.ApiError) as caught:
+                api.transcribe(CUSTOM, self.wav)
+        self.assertIn("rejected the API key", str(caught.exception))
+
+    def test_a_401_from_another_provider_is_the_key_whatever_is_stored(self):
+        import access
+        access.save("abc.access", "s3cret")
+        self.addCleanup(access.save, "", "")
+        explained = api.explain(api.ApiError("HTTP", 401), "OpenAI", "openai")
+        self.assertIn("rejected the API key", str(explained))
+
 
 class Retryable(unittest.TestCase):
     """Which failures a second try can fix, and which will fail the same way."""

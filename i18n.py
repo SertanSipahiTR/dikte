@@ -157,6 +157,10 @@ TR = {
         "Outlook taslağı açtı ama tutanağı içine koyamadı: {error}",
     "{service} rejected the API key (HTTP {code}). Open Settings and check it.":
         "{service} API anahtarını reddetti (HTTP {code}). Ayarlar'ı açıp kontrol et.",
+    "{service} turned the Cloudflare Access token away (HTTP 401): it has "
+    "expired or is wrong. Open Settings and check it.":
+        "{service} için Cloudflare Access token'ı reddedildi (HTTP 401): süresi "
+        "dolmuş ya da yanlış. Ayarlar'ı açıp kontrol et.",
     "{service} says the account is out of credit (HTTP 402).":
         "{service} hesapta kredi kalmadığını söylüyor (HTTP 402).",
     "{service} is rate limiting you (HTTP 429). Try again in a moment.":
