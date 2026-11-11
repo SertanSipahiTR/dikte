@@ -653,8 +653,21 @@ class Scribe(DikteTest):
             api.transcribe(SCRIBE._replace(keyterms=True), self.wav, prompt="")
         self.assertEqual(multipart_values(calls[0], "keyterms"), [])
 
+    def test_scribe_v3_is_sent_them_too(self):
+        """Measured on 2026-11-11: scribe_v3 answered 200 with keyterms and
+        diarize in the request."""
+        target = SCRIBE._replace(keyterms=True, model="scribe_v3")
+        with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
+            api.transcribe(target, self.wav, prompt="Paraşüt")
+        self.assertEqual(multipart_values(calls[0], "keyterms"), ["Paraşüt"])
+        self.assertEqual(multipart_fields(calls[0])["model_id"], "scribe_v3")
+
+    def test_the_newest_model_comes_first(self):
+        self.assertEqual(api.elevenlabs_models(),
+                         ["scribe_v3", "scribe_v2", "scribe_v1"])
+
     def test_the_older_model_is_not_sent_them(self):
-        """ElevenLabs documents keyterms for Scribe v2 alone."""
+        """ElevenLabs documents keyterms for Scribe v2 and v3 alone."""
         target = SCRIBE._replace(keyterms=True, model="scribe_v1")
         with fake_urlopen(scribe_words(("merhaba", 0.0, 0.5))) as calls:
             api.transcribe(target, self.wav, prompt="Paraşüt")
@@ -2427,7 +2440,7 @@ class Diarize(DikteTest):
 
     def test_direct_elevenlabs_labels_speakers_with_its_own_model(self):
         self.assertEqual(api.diarize_model(SCRIBE), "scribe_v2")
-        self.assertEqual(api.diarize_model(SCRIBE._replace(model="")), "scribe_v2")
+        self.assertEqual(api.diarize_model(SCRIBE._replace(model="")), "scribe_v3")
         self.assertEqual(api.diarize_model(SCRIBE._replace(model="scribe_v1")),
                          "scribe_v1")
         self.assertEqual(api.diarize_model(OPENAI._replace(provider="local")), "")

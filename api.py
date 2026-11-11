@@ -106,8 +106,9 @@ KEYTERM_LIMIT = 100
 KEYTERM_CHARS = 50
 KEYTERM_WORDS = 5
 _KEYTERM_REFUSED = str.maketrans("", "", "<>{}[]\\")
-# Documented for Scribe v2 alone.
-KEYTERM_MODELS = frozenset({"scribe_v2"})
+# Documented for Scribe v2; v3 took the keyterms and diarize fields with a
+# 200 answer when checked against the live API on 2026-11-11.
+KEYTERM_MODELS = frozenset({"scribe_v3", "scribe_v2"})
 
 
 def keyterms(prompt, limit=KEYTERM_LIMIT, chars=KEYTERM_CHARS, words=KEYTERM_WORDS):
@@ -1477,10 +1478,10 @@ def zai_key_status(api_key, base_url=ZAI_URL):
                               "Z.ai", "data")
 
 
-# The two Scribe models, newest first. Asked for rather than fetched: the
+# The Scribe models, newest first. Asked for rather than fetched: the
 # /models endpoint there lists the voices and the text-to-speech models, and
 # none of them transcribes anything.
-ELEVENLABS_MODELS = ("scribe_v2", "scribe_v1")
+ELEVENLABS_MODELS = ("scribe_v3", "scribe_v2", "scribe_v1")
 
 
 def elevenlabs_models(api_key="", base_url=ELEVENLABS_URL):
