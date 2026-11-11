@@ -50,7 +50,8 @@ follows [Semantic Versioning](https://semver.org/).
 - A custom server behind Cloudflare Access works: its service token (client
   ID and secret, beside the server address) goes with every request to it,
   next to the server's own key. It is kept in Windows' Credential Manager,
-  not in the settings file.
+  not in the settings file. A token that Access turns away (HTTP 401, for
+  example once its year is up) is reported as the token, not as the key.
 
 ### Changed
 - A meeting on ElevenLabs sends each side in one piece instead of ten-minute
