@@ -210,6 +210,13 @@ class SettingsWindow(QDialog):
                                   error=exc))
             return
         conf.data = candidate.data
+        try:
+            self.api.save_access()
+        except OSError as exc:
+            QMessageBox.warning(self, t("Dikte Settings"),
+                                t("Could not save the Cloudflare Access token: {error}",
+                                  error=exc))
+            return
         # The Meeting tab's model line follows only settings that landed.
         self.api.show_cleaner()
         # So does the File tab's speaker switch, which the provider decides.

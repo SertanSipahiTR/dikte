@@ -362,9 +362,14 @@ class Live(unittest.TestCase):
         self.assertEqual(provider, "elevenlabs")
         return round(seconds, 1)
 
+    def answer_the_commit(self, fake, socket, message):
+        # The commit alone: an answer to the chunk of sound too would, on a
+        # slow run, land in the transcript as a second "x".
+        if message.get("commit"):
+            fake.say(socket, {"message_type": "committed_transcript", "text": "x"})
+
     def test_the_sound_a_session_sent_is_counted(self):
-        self.scribe.on_message = lambda fake, socket, message: fake.say(
-            socket, {"message_type": "committed_transcript", "text": "x"})
+        self.scribe.on_message = self.answer_the_commit
         self.assertEqual(self.counted(self.live.finish), 1.0)
         self.assertEqual(self.done, ["x"])
 
@@ -375,8 +380,7 @@ class Live(unittest.TestCase):
         self.assertTrue(self.failures)
 
     def test_a_count_that_cannot_start_still_ends_the_session(self):
-        self.scribe.on_message = lambda fake, socket, message: fake.say(
-            socket, {"message_type": "committed_transcript", "text": "x"})
+        self.scribe.on_message = self.answer_the_commit
         self.start()
         self.live.feed(bytes(32000))
         self.assertTrue(spin(lambda: len(self.scribe.chunks) == 1))

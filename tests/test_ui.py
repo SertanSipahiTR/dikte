@@ -19,7 +19,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QFontDatabase, QPalette
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
-    QApplication, QDialogButtonBox, QMessageBox, QScrollArea, QTabWidget,
+    QApplication, QDialogButtonBox, QLineEdit, QMessageBox, QScrollArea, QTabWidget,
 )
 
 import assistant
@@ -352,6 +352,39 @@ class Settings(DikteTest):
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
         return window
+
+    def test_the_access_token_is_kept_apart_from_the_settings(self):
+        """Cloudflare Access' service token goes beside the custom server's
+        address, and into the machine's credential store, never config.json."""
+        import access
+        access.save("abc.access", "s3cret")
+        self.addCleanup(access.save, "", "")
+        window = self.window(self.config(transcribe_provider="custom",
+                                         custom_base_url="https://stt.example/v1"))
+        api_tab = window.api
+        self.assertTrue(api_tab.stt_form.isRowVisible(api_tab.custom_access_id))
+        self.assertEqual(api_tab.custom_access_id.text(), "abc.access")
+        self.assertEqual(api_tab.custom_access_secret.text(), "s3cret")
+        self.assertEqual(api_tab.custom_access_secret.echoMode(), QLineEdit.EchoMode.Password)
+        api_tab.custom_access_id.setText("new.access")
+        window._save()
+        self.assertEqual(access.load(), ("new.access", "s3cret"))
+        stored = cfg.CONFIG_FILE.read_text(encoding="utf-8")
+        self.assertNotIn("new.access", stored)
+        self.assertNotIn("s3cret", stored)
+        api_tab.custom_access_id.setText("")
+        api_tab.custom_access_secret.setText("")
+        window._save()
+        self.assertEqual(access.load(), ("", ""))
+
+    def test_the_access_token_is_on_screen_only_beside_the_custom_server(self):
+        window = self.window(self.config(transcribe_provider="openai"))
+        api_tab = window.api
+        self.assertFalse(api_tab.stt_form.isRowVisible(api_tab.custom_access_id))
+        self.assertFalse(api_tab.stt_form.isRowVisible(api_tab.custom_access_secret))
+        select_data(api_tab.meeting_provider, "custom")
+        self.assertTrue(api_tab.stt_form.isRowVisible(api_tab.custom_access_id))
+        self.assertTrue(api_tab.stt_form.isRowVisible(api_tab.custom_access_secret))
 
     def test_every_provider_can_be_picked_without_taking_the_window_with_it(self):
         """The provider box is built from cfg.TRANSCRIBERS and what picking one

@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 import wave
 
+import access
 import ggml
 import hub
 from i18n import t
@@ -512,6 +513,10 @@ def _headers(provider, api_key, content_type=None):
         headers["Content-Type"] = content_type
     if row:
         headers.update(row.extra_headers)
+    if provider == "custom":
+        # A server of one's own behind Cloudflare Access: its service token
+        # goes beside the server's key, on every request made to it.
+        headers.update(access.headers())
     return headers
 
 
