@@ -47,6 +47,10 @@ follows [Semantic Versioning](https://semver.org/).
   no custom server set up, the home line says meetings stay on ElevenLabs.
   Dictation is never held to it. The count starts again on the first of
   the month.
+- A custom server behind Cloudflare Access works: its service token (client
+  ID and secret, beside the server address) goes with every request to it,
+  next to the server's own key. It is kept in Windows' Credential Manager,
+  not in the settings file.
 
 ### Changed
 - A meeting on ElevenLabs sends each side in one piece instead of ten-minute

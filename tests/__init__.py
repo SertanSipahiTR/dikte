@@ -31,6 +31,11 @@ for _var in ("TEMP", "TMP", "TMPDIR"):
 tempfile.tempdir = _TEMP
 atexit.register(shutil.rmtree, _SANDBOX, True)
 
+# The Cloudflare Access token lives in Windows' Credential Manager, which no
+# folder above redirects: pointed at a file in the sandbox instead, a test
+# that saves one cannot reach the machine's.
+os.environ["DIKTE_CREDENTIAL_FILE"] = os.path.join(_SANDBOX, "credentials.json")
+
 # A key sitting in the environment would otherwise reach the code that falls
 # back to it, and the tests for "there is no key" would pass only on a machine
 # without one. Spelled out rather than read from the settings, because this

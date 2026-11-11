@@ -2172,6 +2172,31 @@ class CustomServer(DikteTest):
         self.assertEqual(fields["language"], "tr")
         self.assertEqual(fields["response_format"], "json")
 
+    def test_an_access_token_goes_beside_the_key(self):
+        """Cloudflare Access in front of the server lets through only what
+        carries its service token; the server's own key goes too."""
+        import access
+        access.save("abc.access", "s3cret")
+        self.addCleanup(access.save, "", "")
+        with fake_urlopen({"text": "merhaba"}) as calls:
+            api.transcribe(CUSTOM, self.wav, language="tr")
+        with fake_urlopen({"data": []}) as listed:
+            api.key_status("custom", "k", "https://stt.example/v1", "Custom server")
+        for call in (calls[0], listed[0]):
+            self.assertEqual(call.get_header("Authorization"), "Bearer k")
+            self.assertEqual(call.get_header("Cf-access-client-id"), "abc.access")
+            self.assertEqual(call.get_header("Cf-access-client-secret"), "s3cret")
+
+    def test_the_access_token_goes_to_the_custom_server_alone(self):
+        import access
+        access.save("abc.access", "s3cret")
+        self.addCleanup(access.save, "", "")
+        for provider in ("openai", "groq", "openrouter", "elevenlabs", "zai", "google"):
+            with self.subTest(provider=provider):
+                headers = api._headers(provider, "k")
+                self.assertNotIn("CF-Access-Client-Id", headers)
+                self.assertNotIn("CF-Access-Client-Secret", headers)
+
     def test_the_address_is_trimmed_before_the_path_is_added(self):
         target = CUSTOM._replace(base_url=" https://stt.example/v1/ ")
         with fake_urlopen({"text": "hi"}) as calls:

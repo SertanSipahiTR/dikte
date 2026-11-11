@@ -1359,6 +1359,17 @@ TR = {
     "Optional (falls back to CUSTOM_API_KEY)":
         "İsteğe bağlı (boşsa CUSTOM_API_KEY kullanılır)",
     "Server address": "Sunucu adresi",
+    "Optional: ….access": "İsteğe bağlı: ….access",
+    "A Cloudflare Access service token, for a server behind Cloudflare "
+    "Access. It goes with every request to the server, beside its key, "
+    "and is kept in Windows' Credential Manager, not in the settings file.":
+        "Cloudflare Access arkasındaki bir sunucu için Cloudflare Access hizmet "
+        "token'ı. Sunucuya giden her istekle, anahtarının yanında gider; ayarlar "
+        "dosyasında değil, Windows Kimlik Bilgileri Yöneticisi'nde saklanır.",
+    "Access client ID": "Access istemci kimliği",
+    "Access client secret": "Access istemci gizli anahtarı",
+    "Could not save the Cloudflare Access token: {error}":
+        "Cloudflare Access token'ı kaydedilemedi: {error}",
     "The address of a server that answers OpenAI's /audio/transcriptions, up "
     "to and including /v1. It has to be https unless the server is on this "
     "machine.":

@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+import access
 import api
 import assistant
 import cleanup
@@ -157,6 +158,20 @@ class ApiTab(Tab):
             "https unless the server is on this machine."))
         self.custom_base_url.textChanged.connect(self._address_changed)
         stt_form.addRow(t("Server address"), self.custom_base_url)
+        # Cloudflare Access in front of that server: its service token, kept
+        # in the machine's credential store rather than with these settings.
+        self.custom_access_id = QLineEdit()
+        self.custom_access_id.setPlaceholderText(t("Optional: ….access"))
+        self.custom_access_id.setToolTip(t(
+            "A Cloudflare Access service token, for a server behind Cloudflare "
+            "Access. It goes with every request to the server, beside its key, "
+            "and is kept in Windows' Credential Manager, not in the settings file."))
+        stt_form.addRow(t("Access client ID"), self.custom_access_id)
+        self.custom_access_secret = QLineEdit()
+        self.custom_access_secret.setEchoMode(QLineEdit.EchoMode.Password)
+        self.custom_access_secret.setToolTip(self.custom_access_id.toolTip())
+        stt_form.addRow(t("Access client secret"), self.custom_access_secret)
+        self._access_loaded = ("", "")
 
         # A hosted provider takes any model id that is typed at it; the local
         # one offers what has been published. One row each, and only the rows of
@@ -471,6 +486,9 @@ class ApiTab(Tab):
             self._models[name] = conf[who.model]
         self._key_fields["zai"].setText(conf["zai_api_key"])
         self.custom_base_url.setText(conf["custom_base_url"])
+        self._access_loaded = access.load()
+        self.custom_access_id.setText(self._access_loaded[0])
+        self.custom_access_secret.setText(self._access_loaded[1])
         self.openrouter_file_model.setText(conf["openrouter_file_model"])
         self._shown_provider = ""
         self._shown_meeting = ""
@@ -508,6 +526,16 @@ class ApiTab(Tab):
         self.local_llm_preload.setChecked(conf["local_llm_preload"])
         select_data(self.local_llm_reasoning, conf["local_llm_reasoning"])
         self.local_llm.load(conf["local_llm_model"], conf["local_llm_repo"])
+
+    def save_access(self):
+        """The Cloudflare Access token into the credential store, if it was
+        changed here; not a setting, so it is not in entered(). Raises
+        OSError."""
+        typed = (self.custom_access_id.text().strip(),
+                 self.custom_access_secret.text().strip())
+        if typed != self._access_loaded:
+            access.save(*typed)
+            self._access_loaded = typed
 
     def entered(self):
         entered = {}
@@ -754,6 +782,9 @@ class ApiTab(Tab):
         # wanted beside it though neither side uses that server yet.
         capped = meetings == "elevenlabs" and self.elevenlabs_cap.value() > 0
         self.stt_form.setRowVisible(self.custom_base_url, "custom" in heard_by or capped)
+        for field in (self.custom_access_id, self.custom_access_secret):
+            self.stt_form.setRowVisible(
+                field, ("custom" in heard_by or capped) and access.supported())
         self.stt_form.setRowVisible(self.local_whisper, "local" in heard_by)
         self.stt_form.setRowVisible(self.scribe_keyterms, any(
             api.SPEECH[name].keyterms for name in heard_by if name in api.SPEECH))
