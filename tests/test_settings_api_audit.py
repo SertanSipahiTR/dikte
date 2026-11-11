@@ -53,7 +53,7 @@ class MeetingProvider(DikteTest):
                        meeting_transcribe_provider="elevenlabs")
         self.assertEqual(tab.meeting_provider.currentData(), "elevenlabs")
         self.assertFalse(tab.meeting_transcribe_model.isHidden())
-        self.assertEqual(tab.meeting_transcribe_model.currentText(), "scribe_v2")
+        self.assertEqual(tab.meeting_transcribe_model.currentText(), "scribe_v3")
         self.assertEqual(tab.transcribe_model.currentText(), "turbo")
 
     def test_the_meeting_model_is_saved_as_that_provider_s_model(self):

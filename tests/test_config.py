@@ -1582,7 +1582,7 @@ class MeetingTarget(DikteTest):
                            elevenlabs_api_key="sk_e")
         target = conf.meeting_target()
         self.assertEqual((target.provider, target.service, target.api_key, target.model),
-                         ("elevenlabs", "ElevenLabs", "sk_e", "scribe_v2"))
+                         ("elevenlabs", "ElevenLabs", "sk_e", "scribe_v3"))
         self.assertEqual(conf.transcribe_target().model, "turbo")
 
     def test_meetings_on_this_machine_while_dictation_is_hosted(self):

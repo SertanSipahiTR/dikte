@@ -485,7 +485,7 @@ DEFAULTS = {
     "google_transcribe_model": "gemini-3.5-flash",
     "elevenlabs_api_key": "",
     "elevenlabs_base_url": api.ELEVENLABS_URL,
-    "elevenlabs_transcribe_model": "scribe_v2",
+    "elevenlabs_transcribe_model": "scribe_v3",
     # Transcribe as the words are spoken, over ElevenLabs' realtime socket
     # (stream.py): the transcript is there when the recording stops. Off
     # until somebody turns it on: it is a second way of being billed.

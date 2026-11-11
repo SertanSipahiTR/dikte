@@ -59,6 +59,9 @@ follows [Semantic Versioning](https://semver.org/).
   still stops the meeting with its message. Other providers send their pieces as before.
 - The Turkish cleanup writes figures the Turkish way (12,5; 1.250.000 TL;
   %12; 14.30) and is told never to change, round or work out a figure.
+- ElevenLabs' Scribe v3 is in the model list and is the default for a new
+  setup; it is sent your names and terms like v2. A model already chosen
+  stays as it is.
 
 ## [1.9.1] — 2026-11-05
 
