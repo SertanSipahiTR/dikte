@@ -1,5 +1,9 @@
 # Dikte
 
+> This is a fork of [yusufipk/dikte](https://github.com/yusufipk/dikte).
+> Dikte was created by Yusuf İpek; this fork builds on his work, mainly for
+> Windows 11, and stays under the same GPL-3.0 license. Thank you, Yusuf.
+
 Press `Ctrl+Space`, talk, press again. The recording is transcribed on this
 machine by default, a model cleans it up (dropping the *uh*s, the restarts, the
 missing punctuation), and the result lands in your clipboard and is pasted into

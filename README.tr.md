@@ -1,5 +1,9 @@
 # Dikte
 
+> Bu depo [yusufipk/dikte](https://github.com/yusufipk/dikte)'nin fork'udur.
+> Dikte'yi Yusuf İpek yazdı; bu fork onun emeğinin üstüne, ağırlıkla
+> Windows 11 için geliştirildi ve aynı GPL-3.0 lisansıyla sürüyor. Teşekkürler Yusuf.
+
 `Ctrl+Space`'e bas, konuş, tekrar bas. Ses varsayılan olarak bu makinede yazıya
 çevrilir, bir model transkripti temizler (ıı'lar, tekrarlar, eksik noktalama),
 sonuç panoya kopyalanır ve o an yazdığın pencereye yapıştırılır.
