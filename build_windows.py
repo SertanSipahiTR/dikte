@@ -62,6 +62,11 @@ FFMPEG_ASSET = f"ffmpeg-{FFMPEG_TAG}-essentials_build.zip"
 FFMPEG_URL = f"https://www.gyan.dev/ffmpeg/builds/packages/{FFMPEG_ASSET}"
 # Published beside this versioned archive as FFMPEG_ASSET + ".sha256".
 FFMPEG_SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+# The same archive kept in this fork's releases, tried when gyan.dev is down;
+# FFMPEG_SHA256 decides either way.
+FFMPEG_MIRROR = ("https://github.com/SertanSipahiTR/dikte/releases/download/"
+                 f"ffmpeg-{FFMPEG_TAG}/{FFMPEG_ASSET}")
+FFMPEG_URLS = (FFMPEG_URL, FFMPEG_MIRROR)
 
 # Every size Windows asks an icon for: the taskbar, the Start Menu, the
 # large view in Explorer and the tray.
@@ -204,22 +209,30 @@ def verify_sha256(path, expected):
 
 def fetch_ffmpeg(build_dir):
     """The pinned archive, downloaded unless it is already here, and checked
-    either way. Its path."""
+    either way. Its path. Each of FFMPEG_URLS is tried in turn; a source that
+    fails or hands over a different archive is passed over."""
     archive = pathlib.Path(build_dir) / FFMPEG_ASSET
     if not archive.exists():
         archive.parent.mkdir(parents=True, exist_ok=True)
-        print(f"fetching {FFMPEG_URL}")
-        request = urllib.request.Request(FFMPEG_URL,
-                                         headers={"User-Agent": hub.USER_AGENT})
         partial = archive.with_name(archive.name + ".part")
-        try:
-            with urllib.request.urlopen(request, timeout=120) as response, \
-                    open(partial, "wb") as out:
-                shutil.copyfileobj(response, out)
-            verify_sha256(partial, FFMPEG_SHA256)
-            partial.replace(archive)
-        finally:
-            partial.unlink(missing_ok=True)
+        failures = []
+        for url in FFMPEG_URLS:
+            print(f"fetching {url}")
+            request = urllib.request.Request(url,
+                                             headers={"User-Agent": hub.USER_AGENT})
+            try:
+                with urllib.request.urlopen(request, timeout=120) as response, \
+                        open(partial, "wb") as out:
+                    shutil.copyfileobj(response, out)
+                verify_sha256(partial, FFMPEG_SHA256)
+                partial.replace(archive)
+                break
+            except (OSError, SystemExit) as error:
+                failures.append(f"{url}: {error}")
+            finally:
+                partial.unlink(missing_ok=True)
+        else:
+            raise SystemExit("could not fetch ffmpeg:\n  " + "\n  ".join(failures))
     verify_sha256(archive, FFMPEG_SHA256)
     return archive
 

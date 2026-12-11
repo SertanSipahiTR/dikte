@@ -194,11 +194,68 @@ class BundledFfmpeg(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             with mock.patch.object(build_windows.urllib.request, "urlopen",
-                                   return_value=io.BytesIO(b"truncated")):
+                                   side_effect=lambda *a, **k: io.BytesIO(b"truncated")):
                 with self.assertRaises(SystemExit):
                     build_windows.fetch_ffmpeg(root)
             self.assertFalse((root / build_windows.FFMPEG_ASSET).exists())
             self.assertFalse((root / (build_windows.FFMPEG_ASSET + ".part")).exists())
+
+    def test_the_mirror_is_pinned_too(self):
+        """The fallback is the same archive kept in this fork's releases, and
+        the same checksum decides whether it is used."""
+        self.assertEqual(build_windows.FFMPEG_URLS[0], build_windows.FFMPEG_URL)
+        mirror = build_windows.FFMPEG_URLS[1]
+        self.assertTrue(mirror.startswith("https://github.com/"))
+        self.assertIn(build_windows.FFMPEG_TAG, mirror)
+        self.assertTrue(mirror.endswith("/" + build_windows.FFMPEG_ASSET))
+
+    def _serve(self, answers):
+        """urlopen answering each URL from answers: bytes, or an exception."""
+        asked = []
+
+        def urlopen(request, timeout=None):
+            asked.append(request.full_url)
+            answer = answers[request.full_url]
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer)
+        return asked, mock.patch.object(build_windows.urllib.request, "urlopen",
+                                        side_effect=urlopen)
+
+    def test_a_site_that_is_down_falls_back_to_the_mirror(self):
+        """gyan.dev answering 503 for a day failed every package build."""
+        primary, mirror = build_windows.FFMPEG_URLS
+        good = b"the pinned archive"
+        down = build_windows.urllib.error.HTTPError(primary, 503, "Service Unavailable",
+                                                    None, None)
+        asked, serving = self._serve({primary: down, mirror: good})
+        with tempfile.TemporaryDirectory() as directory, serving, \
+                mock.patch.object(build_windows, "FFMPEG_SHA256",
+                                  hashlib.sha256(good).hexdigest()):
+            archive = build_windows.fetch_ffmpeg(directory)
+            self.assertEqual(archive.read_bytes(), good)
+        self.assertEqual(asked, [primary, mirror])
+
+    def test_a_wrong_archive_from_the_site_is_not_used(self):
+        primary, mirror = build_windows.FFMPEG_URLS
+        good = b"the pinned archive"
+        asked, serving = self._serve({primary: b"something else", mirror: good})
+        with tempfile.TemporaryDirectory() as directory, serving, \
+                mock.patch.object(build_windows, "FFMPEG_SHA256",
+                                  hashlib.sha256(good).hexdigest()):
+            self.assertEqual(build_windows.fetch_ffmpeg(directory).read_bytes(), good)
+
+    def test_when_every_source_fails_the_build_stops_and_names_them(self):
+        primary, mirror = build_windows.FFMPEG_URLS
+        asked, serving = self._serve({
+            primary: build_windows.urllib.error.URLError("no route"),
+            mirror: b"truncated"})
+        with tempfile.TemporaryDirectory() as directory, serving:
+            with self.assertRaises(SystemExit) as stopped:
+                build_windows.fetch_ffmpeg(directory)
+            self.assertIn(primary, str(stopped.exception))
+            self.assertIn(mirror, str(stopped.exception))
+            self.assertEqual(list(pathlib.Path(directory).iterdir()), [])
 
 
 class TheVersionResource(unittest.TestCase):
