@@ -15,6 +15,36 @@ eklenir.
 
 *[English README](README.md)*
 
+## Bu fork'un getirdiği: kendiliğinden kaydedilen Teams toplantıları
+
+Orijinalden en büyük fark Windows'ta: bir Microsoft Teams toplantısına
+katıldığında Dikte onu kaydeder ve tutanağını yazar. Görüşmeye bot girmez,
+BT'den izin gerekmez.
+
+- **Toplantıyı fark eder.** Teams masaüstü uygulaması açıkken Dikte onun
+  penceresini Windows'un UI Automation'ı ile okur: yalnızca okur, hiçbir şeye
+  tıklamaz, hiçbir şeyi değiştirmez. Teams'in katılma ekranında küçük bir kart
+  kaydedilsin mi diye sorar. Ayarlar → Toplantı'da *Sor*, *Otomatik
+  başlat* ya da *Kapalı* seçilebilir; toplantı değil de arama ise her zaman
+  sorar.
+- **İki taraf da kaydedilir.** Senin mikrofonun bir kanala, karşı taraf
+  hoparlörden WASAPI loopback ile alınıp öbür kanala gider. Orijinalin Windows
+  sürümü karşı tarafı hiç kaydedemiyor.
+- **Yalnızca girmesi gereken girer.** Teams'te sesinin kapalı olduğu anlar
+  kayda girmez. Toplantının ortasında kulaklık düşerse kayıt durmaz: Windows'un
+  varsayılan cihazı devreye girer, boşluk tutanakta işaretlenir.
+- **Toplantı bitince durur**, kısa bir bekleme payıyla; mikrofondaki anlık bir
+  kesinti kaydı bitirmez.
+- **Toplantının bir adı olur.** Klasik Outlook zaten açıksa toplantı
+  takviminden adlandırılır, katılımcılar da adların doğru yazılmasına yardım
+  eder. Değilse ad Teams penceresinden gelir.
+- **Yalnızca transkript değil, tutanak.** Kayıt yazıya dökülür, konuşanlar
+  ayrılır ve tutanak yazılır; istersen Outlook'ta mail taslağı olarak açılır.
+  Arka arkaya toplantılar sorun değil: öncekinin tutanağı yazılırken sonraki
+  kaydedilir.
+
+Windows'a kurulum için [README.windows.md](README.windows.md).
+
 <p align="center">
   <img src="docs/settings-general.webp" width="820" alt="Dikte ayarları, Genel sekmesi">
 </p>
