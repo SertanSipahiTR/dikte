@@ -557,6 +557,10 @@ class ClipboardBlocks(DikteTest):
         g.DeleteEnhMetaFile.side_effect = lambda h: self.metafiles.pop(h, None) and 1
         self.patch_attr(paste, "_win32", lambda: (u, k))
         self.patch_attr(paste, "_gdi32", lambda: g)
+        # Only Windows' ctypes has get_last_error; the error paths read it.
+        patcher = mock.patch.object(ctypes, "get_last_error", lambda: 5, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def hold(self, fmt, data):
         import ctypes

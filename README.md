@@ -15,6 +15,35 @@ beyond system packages: the Python standard library and PyQt6, plus
 
 *[Türkçe README](README.tr.md)*
 
+## What this fork adds: Teams meetings, recorded by themselves
+
+The biggest difference from the original is on Windows: join a Microsoft
+Teams meeting and Dikte records it and writes the minutes, without a bot in
+the call or any IT permission.
+
+- **It notices the meeting.** While the Teams desktop app runs, Dikte reads
+  its window through Windows' UI Automation: read-only, nothing is clicked or
+  changed. At Teams' join screen a small card asks whether to record. Under
+  Settings → Meeting it can be *Ask*, *Start automatically* or *Off*; a call,
+  as opposed to a meeting, is always asked about.
+- **Both sides are recorded.** Your microphone goes on one channel, and the
+  far side on the other, taken from the speakers through WASAPI loopback. The
+  original Windows build cannot record the far side at all.
+- **Only what should be in it.** Moments you are muted in Teams stay out of
+  the recording. A headset that drops out mid-meeting does not stop it: the
+  Windows default device stands in, and the gap is marked in the minutes.
+- **It stops when the meeting ends**, after a short grace period, so a brief
+  microphone blip does not cut it.
+- **The meeting has a name.** If classic Outlook is already open, the meeting
+  is named from your calendar, and its participants help the transcription
+  spell names right. Otherwise the name comes from the Teams window.
+- **Minutes, not just a transcript.** The recording is transcribed, the
+  speakers are told apart, and the minutes are written for you; they can be
+  opened as an Outlook mail draft. Back-to-back meetings are fine: the next
+  one records while the previous one is written up.
+
+See [README.windows.md](README.windows.md) for installing on Windows.
+
 <p align="center">
   <img src="docs/settings-general.webp" width="820" alt="Dikte settings, General tab">
 </p>
